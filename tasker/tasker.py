@@ -420,6 +420,14 @@ def _adb_confirm_import() -> None:
             return
 
 
+def remove_remote(phone: str, remote: str, *, transport: str) -> None:
+    """Delete a temporary file from the phone."""
+    if transport == "adb":
+        _run(["adb", "shell", "rm", "-f", remote])
+    else:
+        _run(["ssh", phone, f"rm -f {shlex.quote(remote)}"])
+
+
 def import_xml(phone: str, remote: str, *, transport: str) -> None:
     """Ask Tasker's exported import activity to load an XML file."""
     args = [
@@ -564,6 +572,7 @@ def cmd_add_new(args: argparse.Namespace) -> int:
 
     tv = tracked_root.get("tv", "")
     imported: list[str] = []
+    remote_files: list[str] = []
     tempdir = Path(tempfile.mkdtemp(prefix="tasker-add-"))
     try:
         for profile in new_profiles:
@@ -572,6 +581,7 @@ def cmd_add_new(args: argparse.Namespace) -> int:
             local = tempdir / f"{slug}.prf.xml"
             local.write_text(export_profile(profile, tasks_by_id, tv), encoding="utf-8")
             remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
+            remote_files.append(remote)
             upload(
                 args.phone,
                 remote,
@@ -596,6 +606,7 @@ def cmd_add_new(args: argparse.Namespace) -> int:
             local = tempdir / f"{slug}.tsk.xml"
             local.write_text(export_task(task, tv), encoding="utf-8")
             remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
+            remote_files.append(remote)
             upload(
                 args.phone,
                 remote,
@@ -605,6 +616,8 @@ def cmd_add_new(args: argparse.Namespace) -> int:
             import_xml(args.phone, remote, transport=args.transport)
             imported.append(f"task {name!r}")
     finally:
+        for remote in remote_files:
+            remove_remote(args.phone, remote, transport=args.transport)
         for path in tempdir.iterdir():
             path.unlink(missing_ok=True)
         tempdir.rmdir()
