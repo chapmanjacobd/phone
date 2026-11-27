@@ -1,3 +1,3 @@
 #!/data/data/com.termux/files/usr/bin/env fish
 
-opentabs ~/mc/_music
+mc.links.open ~/mc/_music

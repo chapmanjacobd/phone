@@ -24,6 +24,6 @@ ln -s $PREFIX/bin/termux-clipboard-set $PREFIX/bin/xclip
 
 rm storage/external-1
 
-key-refresh-ssh phone
+key.refresh.ssh phone
 
 adb shell pm grant net.dinglisch.android.taskerm android.permission.SET_MEDIA_KEY_LISTENER

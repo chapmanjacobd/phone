@@ -4,4 +4,4 @@
 # lb play video ~/lb/video.db -OOO -L1 --player termux-open
 
 test -n "$argv"; or set argv "."
-open (randvid $argv ~/sync/video/)
+open (video.random $argv ~/sync/video/)

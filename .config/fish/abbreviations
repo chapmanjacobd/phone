@@ -16,11 +16,11 @@ abbr -a -- relmv lb relmv -v
 abbr -a -- ga git add .
 abbr -a -- abbr abbrsave
 abbr -a -- watch repeat wt -L1 --action ask_move_or_delete --keep-dir /data/data/com.termux/files/home/sync/video/keep/
-abbr -a -- pkginstall aptinstall
+abbr -a -- pkginstall apt.install
 abbr -a -- df df -h
 abbr -a -- videos repeat wt -db /data/data/com.termux/files/home/lb/video.db -u duration desc --fetch-siblings each -L1 --action ask_move_or_delete --keep-dir /data/data/com.termux/files/home/sync/video/keep/
 abbr -a -- py python
-abbr -a -- lbr lb-refresh
+abbr -a -- lbr lb.refresh
 abbr -a -- mkdir mkdir -p
 abbr -a -- gs git status --untracked-files
 abbr -a -- ipy ipython
@@ -29,11 +29,11 @@ abbr -a -- zj z j
 abbr -a -- log logcat
 abbr -a -- wipam git amend
 abbr -a -- tmux tmux new-session -A -s phone
-abbr -a -- pkguninstall aptuninstall
+abbr -a -- pkguninstall apt.uninstall
 abbr -a -- refresh-sdcard am broadcast -a android.intent.action.MEDIA_MOUNTED -d file:///sdcard
 abbr -a -- editcb 'cb | vipe | cb'
 abbr -a -- skipworktree 'git update-index --skip-worktree --'
-abbr -a -- lbu lb-refresh
+abbr -a -- lbu lb.refresh
 abbr -a -- startx .shortcuts/tasks/startarchgui.sh
 abbr -a -- pstree pstree -alpTs
 abbr -a -- less less -S
