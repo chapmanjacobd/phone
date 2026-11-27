@@ -578,7 +578,6 @@ abbr -a -- amend git commit --amend --no-edit
 abbr -a -- avg 'stats --avg'
 abbr -a -- sum 'stats --sum'
 abbr -a -- NATO.py text.to.NATO
-abbr -a -- XSPF_Playlist_Extractor.py xspf.extract
 abbr -a -- adb-cmd adb.cmd
 abbr -a -- altlines lines.reversevideo
 abbr -a -- xdelta3_patch_gen.py xdelta3.patch.create
@@ -626,7 +625,6 @@ abbr -a -- ssh-sync.sh ssh.sync
 abbr -a -- sort.grep grep.similar
 abbr -a -- sort_by_ext_folders.py organize.folders.by.ext
 abbr -a -- sort_by_ext_torrents.py organize.torrents.by.ext
-abbr -a -- sort_images_folder.py organize.images
 abbr -a -- sort_size.py paths.sort.by.size.py
 abbr -a -- sortlength_folders.py paths.sort.by.depth
 abbr -a -- split_by_silence.sh audio.split.by.silence.sh
