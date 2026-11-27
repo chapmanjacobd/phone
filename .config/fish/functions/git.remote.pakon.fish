@@ -1,4 +1,4 @@
-# Defined in /home/xk/.config/fish/functions/git.remote.server.fish @ line 2, copied in /home/xk/.config/fish/functions/funccp.fish @ line 3
+# Defined interactively
 function git.remote.pakon
     git remote remove origin
     set user xk

@@ -1,4 +1,4 @@
-# Defined in /home/xk/.config/fish/functions/gds.fish @ line 2
+# Defined interactively
 function gds
     git diff --staged
     git diff --staged --stat
