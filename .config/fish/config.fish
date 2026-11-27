@@ -24,7 +24,7 @@ function fish_prompt_postexec --on-event fish_postexec
             set failed 1
         end
     end
-    if test $failed -eq 0 -a $CMD_DURATION -le 300
+    if not set -q CMD_DURATION; or test $failed -eq 0 -a $CMD_DURATION -le 300
         return
     end
 
@@ -44,7 +44,12 @@ end
 
 source ~/.config/fish/functions/ls.fish
 
-fzf_configure_bindings --directory=\cf --git_status=\cs --processes=\cp
+# Wrap long lines in the Ctrl-F fzf preview.
+set --global fzf_directory_opts --preview-window=wrap
+set --global fzf_preview_file_cmd 'bat --style=numbers --color=always --wrap=character'
+fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processes=\cp --history=ctrl-r
+bind alt-r history-pager
+bind --mode insert alt-r history-pager
 _env_vars_update_servers
 
 bind ctrl-backspace backward-kill-word
@@ -58,11 +63,9 @@ bind alt-right nextd-or-forward-token
 bind alt-left prevd-or-backward-token
 bind alt-delete kill-token
 
-bind alt-r history-token-search-backward
-
 bind \e\[99\;6u fish_clipboard_copy
 
-bind \e, kill-selection backward-kill-token yank yank
+bind \e, kill-selection backward-kill-token yank yank backward-delete-char
 
 bind ctrl-y redo
 bind alt-y yank
@@ -76,6 +79,12 @@ function cmd_to_clipboard
     commandline | head -c -1 | cb
 end
 bind \e\[99\;6u cmd_to_clipboard
+
+function insert_newline
+    commandline --insert \n
+end
+bind --mode default \e\[13\;2u insert_newline
+bind --mode insert \e\[13\;2u insert_newline
 
 function insert_previous_command
     commandline --insert -- (history -1)
@@ -105,7 +114,7 @@ end
 abbr -a cbargs --function _abbr_cbargs
 
 function _abbr_parallel
-    echo parallel --eta --joblog ~/.jobs/joblog_(date +%Y-%m-%dT%H%M%S).log --shuf --resume-failed --timeout 8000%
+    echo until.slowly parallel --eta --joblog ~/.jobs/joblog_(date +%Y-%m-%dT%H%M%S).log --shuf --resume-failed --timeout 8000%
 end
 abbr -a parallel --function _abbr_parallel
 
@@ -121,8 +130,10 @@ abbr -a ltc --function _abbr_ltc
 abbr 4DIRS --set-cursor=! "$(string join \n -- 'for dir in */' 'cd $dir' '!' 'cd ..' 'end')"
 
 zoxide init fish | source
+# Add the worktree fallback used by `z <repo> <branch>`.
+source $__fish_config_dir/functions/z.fish
 
 set fish_color_host_remote (~/bin/str_rgb.py $hostname)
 
 # opencode
-fish_add_path /data/data/com.termux/files/home/.opencode/bin
+fish_add_path "$HOME/.opencode/bin"
