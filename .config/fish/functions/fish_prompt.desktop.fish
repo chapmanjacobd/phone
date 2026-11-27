@@ -3,11 +3,6 @@ function fish_prompt.desktop --description 'Write out the desktop-style prompt u
         set -g __fish_git_prompt_show_informative_status 1
     end
 
-    # Informative status only includes untracked files when this is enabled.
-    # The desktop repo sets it as an exported universal variable; the phone
-    # repo does not, so set it here for SSH sessions.
-    set -g __fish_git_prompt_showuntrackedfiles 1
-
     if not set -q __fish_git_prompt_color_branch
         set -g __fish_git_prompt_color_branch magenta --bold
     end
