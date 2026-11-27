@@ -36,6 +36,9 @@ termux-setup-storage
 apt install $(cat "$repo_root/.github/apt_installed")
 pip install --upgrade requests pip wheel
 pip install $(cat "$repo_root/.github/pip_installed")
+for dep in $(cat "$repo_root/.github/go_installed"); do
+    go install "$dep"
+done
 
 # Restore overrides after package installation: packages write their default
 # service scripts and config files during install.
