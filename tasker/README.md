@@ -67,6 +67,8 @@ The tracked config contains:
 On current Android, Tasker's Airplane Mode action needs Shizuku, ADB Wi-Fi, or
 root. `.github/setup-tasker.sh` starts Shizuku over USB when it is installed.
 Granting `WRITE_SECURE_SETTINGS` is also done there for other settings actions.
+If the phone reboots, make sure Shizuku is running again; otherwise the
+airplane action fails and the profile leaves radios alone.
 
 ## Setup integration
 
