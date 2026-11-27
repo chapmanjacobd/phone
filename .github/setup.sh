@@ -29,6 +29,7 @@ restore_prefix() (
 
 # APT sources and pip config must be restored before installing packages.
 restore_prefix etc || exit 1
+apt update
 
 termux-setup-storage
 

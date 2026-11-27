@@ -38,7 +38,7 @@ imagemagick
 inotify-tools
 jq
 ltrace
-man
+mandoc
 mediainfo
 megatools
 mesa-dev
@@ -82,7 +82,7 @@ termux-api
 termux-gui-package
 termux-services
 termux-tools
-termux-x11
+termux-x11-nightly
 timidity++
 tmux
 translate-shell
