@@ -990,3 +990,14 @@
 {"type": "rename", "original_name": "randmovie", "timestamp": 1764219464.0303342, "new_name": "video.random"}
 {"type": "rename", "original_name": "remove_empty_directories", "timestamp": 1764219485.2499428, "new_name": "folders.empty.delete"}
 {"type": "skip", "original_name": "schedule", "timestamp": 1764260446.478472}
+{"type": "rename", "original_name": "abbrcp", "timestamp": 1795763624.4977508, "new_name": "abbr.cp"}
+{"type": "skip", "original_name": "adb.findport", "timestamp": 1795763630.541974}
+{"type": "skip", "original_name": "apk.export", "timestamp": 1795763652.9259858}
+{"type": "skip", "original_name": "arch", "timestamp": 1795763664.8577807}
+{"type": "skip", "original_name": "arch.root", "timestamp": 1795763668.0608497}
+{"type": "skip", "original_name": "arch.x11", "timestamp": 1795763670.6799107}
+{"type": "skip", "original_name": "arch.x11.quit", "timestamp": 1795763671.9140844}
+{"type": "skip", "original_name": "cb.pakon", "timestamp": 1795763675.5516398}
+{"type": "skip", "original_name": "commit", "timestamp": 1795763677.079204}
+{"type": "skip", "original_name": "gd", "timestamp": 1795763679.3460972}
+{"type": "skip", "original_name": "gds", "timestamp": 1795763680.2710512}
