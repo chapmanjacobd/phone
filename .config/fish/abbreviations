@@ -336,3 +336,379 @@ abbr -a -- ytm.url yt.print.url
 abbr -a -- yts yt.subtitle
 abbr -a -- ytsearch search.youtube
 abbr -a -- zombies ps.zombies
+
+# Imported from ~/.config/fish/abbreviations (portable entries)
+abbr -a -- bead 'bat -r 0:10'
+abbr -a -- clipboard cb
+abbr -a -- dc cd
+abbr -a -- gitlog 'git log --oneline --decorate --all --graph --stat'
+abbr -a -- gits 'git log -p -S'
+abbr -a -- grep 'grep -i'
+abbr -a -- rmove 'rsync -a --info=progress2 --no-inc-recursive --remove-source-files --backup-dir (date "+%d.%m.%Y")'
+abbr -a -- rmv 'rclone move --delete-empty-src-dirs'
+abbr -a -- size 'wc -c | numfmt --to=iec'
+abbr -a -- sl ls
+abbr -a -- sort 'sort --unique --ignore-case'
+abbr -a -- td tempdir
+abbr -a -- wtns 'wt -w subtitle_count=0 -OO'
+abbr -a -- wts 'wt -p -u duration -s'
+abbr -a -- xpaste 'cb -r'
+abbr -a -- yt.ogg yta
+abbr -a -- wtep wt -OOO --lower 12 --upper 25
+abbr -a -- gitc git checkout
+abbr -a -- gitb git checkout -b
+abbr -a -- curl curl -s
+abbr -a -- gdh git diff HEAD^
+abbr -a -- mpv480 mpv -vf scale:-2:480:flags=fast_bilinear
+abbr -a -- gcd git checkout
+abbr -a -- pi pipinstall
+abbr -a -- ci cargoinstall
+abbr -a -- gitfetch 'find . -maxdepth 8 -type d -name .git | xargs  -P8 -I{} git -C {}/../ fetch --all'
+abbr -a -- diff 'delta --syntax-theme GitHub --max-line-length 1024'
+abbr -a -- sql sqlite --no-headers --raw-lines
+abbr -a -- gstat git diff --stat
+abbr -a -- repeal until
+abbr -a -- traceroute mtr
+abbr -a -- gitWhoAddedOrDeleted 'git log main... --reverse --pretty=format:"%h%x09%an%x09%ad%x09%s" --name-status | grep -v ^M'
+abbr -a -- ps ps -o 'pid,etime,%cpu,command' ww
+abbr -a -- gitrm git rm --cached
+abbr -a -- color pastel
+abbr -a -- cbf cb.file
+abbr -a -- syss timer.status
+abbr -a -- refreshLibrary lb.refresh
+abbr -a -- abspath lsd
+abbr -a -- mv-ln mvln
+abbr -a -- tmpdir tmp
+abbr -a -- file 'file -bi'
+abbr -a -- unskipworktree 'git update-index --no-skip-worktree --'
+abbr -a -- sed 'sed "s|||"'
+abbr -a -- gdt git diff --text
+abbr -a -- gdts git diff --text --staged
+abbr -a -- gdst git diff --text --staged
+abbr -a -- cbfold cb.wrap.cb
+abbr -a -- rsync rsync -ah --info=progress2 --no-inc-recursive --partial-dir=.rsync-partial
+abbr -a -- sponge_rsync rsync.stdin
+abbr -a -- ash ssh
+abbr -a -- insect numbat
+abbr -a -- gitstars gh.stars
+abbr -a -- qr_decode zbarimg
+abbr -a -- t tmp
+abbr -a -- manual man
+abbr -a -- cless colorpager
+abbr -a -- ssh_close_port ssh -O cancel -L 4102:localhost:4000 pakon
+abbr -a -- debug kill -TRAP
+abbr -a -- utf8 iconv -f utf-8 -t utf-8 --silent
+abbr -a -- gpf git push --force-with-lease --force-if-includes
+abbr -a -- colors palette
+abbr -a -- gitauthors git shortlog -sn
+abbr -a -- gitroot 'cd (git rev-parse --show-cdup)'
+abbr -a -- gitserve git config receive.denyCurrentBranch updateInstead
+abbr -a -- tags git tag -n9 --sort=-creatordate
+abbr -a -- rclone rclone --transfers 12 --multi-thread-streams 4 --progress --metadata --human-readable --error-on-no-transfer --checkers 18 --no-update-modtime --timeout=45s --ignore-existing --check-first
+abbr -a -- wget wget --content-disposition --no-verbose --continue --trust-server-names
+abbr -a -- gitconfig git config -l --show-origin
+abbr -a -- echon print
+abbr -a -- du 'du --block-size=1 --summarize --total -h'
+abbr -a -- tr tr.unicode
+abbr -a -- wtm wt -m 4 --fstack
+abbr -a -- ip.addr ip.public
+abbr -a -- added.unstaged untracked
+abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
+abbr -a -- ps.size "ps -eo size,pid,user,command --sort -size | grep -v '^\\s*0'"
+abbr -a -- unshallow git fetch --unshallow
+abbr -a -- magnetsdl "aria2c --bt-metadata-only=true --bt-save-metadata=true (cb | grep -E '^magnet:')"
+abbr -a -- gsh git show HEAD
+abbr -a -- weather curl v2.wttr.in/61455
+abbr -a -- httpdl curl -LkOJ
+abbr -a -- locc cloc --exclude-dir=__pycache__,__pypackages__ .
+abbr -a -- catbin type.cat
+abbr -a -- straightquote sed 's/[“”]/"/g; s/[‘’]/\'/g'
+abbr -a -- tail 'tail -n$LINES'
+abbr -a -- head 'head -n$LINES'
+abbr -a -- highcpu 'ps -eo pid,etime,%cpu,command ww --sort=-pcpu | head -n 5'
+abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
+abbr -a -- morg 'morganize (modified.staged) (modified) (added) (untracked)'
+abbr -a -- cb.edit 'cb | vipe | cb'
+abbr -a -- cipher.caesar tr a-z n-za-m
+abbr -a -- chars wc -c
+abbr -a -- dedupe unique
+abbr -a -- kill.jobs 'kill (jobs -p)'
+abbr -a -- loc servers.ssh locate
+abbr -a -- grepmv 'mv (rg -i --files-with-matches src) dest'
+abbr -a -- gdalcalcnodata0 raster.nodata0
+abbr -a -- audioCompressAndSplit ffmpeg.audio.split.93
+abbr -a -- pyformat88 pyformat.88
+abbr -a -- sqlgrep_media search.db.media
+abbr -a -- nmove rename.b
+abbr -a -- cbwrap cb.wrap.cb
+abbr -a -- zcat_remote zcat.web
+abbr -a -- codec ffprobe.codec
+abbr -a -- ip.public ip.public
+abbr -a -- cbcalc cb.calc
+abbr -a -- xkcd_password password.xkcd
+abbr -a -- cb_append cb.append
+abbr -a -- rebase-reword rebase.reword
+abbr -a -- fd-bsd fd.bsd
+abbr -a -- lsdir lsd
+abbr -a -- tgrep trace
+abbr -a -- mins_since datestamp.mins.since
+abbr -a -- lbupgrade lb.upgrade
+abbr -a -- pipe_code tee.code
+abbr -a -- cbfile cb.file
+abbr -a -- audioActualTime ffmpeg.decode
+abbr -a -- ffmpeg-check-corrupt ffmpeg.decode
+abbr -a -- decode-url urls.decode
+abbr -a -- connectable-ssh servers.ssh.connectable
+abbr -a -- lt-toggle lt.toggle
+abbr -a -- stdin_or_file stdin.or.file
+abbr -a -- has_sub ffprobe.has.subtitle
+abbr -a -- filter_opts optparse
+abbr -a -- fd-date fd.date
+abbr -a -- datesleep sleep.date
+abbr -a -- activate pipenv.activate
+abbr -a -- lsar_remote lsar.remote
+abbr -a -- allpct servers.ssh.interactive
+abbr -a -- diff-pairwise pairwise.diff
+abbr -a -- wipd wip.diff
+abbr -a -- to_fgb vector.to.flatgeobuf
+abbr -a -- ffmpeg_progress progress.ffmpeg
+abbr -a -- avg_size files.size.avg
+abbr -a -- eachpc servers.ssh.each
+abbr -a -- lb-refresh lb.refresh
+abbr -a -- key-refresh-ssh key.refresh.ssh
+abbr -a -- sshpc server.ssh
+abbr -a -- allpc servers.ssh
+abbr -a -- sshls ls.sshpath
+abbr -a -- archiveurl urls.submit.wayback
+abbr -a -- with_lock with.lock
+abbr -a -- not-fish prompt.minimal
+abbr -a -- xxdall xxd.all
+abbr -a -- pipupgrade pip.upgrade.all
+abbr -a -- sqlall sql.all
+abbr -a -- lbformat pyformat.all
+abbr -a -- json2yaml json.to.yaml
+abbr -a -- cb_append_html cb.append.html
+abbr -a -- cb_htmlfile cb.file.html
+abbr -a -- skipthrough mpv.seek.random
+abbr -a -- par eval.par
+abbr -a -- wipclean wip.clean
+abbr -a -- bytes2human size.human
+abbr -a -- fdopen fd.open
+abbr -a -- openmctabs mc.links.open
+abbr -a -- pgrep-children pgrep.children
+abbr -a -- proc.children ps.children
+abbr -a -- explain ai.explain
+abbr -a -- rsink rsync.stdin
+abbr -a -- duration ffprobe.duration
+abbr -a -- ffprobejson ffprobe.json
+abbr -a -- yaml2json yaml.to.json
+abbr -a -- volumedown catt.volume.down
+abbr -a -- fzf_mpv_preview fzf.video
+abbr -a -- has_video ffprobe.has.video
+abbr -a -- ffprint stat.ffprobe
+abbr -a -- has_audio ffprobe.has.audio
+abbr -a -- appendbuffer cb.append.auto
+abbr -a -- html_wrap_quote cb.html.quote.wrap
+abbr -a -- dns-to-ip dns.to.ip
+abbr -a -- trim-left lstrip
+abbr -a -- trim-right rstrip
+abbr -a -- lt-stop lt.stop
+abbr -a -- volumeup catt.volume.up
+abbr -a -- clear_scrollback scrollback.clear
+abbr -a -- lsoff lsof.subfolder
+abbr -a -- referer logs.nginx.referer
+abbr -a -- lsof_fuser lsof.fuser
+abbr -a -- previousdiff diff.prior
+abbr -a -- html_titles cb.html.titles
+abbr -a -- getsubtitles search.subtitles
+abbr -a -- ffmpeg.frames ffprobe.video.frames
+abbr -a -- ffmpeg.frametypes ffprobe.video.frametypes
+abbr -a -- human2bytes human.to.bytes
+abbr -a -- confirm_default_yes confirm.yes
+abbr -a -- stdin_or_args stdin.or.args
+abbr -a -- video.to.keyframes.slow.timestamps ffprobe.video.keyframes.timestamps
+abbr -a -- ffmpeg.pkt.dts ffprobe.audio.dts.timestamps
+abbr -a -- githubstars gh.stars
+abbr -a -- tube_update_delay tube.db.stats
+abbr -a -- sqlgrep_playlists search.db.playlists
+abbr -a -- timer-status timer.status
+abbr -a -- typebin type.cat
+abbr -a -- git-cat gh.cat
+abbr -a -- restorechmod chmod.reset
+abbr -a -- catt_set_default catt.default
+abbr -a -- defaultset setdefault
+abbr -a -- mkpdir mkparent
+abbr -a -- stdin_count_failed eval.stdin.status.count
+abbr -a -- lt-start lt.start
+abbr -a -- ffreport ffmpeg.decode.report
+abbr -a -- kill-on-port killport
+abbr -a -- lbtest lb.test
+abbr -a -- stderr_test stderr.test
+abbr -a -- speedtest ssh.speedtest
+abbr -a -- artist ffprobe.artist
+abbr -a -- ftp_put ftp.put
+abbr -a -- recommendations_html cb.html.plaintext
+abbr -a -- has_both_audio_video ffprobe.has.av
+abbr -a -- sendroid adb.mv
+abbr -a -- fzf_mpv fzf.mpv
+abbr -a -- csv_grep grep.csv
+abbr -a -- sqlite-preview sqlite.preview
+abbr -a -- wdl dl.httpindex
+abbr -a -- wgetfilename wget.force.suffix
+abbr -a -- mkexecpy mkexec.py
+abbr -a -- py_stat stat.python
+abbr -a -- ffquality ffmpeg.decode.quality
+abbr -a -- git.deleted git log --all --full-history --diff-filter=D --name-status
+abbr -a -- relink ln -s --no-dereference --force link_target lnk
+abbr -a -- git.squashed git log --first-parent --oneline
+abbr -a -- aria2c.throttled aria2c -x16 -j16 -s32 --lowest-speed-limit=100K --max-overall-download-limit=32M
+abbr -a -- mvt mv -T
+abbr -a -- inodes df -i
+abbr -a -- lsn ls --sort=name
+abbr -a -- xargs xargs --no-run-if-empty -n1
+abbr -a -- cp cp -a
+abbr -a -- gz zg
+abbr -a -- wm commit
+abbr -a -- gc commit
+abbr -a -- gdc 'git diff | cb'
+abbr -a -- grf git reset --hard FETCH_HEAD
+abbr -a -- gdscb 'git diff --staged | cb'
+abbr -a -- dfi df -i
+abbr -a -- amend git commit --amend --no-edit
+abbr -a -- avg 'stats --avg'
+abbr -a -- sum 'stats --sum'
+abbr -a -- NATO.py text.to.NATO
+abbr -a -- XSPF_Playlist_Extractor.py xspf.extract
+abbr -a -- adb-cmd adb.cmd
+abbr -a -- altlines lines.reversevideo
+abbr -a -- xdelta3_patch_gen.py xdelta3.patch.create
+abbr -a -- yaml2py.py yaml.to.python
+abbr -a -- yml2json.py yaml.to.json
+abbr -a -- yt_channel_playlist.pl yt.channel.playlist.pl
+abbr -a -- wordfreq_sort.py lines.sort.wordfreq
+abbr -a -- with_backoff.sh with.backoff
+abbr -a -- wkt2geojson.py wkt.to.geojson
+abbr -a -- utf8_tool.py utf8.tool
+abbr -a -- utf8_tool2 utf8.tool2
+abbr -a -- validate_cloud_optimized_geotiff.py cog.validate
+abbr -a -- wait_uptime.py uptime.wait
+abbr -a -- wiki_title.py wikipedia.title
+abbr -a -- unwrap.pl text.unwrap.pl
+abbr -a -- url_files_web_titles.py files.urls.fill.web.titles
+abbr -a -- url_tool.py url.tool
+abbr -a -- urls.py chars.url
+abbr -a -- uniqueb unique.py
+abbr -a -- trash_bg.sh trash.background
+abbr -a -- trim_bytes.py trim.bytes
+abbr -a -- trim_right trim.trailing.space
+abbr -a -- unbork.py files.un.mojibake
+abbr -a -- trU tr.unicode
+abbr -a -- syncthing_status.sh syncthing.status.sh
+abbr -a -- tailscale-connected.sh tailscale.status
+abbr -a -- tailsleep tail.wait
+abbr -a -- text_border.py text.border
+abbr -a -- text_files_similarity.py files.text.similar
+abbr -a -- tinytext.py text.to.superscript
+abbr -a -- title_case.py text.to.titlecase
+abbr -a -- to_pkl.py data.to.pkl.py
+abbr -a -- strace_paths.py strace.paths
+abbr -a -- subdomains.py domain.to.subdomains
+abbr -a -- syncthing_audit_log_viewer.py syncthing.audit.log.viewer
+abbr -a -- syncthing_send.py syncthing.send.py
+abbr -a -- syncthing-resolve-conflicts syncthing.resolve.conflicts
+abbr -a -- sqlite_blobify.py sqlite.blobify.py
+abbr -a -- sqlite_fill_hostname.py sqlite.fill.hostname
+abbr -a -- sqlite_random_time.py sqlite.random.time
+abbr -a -- sqlite_strip_enclosing_quotes.py sqlite.update.strip.enclosing.quotes
+abbr -a -- sqlite_tail.py sqlite.tail
+abbr -a -- sqlite_update.py sqlite.update
+abbr -a -- ssh-sync.sh ssh.sync
+abbr -a -- sort.grep grep.similar
+abbr -a -- sort_by_ext_folders.py organize.folders.by.ext
+abbr -a -- sort_by_ext_torrents.py organize.torrents.by.ext
+abbr -a -- sort_images_folder.py organize.images
+abbr -a -- sort_size.py paths.sort.by.size.py
+abbr -a -- sortlength_folders.py paths.sort.by.depth
+abbr -a -- split_by_silence.sh audio.split.by.silence.sh
+abbr -a -- spotify_playlists.py spotify.playlist.tracks
+abbr -a -- sqlite.enrich.imdb.py sqlite.fill.imdb
+abbr -a -- random_files.py files.random
+abbr -a -- randomoji.py emoji.random.py
+abbr -a -- removeprefix.py trim.prefix
+abbr -a -- removesuffix.py trim.suffix
+abbr -a -- resume_cp.sh cp.resume
+abbr -a -- rm_corrupt.py files.corrupted.rm
+abbr -a -- russian text.to.russian
+abbr -a -- sample_files.py paths.sample
+abbr -a -- search.file.match.percent.py files.search.regex.py
+abbr -a -- settle_cp.py cp.settled.py
+abbr -a -- similar_grep.py files.search.similar.py
+abbr -a -- similar_group2.py files.diff.similar.py
+abbr -a -- similar_groupby.py files.diff.similar.groupby
+abbr -a -- check_encoding.sh encoding.check
+abbr -a -- check_shelf.py shelf.check.py
+abbr -a -- cockney text.to.cockney
+abbr -a -- compare_processes.py processes.compare
+abbr -a -- csv2json csv.to.json
+abbr -a -- curl_retry.py curl.retry
+abbr -a -- delete_small_files.py files.small.delete.py
+abbr -a -- duckdb_fts.py duckdb.fts
+abbr -a -- duckdb_schema.py duckdb.schema
+abbr -a -- duckdb_search.py duckdb.search
+abbr -a -- duckdb_typecaster.py duckdb.typecaster
+abbr -a -- ebay_search.py search.ebay
+abbr -a -- etasync sync.eta
+abbr -a -- famon pid.filehandles
+abbr -a -- ffchk ffmpeg.check
+abbr -a -- ffmpeg.keyframes.sort.py ffmpeg.keyframes.sort
+abbr -a -- files.similar.py files.similar
+abbr -a -- files_casefold.py files.casefold
+abbr -a -- filter_processed.py media.processed
+abbr -a -- find_word_breaks.py text.decode.word.breaks
+abbr -a -- fix-broken-links links.fix.broken
+abbr -a -- fix_audio_too_many_splits.py audio.fix.splits.py
+abbr -a -- fix_na_folder.py folders.fix.na.py
+abbr -a -- foldergoal.py folder.goal
+abbr -a -- format_ini.awk ini.format.awk
+abbr -a -- fsgoal.py files.goal
+abbr -a -- gen_deploy_key.sh ssh.deploykey
+abbr -a -- gh-squash-merge-when-ready gh.merge.squash.wait
+abbr -a -- gh_grabber.py search.github.repos
+abbr -a -- gzipsize size.gzip
+abbr -a -- hex2bin hex.to.bin
+abbr -a -- html_entities_tool.py html.entities.tool
+abbr -a -- httpstatus http.status
+abbr -a -- ical2text ical.to.text
+abbr -a -- interleave_weighted.py lines.interleave.weighted.py
+abbr -a -- json_filter_duplicates.py json.filter.duplicates.py
+abbr -a -- pio pid.io
+abbr -a -- pio.sh pid.io.sh
+abbr -a -- pvrun pv.run
+abbr -a -- pyliteral-to-json pyliteral.to.json
+abbr -a -- pymodule_path.py pymodule.path.py
+abbr -a -- pastecsv.awk csv.paste.awk
+abbr -a -- path_allocator.py path.allocator
+abbr -a -- order_of_operations.py order.of.operations
+abbr -a -- osc52copy.py osc52.copy
+abbr -a -- parallel_joblog_renumber.py parallel.joblog.renumber.py
+abbr -a -- parent.awk path.parent.awk
+abbr -a -- mktree.py mktree
+abbr -a -- mv_merge mv.merge
+abbr -a -- media.by.word.py sqlite.groupby.words
+abbr -a -- media_diff.sh media.diff
+abbr -a -- media_hash.py media.hash
+abbr -a -- jsonl2csv.py jsonl.to.csv
+abbr -a -- lowcharts_size_hist.py lowcharts.hist.size
+abbr -a -- git.log git log --oneline --decorate --all --graph --stat
+abbr -a -- git.moved 'git log -p -G'
+abbr -a -- dl file.eval.shuf.repeat
+abbr -a -- gitstash git stash --keep-index
+abbr -a -- stash git stash --keep-index
+abbr -a -- n nano
+abbr -a -- gls git log -p
+abbr -a -- gla git log --oneline --decorate --all --graph --stat
+abbr -a -- git.show git show -m HEAD
+abbr -a -- g opencode mini
+abbr -a -- gl git log --oneline --decorate --first-parent --stat
+abbr -a -- git.clean git clean -fd --interactive
+abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
