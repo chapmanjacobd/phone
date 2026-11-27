@@ -1,0 +1,2 @@
+# adb.cmd is an expect script, not a Windows batch file.
+bin/adb.cmd text eol=lf
