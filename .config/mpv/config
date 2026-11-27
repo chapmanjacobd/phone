@@ -19,3 +19,14 @@ af="scaletempo2,lavfi=[pan=1c|c0=0.5*c0+0.5*c1],lavfi=[loudnorm=i=-14.0:lra=13.0
 save-position-on-quit
 watch-later-options=start
 write-filename-in-watch-later-config
+
+[audio]
+video=no
+
+[image]
+sub-auto=no
+audio-file-auto=no
+image-display-duration=inf
+loop-file=yes
+audio=no
+speed=0.5
