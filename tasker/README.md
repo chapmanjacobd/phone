@@ -70,6 +70,23 @@ Granting `WRITE_SECURE_SETTINGS` is also done there for other settings actions.
 If the phone reboots, make sure Shizuku is running again; otherwise the
 airplane action fails and the profile leaves radios alone.
 
+## Volume track gesture
+
+Profile `Volume Track Gesture` listens for media-volume changes and skips
+tracks when two changes happen within one second:
+
+- Volume up, then volume down: next track
+- Volume down, then volume up: previous track
+
+It is adapted from the old `VolTrackNext` and `VolTrackPrev` profiles. The
+tracker stores its last action in `%VolumeTrackAction` for inspection. Internal
+state lives in `%VolumeTrackBusy`, `%VolumeTrackFirstDelta`, and
+`%VolumeTrackLastVolume`.
+
+The window is implemented with a one-second `Wait` in the first-change task;
+the second change runs concurrently and compares the two deltas. No Shizuku or
+root permission is needed because media control uses simulated media buttons.
+
 ## Setup integration
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML
