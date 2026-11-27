@@ -10,3 +10,9 @@
 
 [safe]
 	directory = /storage/6E7B-7DCE/github/curati
+
+[diff]
+	tool = delta
+
+[difftool "delta"]
+	cmd = env -u GIT_EXTERNAL_DIFF delta "$LOCAL" "$REMOTE"
