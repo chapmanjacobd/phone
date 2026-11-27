@@ -17,7 +17,3 @@
 [diff]
 	tool = delta
 	difftool = delta
-
-[alias]
-	unmerged = for-each-ref --sort='authordate' --format='%(authordate:short), %(authorname), %(refname:lstrip=2)' --no-merged
-	conflicts = !git diff --name-only --diff-filter U
