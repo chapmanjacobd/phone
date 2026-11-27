@@ -3,6 +3,8 @@ chronocalc
 ipython
 library
 pypyp
+pyyaml
 rich
 sqlite-utils
+wordfreq
 yt-dlp

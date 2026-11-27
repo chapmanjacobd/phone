@@ -63,6 +63,7 @@ pv
 python
 python-lxml
 python-numpy
+python-pandas
 python-psutil
 python-trash-cli
 qpdf
@@ -92,6 +93,7 @@ virglrenderer-android
 viu
 wget2
 which
+whois
 wol
 xxd
 zbar
