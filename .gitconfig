@@ -11,9 +11,6 @@
 [safe]
 	directory = /storage/6E7B-7DCE/github/curati
 
-[push]
-	default = current
-
 [diff]
 	tool = delta
 	difftool = delta
