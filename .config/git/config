@@ -9,7 +9,7 @@
 	default = upstream
 	autosetupremote = true
 	followtags = true
-
+    #useForceIfIncludes = true
 [core]
 	pager = delta --syntax-theme GitHub --max-line-length 1024
 	excludesfile = ~/.config/git/ignore
@@ -43,7 +43,6 @@
 	autostash = true
 	autosquash = true
 	missingcommitscheck = warn
-
 [rerere]
 	enabled = true
 	autoupdate = true
