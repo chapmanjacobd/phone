@@ -1,0 +1,138 @@
+# Shared Git configuration, adapted from ~/.config/git/config on the desktop.
+# Phone-specific overrides live in ~/.gitconfig.
+
+[user]
+	name = Jacob Chapman
+	email = 7908073+chapmanjacobd@users.noreply.github.com
+
+[push]
+	default = upstream
+	autosetupremote = true
+	followtags = true
+
+[core]
+	pager = delta --syntax-theme GitHub --max-line-length 1024
+	excludesfile = ~/.config/git/ignore
+	preloadindex = true
+	fscache = true
+	eol = lf
+	autocrlf = false
+	logallrefupdates = true
+	attributesfile = ~/.config/git/attributes
+	hookspath = /dev/null
+	commitgraph = true
+	multipackindex = true
+
+[transfer]
+	fsckobjects = true
+
+[fetch]
+	fsckobjects = true
+	writecommitgraph = true
+
+[receive]
+	fsckobjects = true
+
+[init]
+	defaultbranch = main
+
+[pull]
+	rebase = merges
+
+[rebase]
+	autostash = true
+	autosquash = true
+	missingcommitscheck = warn
+
+[rerere]
+	enabled = true
+	autoupdate = true
+
+# Use gh for GitHub HTTPS credentials when it is authenticated. The general
+# credential helper in ~/.gitconfig still covers other hosts.
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+
+[credential "https://gist.github.com"]
+	helper =
+	helper = !gh auth git-credential
+
+[help]
+	autocorrect = prompt
+
+[log]
+	date = relative-local
+
+[advice]
+	skippedcherrypicks = false
+
+[branch]
+	sort = -committerdate
+
+[tag]
+	sort = -taggerdate
+
+[commit]
+	template = ~/.config/git/message
+	verbose = true
+
+[receive "fsck"]
+	zeropaddedfilemode = warn
+
+[fetch "fsck"]
+	zeropaddedfilemode = ignore
+
+[interactive]
+	difffilter = delta --syntax-theme GitHub --color-only --features=interactive
+
+[diff]
+	algorithm = histogram
+	indentheuristic = true
+	colormoved = zebra
+	context = 5
+	mnemonicprefix = true
+	colormovedws = ignore-all-space
+
+[difftool]
+	prompt = false
+
+[delta]
+	navigate = true
+
+[diff "sqlite3"]
+	binary = true
+	textconv = "echo .dump | sqlite3"
+
+[merge]
+	autostash = true
+	conflictstyle = zdiff3
+	summary = true
+	diffstat = true
+	log = 50
+
+[color]
+	ui = auto
+
+[color "diff-highlight"]
+	oldnormal = red bold
+	oldhighlight = red bold 52
+	newnormal = green bold
+	newhighlight = green bold 22
+
+[color "diff"]
+	meta = yellow
+	commit = yellow bold
+	old = red bold
+	new = green bold
+	whitespace = red reverse
+
+[color "grep"]
+	match = red normal bold
+	filename = magenta
+	linenumber = green
+	column = green
+	separator = cyan
+
+[pack]
+	writebitmaplookup = true
