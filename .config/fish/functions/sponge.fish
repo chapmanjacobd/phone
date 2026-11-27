@@ -1,6 +1,6 @@
 function sponge
 
-    /usr/bin/mkdir -p (dirname "$argv")
+    command mkdir -p (dirname "$argv")
 
-    /usr/bin/sponge "$argv"
+    command sponge "$argv"
 end

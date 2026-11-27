@@ -7,6 +7,6 @@ function ls -w eza
             eza --long --header --classify --sort=none --group-directories-first $argv
         end
     else
-        /usr/bin/ls --sort=none $argv
+        command ls --sort=none $argv
     end
 end
