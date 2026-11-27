@@ -30,10 +30,24 @@ adb shell pm grant "$tasker_package" android.permission.WRITE_SECURE_SETTINGS 2>
 # Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
 # Shizuku over USB makes the tracked airplane-mode profile work without root.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
-    adb shell sh /storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh ||
-        echo "Shizuku did not start; airplane mode may need Shizuku running" >&2
+    if adb shell ps -A | grep -q shizuku_server; then
+        echo "Shizuku is already running"
+    else
+        shizuku_start=/storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh
+        if adb shell test -f "$shizuku_start"; then
+            adb shell sh "$shizuku_start" ||
+                echo "Shizuku did not start; airplane mode may need Shizuku running" >&2
+        else
+            echo "Shizuku is installed but not running; start it from the Shizuku app" >&2
+        fi
+    fi
 fi
 
-# Render the sanitized config with local secrets, convert it to a project, and
-# import it through Tasker's exported import activity.
-python3 tasker/tasker.py --transport adb push
+# On a fresh install, import the whole tracked project. On an already
+# configured phone, only import profiles and tasks that are missing: Tasker
+# refuses to import a name that already exists.
+if adb shell test -f /storage/emulated/0/tasker.xml; then
+    python3 tasker/tasker.py --transport adb add-new
+else
+    python3 tasker/tasker.py --transport adb push
+fi

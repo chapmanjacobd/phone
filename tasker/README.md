@@ -71,7 +71,8 @@ Granting `WRITE_SECURE_SETTINGS` is also done there for other settings actions.
 ## Setup integration
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML
-  to `/storage/emulated/0/tasker.xml` when local secrets exist.
+  to `/storage/emulated/0/tasker-restore.xml` when local secrets exist so the
+  phone's own `/storage/emulated/0/tasker.xml` backup is not overwritten.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled
   it grants Tasker's restricted permissions, starts Shizuku, and imports the
   tracked project.

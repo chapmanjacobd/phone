@@ -34,6 +34,7 @@ from pathlib import Path
 
 DEFAULT_PHONE = "phone"
 DEFAULT_REMOTE = "/storage/emulated/0/tasker.xml"
+DEFAULT_RESTORE_REMOTE = "/storage/emulated/0/tasker-restore.xml"
 DEFAULT_PROJECT_REMOTE = "/storage/emulated/0/phone.prj.xml"
 DEFAULT_PROJECT_NAME = "Phone"
 IMPORT_ACTIVITY = (
@@ -375,6 +376,42 @@ def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
     _run(["ssh", phone, f"cat > {shlex.quote(remote)}"], input_text=text)
 
 
+def _adb_ui_xml() -> str:
+    """Return the current ADB UI hierarchy."""
+    _run(["adb", "shell", "uiautomator", "dump", "/sdcard/window.xml"])
+    return _run(["adb", "shell", "cat", "/sdcard/window.xml"])
+
+
+def _adb_confirm_import() -> None:
+    """Tap through Tasker's import confirmation dialogs over ADB."""
+    for _ in range(8):
+        ui = _adb_ui_xml()
+        if "Import Data" not in ui and "Are you sure" not in ui:
+            return
+        for label in ("YES", "OK", "ALLOW"):
+            match = re.search(
+                rf'text="{label}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+                ui,
+            )
+            if match is None:
+                continue
+            left, top, right, bottom = map(int, match.groups())
+            _run(
+                [
+                    "adb",
+                    "shell",
+                    "input",
+                    "tap",
+                    str((left + right) // 2),
+                    str((top + bottom) // 2),
+                ]
+            )
+            time.sleep(0.5)
+            break
+        else:
+            return
+
+
 def import_xml(phone: str, remote: str, *, transport: str) -> None:
     """Ask Tasker's exported import activity to load an XML file."""
     args = [
@@ -390,6 +427,7 @@ def import_xml(phone: str, remote: str, *, transport: str) -> None:
     ]
     if transport == "adb":
         _run(["adb", "shell", "am", *args])
+        _adb_confirm_import()
     else:
         _run(["ssh", phone, "am", *args])
 
@@ -574,9 +612,10 @@ def cmd_push(args: argparse.Namespace) -> int:
         text, load_secrets(args.secrets), allow_missing=args.allow_missing
     )
     if args.full:
-        upload(args.phone, args.remote, rendered, transport=args.transport)
+        upload(args.phone, args.restore_remote, rendered, transport=args.transport)
         print(
-            f"uploaded {args.remote}; open Tasker > Data > Restore to import the full backup"
+            f"uploaded {args.restore_remote}; open Tasker > Data > Restore "
+            "to import the full backup"
         )
         return 0
     project = project_xml(rendered, args.name)
@@ -606,6 +645,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--phone", default=DEFAULT_PHONE, help="SSH host alias")
     parser.add_argument("--remote", default=DEFAULT_REMOTE, help="Tasker backup path")
+    parser.add_argument(
+        "--restore-remote",
+        default=DEFAULT_RESTORE_REMOTE,
+        help="full backup restore path",
+    )
     parser.add_argument(
         "--project-remote",
         default=DEFAULT_PROJECT_REMOTE,

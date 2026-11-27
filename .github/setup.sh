@@ -119,8 +119,8 @@ key.refresh.ssh phone
 if command -v python3 >/dev/null 2>&1 && [ -f "$repo_root/tasker/tasker.xml" ]; then
     if python3 "$repo_root/tasker/tasker.py" \
         --tracked "$repo_root/tasker/tasker.xml" \
-        render "$repo_root/tasker/tasker.xml" -o /storage/emulated/0/tasker.xml; then
-        echo "Tasker: rendered tracked config to /storage/emulated/0/tasker.xml"
+        render "$repo_root/tasker/tasker.xml" -o /storage/emulated/0/tasker-restore.xml; then
+        echo "Tasker: rendered tracked config to /storage/emulated/0/tasker-restore.xml"
     else
         echo "Tasker: no local secrets; restore a full backup manually or run .github/setup-tasker.sh from the host" >&2
     fi
