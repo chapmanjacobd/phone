@@ -1,8 +1,548 @@
-<TaskerData sr="" dvi="1" tv="6.6.20">
+<TaskerData sr="" dvi="1" tv="6.7.9">
+	<Setting sr="prefs0">
+		<n>leEnle</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs1">
+		<n>PREF_USE_2024_TASKER</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs10">
+		<n>apn</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs100">
+		<n>stroutdf</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs101">
+		<n>qst0</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs102">
+		<n>hideStatusBar</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs103">
+		<n>clock_alarm</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs104">
+		<n>lPdta</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs105">
+		<n>sbl</n>
+		<t>i</t>
+		<v>0</v>
+	</Setting>
+	<Setting sr="prefs106">
+		<n>cape</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs107">
+		<n>cmdTs</n>
+		<t>i</t>
+		<v>17</v>
+	</Setting>
+	<Setting sr="prefs11">
+		<n>PREF_IS_USING_TEST_SERVER</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs12">
+		<n>usirsbdf</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs13">
+		<n>magnetWhenOff</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs14">
+		<n>humidityWhenOff</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs15">
+		<n>lperiod</n>
+		<t>l</t>
+		<v>1500</v>
+	</Setting>
+	<Setting sr="prefs16">
+		<n>bkcuva</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs17">
+		<n>aExt</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs18">
+		<n>btpiod</n>
+		<t>l</t>
+		<v>120</v>
+	</Setting>
+	<Setting sr="prefs19">
+		<n>hardwareAccel</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs2">
+		<n>sows</n>
+		<t>l</t>
+		<v>60</v>
+	</Setting>
+	<Setting sr="prefs20">
+		<n>workForLoc</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs21">
+		<n>adbwp</n>
+		<t>s</t>
+		<v>5555</v>
+	</Setting>
+	<Setting sr="prefs22">
+		<n>wfpiod</n>
+		<t>l</t>
+		<v>120</v>
+	</Setting>
+	<Setting sr="prefs23">
+		<n>gupt</n>
+		<t>l</t>
+		<v>90</v>
+	</Setting>
+	<Setting sr="prefs24">
+		<n>aigene</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs25">
+		<n>listMarginWidthPercent</n>
+		<t>i</t>
+		<v>20</v>
+	</Setting>
+	<Setting sr="prefs26">
+		<n>uathusap</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs27">
+		<n>lightWhenOff</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs28">
+		<n>lfdd</n>
+		<t>l</t>
+		<v>600</v>
+	</Setting>
+	<Setting sr="prefs29">
+		<n>csnipD</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs3">
+		<n>oss</n>
+		<t>i</t>
+		<v>0</v>
+	</Setting>
+	<Setting sr="prefs30">
+		<n>saena</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs31">
+		<n>mqt</n>
+		<t>i</t>
+		<v>10</v>
+	</Setting>
+	<Setting sr="prefs32">
+		<n>PREF_KEEP_ACCESSIBILITY_SERVICES_ENABLED</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs33">
+		<n>shTDnoAPr</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs34">
+		<n>accelWhenOff</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs35">
+		<n>nfcda</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs36">
+		<n>stepsWhenOff</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs37">
+		<n>tEnable</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs38">
+		<n>accentIndex</n>
+		<t>i</t>
+		<v>-1</v>
+	</Setting>
+	<Setting sr="prefs39">
+		<n>asactions</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs4">
+		<n>pTs</n>
+		<t>i</t>
+		<v>17</v>
+	</Setting>
+	<Setting sr="prefs40">
+		<n>bttp</n>
+		<t>l</t>
+		<v>15</v>
+	</Setting>
+	<Setting sr="prefs41">
+		<n>newCellApi</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs42">
+		<n>kcph</n>
+		<t>s</t>
+		<v>PBEWithMD5And128BitAES-CBC-OpenSSL</v>
+	</Setting>
+	<Setting sr="prefs43">
+		<n>accMR</n>
+		<t>f</t>
+		<v>3.5</v>
+	</Setting>
+	<Setting sr="prefs44">
+		<n>lph</n>
+		<t>i</t>
+		<v>0</v>
+	</Setting>
+	<Setting sr="prefs45">
+		<n>PREF_ADVANCED_EXPORT_DESCRIPTION</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs46">
+		<n>dvcownen</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs47">
+		<n>saveMemory</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs48">
+		<n>uiori</n>
+		<t>i</t>
+		<v>0</v>
+	</Setting>
+	<Setting sr="prefs49">
+		<n>tpEn</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs5">
+		<n>lEnable</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs50">
+		<n>lockIconColour</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs51">
+		<n>sExps</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs52">
+		<n>IS_USING_TASKY</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs53">
+		<n>guped</n>
+		<t>l</t>
+		<v>120</v>
+	</Setting>
+	<Setting sr="prefs54">
+		<n>pressureWhenOff</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs55">
+		<n>custntaskthree</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs56">
+		<n>lae</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs57">
+		<n>adbLogcat</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs58">
+		<n>custntasktwo</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs59">
+		<n>shInAPr</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs6">
+		<n>mFn</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs60">
+		<n>dsten</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs61">
+		<n>appcheckMethod</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs62">
+		<n>proxWhenOff</n>
+		<t>i</t>
+		<v>1</v>
+	</Setting>
+	<Setting sr="prefs63">
+		<n>acrmd</n>
+		<t>l</t>
+		<v>1200</v>
+	</Setting>
+	<Setting sr="prefs64">
+		<n>mSi</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs65">
+		<n>sHapt</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs66">
+		<n>PREF_EXPORT_LIGHT</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs67">
+		<n>themeMaterial</n>
+		<t>i</t>
+		<v>10</v>
+	</Setting>
+	<Setting sr="prefs68">
+		<n>gcfb</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs69">
+		<n>lcD</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs7">
+		<n>pen</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs70">
+		<n>acMSr</n>
+		<t>l</t>
+		<v>300</v>
+	</Setting>
+	<Setting sr="prefs71">
+		<n>wakeForLoc</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs72">
+		<n>dsd</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs73">
+		<n>PREF_ALLOW_INSECURE_TASK_RUN_REQUESTS</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs74">
+		<n>custntaskone</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs75">
+		<n>PREF_ASK_FOR_PERMISSIONS_ON_APP_EXIT</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs76">
+		<n>ast1</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs77">
+		<n>dragModeNew</n>
+		<t>i</t>
+		<v>4</v>
+	</Setting>
+	<Setting sr="prefs78">
+		<n>ast0</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs79">
+		<n>lPEna</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs8">
+		<n>gcsa</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs80">
+		<n>notactions</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs81">
+		<n>sigmotion</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs82">
+		<n>luped</n>
+		<t>l</t>
+		<v>30</v>
+	</Setting>
+	<Setting sr="prefs83">
+		<n>cmdTmnuw</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs84">
+		<n>PREF_START_MONITOR_ON_APP_OPEN</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs85">
+		<n>gak</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs86">
+		<n>googleDriveBackups</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs87">
+		<n>cust_notification</n>
+		<t>s</t>
+		<v>cust_notification</v>
+	</Setting>
+	<Setting sr="prefs88">
+		<n>qst2</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs89">
+		<n>fExtCache</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs9">
+		<n>apl</n>
+		<t>i</t>
+		<v>4</v>
+	</Setting>
+	<Setting sr="prefs90">
+		<n>kit</n>
+		<t>i</t>
+		<v>1001</v>
+	</Setting>
+	<Setting sr="prefs91">
+		<n>avo</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs92">
+		<n>tempWhenOff</n>
+		<t>i</t>
+		<v>2</v>
+	</Setting>
+	<Setting sr="prefs93">
+		<n>lang</n>
+		<t>s</t>
+		<v>en</v>
+	</Setting>
+	<Setting sr="prefs94">
+		<n>ast3</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs95">
+		<n>ast2</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
+	<Setting sr="prefs96">
+		<n>snopin</n>
+		<t>b</t>
+		<v>true</v>
+	</Setting>
+	<Setting sr="prefs97">
+		<n>wip</n>
+		<t>l</t>
+		<v>10</v>
+	</Setting>
+	<Setting sr="prefs98">
+		<n>anm</n>
+		<t>b</t>
+		<v>false</v>
+	</Setting>
+	<Setting sr="prefs99">
+		<n>qst1</n>
+		<t>s</t>
+		<v></v>
+	</Setting>
 	<Profile sr="prof17" ve="2">
 		<cdate>1665101576521</cdate>
 		<edate>1790522362054</edate>
-		<flags>8</flags>
+		<flags>10</flags>
 		<id>17</id>
 		<limit>true</limit>
 		<mid0>15</mid0>
@@ -22,7 +562,7 @@
 	</Profile>
 	<Profile sr="prof2" ve="2">
 		<cdate>1665101576521</cdate>
-		<edate>1790522226826</edate>
+		<edate>1794951510863</edate>
 		<flags>10</flags>
 		<id>2</id>
 		<mid0>16</mid0>
@@ -57,8 +597,8 @@
 	</Profile>
 	<Profile sr="prof25" ve="2">
 		<cdate>1789967979608</cdate>
-		<edate>1789968213209</edate>
-		<flags>10</flags>
+		<edate>1795811069463</edate>
+		<flags>8</flags>
 		<id>25</id>
 		<mid0>26</mid0>
 		<nme>Quiet Hours Start</nme>
@@ -69,9 +609,110 @@
 			<tm>2</tm>
 		</Time>
 	</Profile>
+	<Profile sr="prof29" ve="2">
+		<cdate>1793833119240</cdate>
+		<edate>1793837153887</edate>
+		<flags>10</flags>
+		<id>29</id>
+		<mid0>28</mid0>
+		<nme>Upload Steps</nme>
+		<Day sr="con0">
+			<mday0>32</mday0>
+			<mday1>18</mday1>
+			<mday2>4</mday2>
+		</Day>
+		<Time sr="con1">
+			<fh>21</fh>
+			<fm>5</fm>
+			<th>21</th>
+			<tm>10</tm>
+		</Time>
+	</Profile>
+	<Profile sr="prof54" ve="2">
+		<cdate>1795820445946</cdate>
+		<edate>1795819748673</edate>
+		<flags>10</flags>
+		<id>54</id>
+		<mid0>53</mid0>
+		<nme>Tasker Backup Trigger</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.TASKER_BACKUP</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof56" ve="2">
+		<cdate>1795820458031</cdate>
+		<edate>1795819748673</edate>
+		<flags>10</flags>
+		<id>56</id>
+		<mid0>55</mid0>
+		<nme>Airplane On (manual)</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.AIRPLANE_ON</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof57" ve="2">
+		<cdate>1795820463537</cdate>
+		<edate>1795819416367</edate>
+		<flags>10</flags>
+		<id>57</id>
+		<limit>true</limit>
+		<mid0>53</mid0>
+		<nme>Tasker Backup</nme>
+		<Time sr="con0">
+			<fh>3</fh>
+			<fm>30</fm>
+			<th>3</th>
+			<tm>32</tm>
+		</Time>
+	</Profile>
+	<Profile sr="prof59" ve="2">
+		<cdate>1795820467043</cdate>
+		<edate>1795819416367</edate>
+		<flags>10</flags>
+		<id>59</id>
+		<mid0>55</mid0>
+		<mid1>58</mid1>
+		<nme>Night Charge Airplane</nme>
+		<State sr="con0" ve="2">
+			<code>10</code>
+			<Int sr="arg0" val="0"/>
+		</State>
+		<Time sr="con1">
+			<fh>23</fh>
+			<fm>0</fm>
+			<th>6</th>
+			<tm>0</tm>
+		</Time>
+	</Profile>
+	<Profile sr="prof62" ve="2">
+		<cdate>1795820606971</cdate>
+		<edate>1795819748673</edate>
+		<flags>10</flags>
+		<id>62</id>
+		<mid0>58</mid0>
+		<nme>Airplane Off (manual)</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.AIRPLANE_OFF</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
 	<Profile sr="prof8" ve="2">
 		<cdate>1665101576521</cdate>
-		<edate>1769566741287</edate>
+		<edate>1793827408672</edate>
 		<flags>10</flags>
 		<id>8</id>
 		<mid0>6</mid0>
@@ -79,7 +720,7 @@
 		<State sr="con0" ve="2">
 			<code>3</code>
 			<Str sr="arg0" ve="3"/>
-			<Str sr="arg1" ve="3">{{BT_MAC_3}}/{{BT_MAC_6}}/{{BT_MAC_5}}/{{BT_MAC_1}}/{{BT_MAC_10}}</Str>
+			<Str sr="arg1" ve="3">{{BT_MAC_3}}/{{BT_MAC_5}}/{{BT_MAC_7}}/{{BT_MAC_1}}/{{BT_MAC_10}}</Str>
 		</State>
 		<State sr="con1" ve="2">
 			<code>105</code>
@@ -110,93 +751,13 @@
 			<Int sr="arg3" val="0"/>
 		</State>
 	</Profile>
-	<Profile sr="prof27" ve="2">
-		<cdate>1795819416367</cdate>
-		<edate>1795819416367</edate>
-		<flags>10</flags>
-		<id>27</id>
-		<mid0>27</mid0>
-		<mid1>28</mid1>
-		<nme>Night Charge Airplane</nme>
-		<State sr="con0" ve="2">
-			<code>10</code>
-			<Int sr="arg0" val="0" />
-		</State>
-		<Time sr="con1">
-			<fh>23</fh>
-			<fm>0</fm>
-			<th>6</th>
-			<tm>0</tm>
-		</Time>
-	</Profile>
-	<Profile sr="prof28" ve="2">
-		<cdate>1795819416367</cdate>
-		<edate>1795819416367</edate>
-		<flags>10</flags>
-		<id>28</id>
-		<mid0>29</mid0>
-		<nme>Tasker Backup</nme>
-		<Time sr="con0">
-			<fh>3</fh>
-			<fm>30</fm>
-			<th>3</th>
-			<tm>32</tm>
-		</Time>
-	</Profile>
-	<Profile sr="prof29" ve="2">
-		<cdate>1795819748673</cdate>
-		<edate>1795819748673</edate>
-		<flags>10</flags>
-		<id>29</id>
-		<mid0>27</mid0>
-		<nme>Airplane On (manual)</nme>
-		<Event sr="con0" ve="2">
-			<code>599</code>
-			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.AIRPLANE_ON</Str>
-			<Int sr="arg1" val="0" />
-			<Int sr="arg2" val="0" />
-			<Str sr="arg3" ve="3" />
-			<Str sr="arg4" ve="3" />
-		</Event>
-	</Profile>
-	<Profile sr="prof30" ve="2">
-		<cdate>1795819748673</cdate>
-		<edate>1795819748673</edate>
-		<flags>10</flags>
-		<id>30</id>
-		<mid0>28</mid0>
-		<nme>Airplane Off (manual)</nme>
-		<Event sr="con0" ve="2">
-			<code>599</code>
-			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.AIRPLANE_OFF</Str>
-			<Int sr="arg1" val="0" />
-			<Int sr="arg2" val="0" />
-			<Str sr="arg3" ve="3" />
-			<Str sr="arg4" ve="3" />
-		</Event>
-	</Profile>
-	<Profile sr="prof31" ve="2">
-		<cdate>1795819748673</cdate>
-		<edate>1795819748673</edate>
-		<flags>10</flags>
-		<id>31</id>
-		<mid0>29</mid0>
-		<nme>Tasker Backup Trigger</nme>
-		<Event sr="con0" ve="2">
-			<code>599</code>
-			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.TASKER_BACKUP</Str>
-			<Int sr="arg1" val="0" />
-			<Int sr="arg2" val="0" />
-			<Str sr="arg3" ve="3" />
-			<Str sr="arg4" ve="3" />
-		</Event>
-	</Profile>
 	<Project sr="proj0" ve="2">
 		<cdate>1665100902950</cdate>
-		<mdate>1795819416367</mdate>
+		<id>e90371b6-e665-41ff-b43b-a90e685de88a</id>
+		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,17,20,25,27,28,29,30,31</pids>
-		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,27,28,29</tids>
+		<pids>2,8,9,17,20,25,29,54,56,57,59,62</pids>
+		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -538,7 +1099,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 	</Task>
 	<Task sr="task16">
 		<cdate>1674617950909</cdate>
-		<edate>1790523646731</edate>
+		<edate>1794951501203</edate>
 		<id>16</id>
 		<nme>OtherMusic</nme>
 		<pri>1000</pri>
@@ -831,6 +1392,8 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg14" val="1"/>
 			<Str sr="arg15" ve="3"/>
 			<Int sr="arg16" val="1"/>
+			<Str sr="arg17" ve="3"/>
+			<Int sr="arg18" val="0"/>
 			<Str sr="arg2" ve="3">Custom</Str>
 			<Str sr="arg3" ve="3"/>
 			<Str sr="arg4" ve="3"/>
@@ -855,7 +1418,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 	</Task>
 	<Task sr="task26">
 		<cdate>1789968011279</cdate>
-		<edate>1789968141388</edate>
+		<edate>1795811078306</edate>
 		<id>26</id>
 		<nme>Quiet Hours</nme>
 		<Action sr="act0" ve="7">
@@ -864,10 +1427,39 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="0"/>
 		</Action>
+		<Action sr="act1" ve="7">
+			<code>333</code>
+			<Int sr="arg0" val="1"/>
+			<Bundle sr="arg1">
+				<Vals sr="val">
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES>&lt;StringArray sr=""&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;%new_state
+New State
+true if it after the action the setting is enabled, false if not&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;&lt;/StringArray&gt;</net.dinglisch.android.tasker.RELEVANT_VARIABLES>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>[Ljava.lang.String;</net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>
+				</Vals>
+			</Bundle>
+		</Action>
+	</Task>
+	<Task sr="task28">
+		<cdate>1793832981855</cdate>
+		<edate>1793837032282</edate>
+		<id>28</id>
+		<nme>Open PersonifyHealth</nme>
+		<Action sr="act0" ve="7">
+			<code>20</code>
+			<App sr="arg0">
+				<appClass>com.virginpulse.features.splash.presentation.SplashActivity</appClass>
+				<appPkg>com.virginpulse.virginpulse</appPkg>
+				<label>Personify Health</label>
+			</App>
+			<Str sr="arg1" ve="3"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
 	</Task>
 	<Task sr="task3">
 		<cdate>1665101581438</cdate>
-		<edate>1789080455519</edate>
+		<edate>1795820501089</edate>
 		<id>3</id>
 		<nme>Music</nme>
 		<pri>100</pri>
@@ -923,7 +1515,7 @@ Terminal S</com.twofortyfouram.locale.intent.extra.BLURB>
 	</Task>
 	<Task sr="task4">
 		<cdate>1665101581438</cdate>
-		<edate>1789080439648</edate>
+		<edate>1794951590280</edate>
 		<id>4</id>
 		<nme>MusicOff</nme>
 		<pri>100</pri>
@@ -932,6 +1524,13 @@ Terminal S</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg0" val="5"/>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="0"/>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%VOLM</lhs>
+					<op>7</op>
+					<rhs>5</rhs>
+				</Condition>
+			</ConditionList>
 		</Action>
 		<Action sr="act1" ve="7">
 			<code>1256900802</code>
@@ -1028,6 +1627,52 @@ Terminal Sessio</com.twofortyfouram.locale.intent.extra.BLURB>
 		</Action>
 		<Img sr="icn" ve="2">
 			<nme>hl_aaa_ext_armchair</nme>
+		</Img>
+	</Task>
+	<Task sr="task53">
+		<cdate>1795819416367</cdate>
+		<edate>1795819416367</edate>
+		<id>53</id>
+		<nme>Tasker Backup</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>322</code>
+			<Str sr="arg0" ve="3">/storage/emulated/0/tasker.xml</Str>
+			<Str sr="arg1" ve="3"/>
+			<Int sr="arg2" val="1"/>
+		</Action>
+		<Img sr="icn" ve="2">
+			<nme>mw_file_download</nme>
+		</Img>
+	</Task>
+	<Task sr="task55">
+		<cdate>1795819416367</cdate>
+		<edate>1795819416367</edate>
+		<id>55</id>
+		<nme>Night Charge Airplane On</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>333</code>
+			<Int sr="arg0" val="1"/>
+			<Bundle sr="arg1"/>
+		</Action>
+		<Img sr="icn" ve="2">
+			<nme>mw_device_airplanemode_active</nme>
+		</Img>
+	</Task>
+	<Task sr="task58">
+		<cdate>1795819416367</cdate>
+		<edate>1795819416367</edate>
+		<id>58</id>
+		<nme>Night Charge Airplane Off</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>333</code>
+			<Int sr="arg0" val="0"/>
+			<Bundle sr="arg1"/>
+		</Action>
+		<Img sr="icn" ve="2">
+			<nme>mw_device_airplanemode_inactive</nme>
 		</Img>
 	</Task>
 	<Task sr="task6">
@@ -1146,47 +1791,6 @@ Termina</com.twofortyfouram.locale.intent.extra.BLURB>
 		</Action>
 		<Img sr="icn" ve="2">
 			<nme>mw_av_play_circle_filled</nme>
-		</Img>
-	</Task>
-	<Task sr="task27">
-		<cdate>1795819416367</cdate>
-		<edate>1795819416367</edate>
-		<id>27</id>
-		<nme>Night Charge Airplane On</nme>
-		<Action sr="act0" ve="7">
-			<code>333</code>
-			<Int sr="arg0" val="1" />
-		</Action>
-		<Img sr="icn" ve="2">
-			<nme>mw_device_airplanemode_active</nme>
-		</Img>
-	</Task>
-	<Task sr="task28">
-		<cdate>1795819416367</cdate>
-		<edate>1795819416367</edate>
-		<id>28</id>
-		<nme>Night Charge Airplane Off</nme>
-		<Action sr="act0" ve="7">
-			<code>333</code>
-			<Int sr="arg0" val="0" />
-		</Action>
-		<Img sr="icn" ve="2">
-			<nme>mw_device_airplanemode_inactive</nme>
-		</Img>
-	</Task>
-	<Task sr="task29">
-		<cdate>1795819416367</cdate>
-		<edate>1795819416367</edate>
-		<id>29</id>
-		<nme>Tasker Backup</nme>
-		<Action sr="act0" ve="7">
-			<code>322</code>
-			<Str sr="arg0" ve="3">/storage/emulated/0/tasker.xml</Str>
-			<Str sr="arg1" ve="3" />
-			<Int sr="arg2" val="1" />
-		</Action>
-		<Img sr="icn" ve="2">
-			<nme>mw_file_download</nme>
 		</Img>
 	</Task>
 </TaskerData>
