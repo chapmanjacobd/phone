@@ -27,7 +27,7 @@ abbr -a -- ipy ipython
 abbr -a -- mkcdtemp 'cd (mktemp -d)'
 abbr -a -- zj z j
 abbr -a -- log logcat
-abbr -a -- wipam git amend
+abbr -a -- wipam git commit --amend --no-edit
 abbr -a -- tmux tmux new-session -A -s phone
 abbr -a -- pkguninstall apt.uninstall
 abbr -a -- refresh-sdcard am broadcast -a android.intent.action.MEDIA_MOUNTED -d file:///sdcard

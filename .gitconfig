@@ -21,7 +21,3 @@
 [alias]
 	unmerged = for-each-ref --sort='authordate' --format='%(authordate:short), %(authorname), %(refname:lstrip=2)' --no-merged
 	conflicts = !git diff --name-only --diff-filter U
-	edit-conflicts = !git conflicts | xargs -r $(git var GIT_EDITOR)
-	history = log --follow -p --
-	amend = !git commit --amend --no-edit && git push -f
-	divergence = log --reverse --oneline ..main
