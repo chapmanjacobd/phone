@@ -102,7 +102,6 @@
 [diff "sqlite3"]
 	binary = true
 	textconv = "echo .dump | sqlite3"
-
 [merge]
 	autostash = true
 	conflictstyle = zdiff3
