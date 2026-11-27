@@ -87,6 +87,13 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"(?<![\w.+-])(?P<value>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)(?![\w.-])"),
     ),
     (
+        "UUID",
+        re.compile(
+            r"(?i)(?P<value>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+            r"[0-9a-f]{4}-[0-9a-f]{12})"
+        ),
+    ),
+    (
         "SECRET",
         re.compile(
             r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|pwd|"
@@ -105,6 +112,7 @@ MUST_REDACT = {
     "BT_MAC",
     "IPV4",
     "EMAIL",
+    "UUID",
 }
 
 

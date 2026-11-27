@@ -73,6 +73,14 @@ def test_assert_clean_rejects_email() -> None:
         tc.assert_clean("contact me@example.com")
 
 
+def test_uuid_is_redacted() -> None:
+    raw = "project e90371b6-e665-41ff-b43b-a90e685de88a"
+    sanitized, values = tc.redact(raw, {})
+
+    assert "e90371b6-e665-41ff-b43b-a90e685de88a" not in sanitized
+    assert tc.render(sanitized, values) == raw
+
+
 def test_url_password_and_auth_header_are_redacted() -> None:
     raw = "https://user:hunter2@example.com/path\nAuthorization: Bearer abc.def.ghi\n"
     sanitized, values = tc.redact(raw, {})
