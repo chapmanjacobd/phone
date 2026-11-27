@@ -1,0 +1,2 @@
+#!/data/data/com.termux/files/usr/bin/sh
+echo "crond: exited (status=$1 signal=${2:-none})"

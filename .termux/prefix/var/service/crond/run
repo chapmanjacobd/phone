@@ -1,0 +1,51 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# crond uses a global pid/lock file. If runsvdir is killed or replaced while
+# its children keep running (e.g. `service-daemon restart`), the old crond
+# survives and every new crond exits with "can't lock ... otherpid".
+# Reclaim that lock before starting, but only if the PID is still a crond.
+
+prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+pidfile="$prefix/var/run/crond.pid"
+
+is_crond() {
+    [ -n "$1" ] || return 1
+    kill -0 "$1" 2>/dev/null || return 1
+    cmd=$(tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n 1)
+    [ "${cmd##*/}" = crond ]
+}
+
+if [ -s "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null)
+    case "$pid" in
+        ''|*[!0-9]*) pid= ;;
+    esac
+
+    if is_crond "$pid"; then
+        echo "crond: reclaiming lock from orphan pid $pid"
+        kill -TERM "$pid" 2>/dev/null
+
+        n=0
+        while [ "$n" -lt 25 ] && kill -0 "$pid" 2>/dev/null; do
+            sleep 0.2 2>/dev/null || sleep 1
+            n=$((n + 1))
+        done
+
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "crond: orphan pid $pid ignored TERM, sending KILL"
+            kill -KILL "$pid" 2>/dev/null
+            sleep 1
+        fi
+    elif [ -n "$pid" ]; then
+        echo "crond: removing stale pidfile for non-crond pid $pid"
+    fi
+
+    # Never start a second daemon while the lock owner is still alive.
+    if is_crond "$pid"; then
+        echo "crond: pid $pid still holds $pidfile; will retry"
+        exit 1
+    fi
+
+    rm -f "$pidfile"
+fi
+
+exec crond -n -s
