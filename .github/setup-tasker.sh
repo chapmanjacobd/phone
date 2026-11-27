@@ -1,0 +1,39 @@
+#!/bin/bash
+# Host-side Tasker setup. Run this from the repo with the phone connected over
+# USB and USB debugging enabled.
+
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
+cd "$repo_root" || exit 1
+
+tasker_package=net.dinglisch.android.taskerm
+
+if ! command -v adb >/dev/null 2>&1; then
+    echo "adb is required; install android-tools and enable USB debugging" >&2
+    exit 1
+fi
+
+adb wait-for-device
+
+if ! adb shell pm list packages "$tasker_package" | grep -q "package:$tasker_package"; then
+    echo "Tasker is not installed on the connected device" >&2
+    echo "Install it with Obtainium (the export is in .github/) and rerun" >&2
+    exit 1
+fi
+
+# These permissions are not grantable from the UI. Tasker uses them for media
+# buttons and for settings that are otherwise blocked on modern Android.
+adb shell pm grant "$tasker_package" android.permission.SET_MEDIA_KEY_LISTENER 2>/dev/null || true
+adb shell pm grant "$tasker_package" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+
+# Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
+# Shizuku over USB makes the tracked airplane-mode profile work without root.
+if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
+    adb shell sh /storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh ||
+        echo "Shizuku did not start; airplane mode may need Shizuku running" >&2
+fi
+
+# Render the sanitized config with local secrets, convert it to a project, and
+# import it through Tasker's exported import activity.
+python3 tasker/tasker.py --transport adb push

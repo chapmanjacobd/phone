@@ -1,0 +1,694 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: WTFPL
+
+"""Track Tasker configuration in git without publishing device secrets.
+
+Tasker can export its complete configuration as an XML data backup. That file
+contains useful automation history, but it also contains identifiers such as
+Bluetooth MAC addresses. This tool replaces those values with stable
+``{{TOKEN}}`` placeholders before the XML is committed, and renders the real
+values back from an untracked secrets file when the configuration is restored.
+
+Examples:
+    >>> redact("AA:BB:CC:DD:EE:FF", {})[0]
+    '{{BT_MAC_1}}'
+    >>> render("AA:BB:CC:DD:EE:FF", {"{{BT_MAC_1}}": "AA:BB:CC:DD:EE:FF"})
+    'AA:BB:CC:DD:EE:FF'
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable
+from pathlib import Path
+
+DEFAULT_PHONE = "phone"
+DEFAULT_REMOTE = "/storage/emulated/0/tasker.xml"
+DEFAULT_PROJECT_REMOTE = "/storage/emulated/0/phone.prj.xml"
+DEFAULT_PROJECT_NAME = "Phone"
+IMPORT_ACTIVITY = (
+    "net.dinglisch.android.taskerm/"
+    "com.joaomgcd.taskerm.datashare.import.ActivityImportTaskerDataFromXml"
+)
+TOKEN_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+SECRETS_VERSION = 1
+
+# Ordered from most specific to most generic. Each entry is (kind, regex).
+# The regex must have a group named "value" that identifies the secret text.
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "PRIVATE_KEY",
+        re.compile(
+            r"(?P<value>-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----)",
+            re.DOTALL,
+        ),
+    ),
+    (
+        "URL_PASSWORD",
+        re.compile(r"(?P<prefix>https?://[^/\s:@]+:)(?P<value>[^/\s@]+)(?P<suffix>@)"),
+    ),
+    (
+        "AUTH_TOKEN",
+        re.compile(
+            r"(?P<prefix>(?i:authorization)\s*[:=]\s*(?i:bearer|basic)\s+)"
+            r"(?P<value>[A-Za-z0-9._~+/=-]+)"
+        ),
+    ),
+    (
+        "BT_MAC",
+        re.compile(
+            r"(?<![0-9A-Fa-f:.-])"
+            r"(?P<value>(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})"
+            r"(?![0-9A-Fa-f:.-])"
+        ),
+    ),
+    (
+        "IPV4",
+        re.compile(
+            r"(?<![\d.])"
+            r"(?P<value>(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+            r"(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})"
+            r"(?![\d.])"
+        ),
+    ),
+    (
+        "EMAIL",
+        re.compile(r"(?<![\w.+-])(?P<value>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)(?![\w.-])"),
+    ),
+    (
+        "SECRET",
+        re.compile(
+            r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|pwd|"
+            r"authorization|cookie)\b\s*[:=]\s*[\"']?"
+            r"(?P<value>(?!\{\{)(?!(?i:bearer|basic)\b)[^\"'\s,;&<>]+)"
+        ),
+    ),
+)
+
+# Findings that are never acceptable in the tracked XML. The generic SECRET
+# pattern is intentionally omitted here because it can match prose.
+MUST_REDACT = {
+    "PRIVATE_KEY",
+    "URL_PASSWORD",
+    "AUTH_TOKEN",
+    "BT_MAC",
+    "IPV4",
+    "EMAIL",
+}
+
+
+class MissingSecretsError(RuntimeError):
+    """Raised when the tracked XML refers to a token with no local value."""
+
+
+def default_secrets_path() -> Path:
+    """Return the default untracked secrets location."""
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return config_home / "tasker" / "secrets.json"
+
+
+def default_tracked_path() -> Path:
+    """Return the tracked sanitized data backup path."""
+    return Path(__file__).with_name("tasker.xml")
+
+
+def load_secrets(path: Path) -> dict[str, str]:
+    """Load a token-to-value mapping.
+
+    Parameters
+    ----------
+    path
+        JSON file. Both ``{"values": {...}}`` and a plain mapping are accepted.
+
+    Returns
+    -------
+    dict[str, str]
+        Token-to-secret mapping. A missing file returns an empty mapping.
+    """
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    values = data.get("values", data) if isinstance(data, dict) else {}
+    if not isinstance(values, dict):
+        raise TypeError(f"{path}: expected a JSON object")
+    return {str(k): str(v) for k, v in values.items()}
+
+
+def save_secrets(path: Path, values: dict[str, str]) -> None:
+    """Write a token-to-value mapping with private file permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    payload = {"version": SECRETS_VERSION, "values": dict(sorted(values.items()))}
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    path.chmod(0o600)
+
+
+def _next_token(kind: str, values: dict[str, str]) -> str:
+    """Return the next unused token for a kind."""
+    numbers = [
+        int(match.group(1))
+        for token in values
+        if (match := re.fullmatch(r"\{\{" + re.escape(kind) + r"_(\d+)\}\}", token))
+    ]
+    return f"{{{{{kind}_{max(numbers, default=0) + 1}}}}}"
+
+
+def redact(text: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Replace secrets in *text* with stable tokens.
+
+    Parameters
+    ----------
+    text
+        Raw Tasker XML or any other text.
+    values
+        Existing token-to-secret mapping. The mapping is not modified.
+
+    Returns
+    -------
+    tuple[str, dict[str, str]]
+        Sanitized text and an updated mapping.
+    """
+    updated = dict(values)
+    reverse = {value: token for token, value in updated.items()}
+
+    for kind, pattern in SECRET_PATTERNS:
+
+        def replace(match: re.Match[str], kind: str = kind) -> str:
+            value = match.group("value")
+            token = reverse.get(value)
+            if token is None:
+                token = _next_token(kind, updated)
+                updated[token] = value
+                reverse[value] = token
+            prefix = match.groupdict().get("prefix") or ""
+            suffix = match.groupdict().get("suffix") or ""
+            return f"{prefix}{token}{suffix}"
+
+        text = pattern.sub(replace, text)
+
+    return text, updated
+
+
+def render(
+    text: str,
+    values: dict[str, str],
+    *,
+    allow_missing: bool = False,
+) -> str:
+    """Replace tokens in *text* with their secret values.
+
+    Raises
+    ------
+    MissingSecretsError
+        If a token has no value and *allow_missing* is false.
+    """
+    missing: set[str] = set()
+
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token in values:
+            return values[token]
+        missing.add(token)
+        return token
+
+    rendered = TOKEN_RE.sub(replace, text)
+    if missing and not allow_missing:
+        names = ", ".join(sorted(missing))
+        raise MissingSecretsError(f"missing values for: {names}")
+    return rendered
+
+
+def findings(text: str, *, include_generic: bool = False) -> list[str]:
+    """Return a list of human-readable unredacted findings."""
+    result: list[str] = []
+    for kind, pattern in SECRET_PATTERNS:
+        if not include_generic and kind not in MUST_REDACT:
+            continue
+        for match in pattern.finditer(text):
+            result.append(f"{kind}: {match.group('value')[:80]}")
+    return result
+
+
+def assert_clean(text: str) -> None:
+    """Raise if *text* still contains a high-confidence secret."""
+    found = findings(text)
+    if found:
+        raise SystemExit("refusing to write unredacted secrets:\n" + "\n".join(found))
+
+
+def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
+    """Convert a Tasker data backup into a standalone project export.
+
+    Tasker can import a project XML through its exported import activity, while
+    a full data backup has to be restored through the Tasker UI. The project
+    keeps every profile and task from the backup so it can be used on a fresh
+    installation.
+    """
+    root = ET.fromstring(text)
+    if root.tag != "TaskerData":
+        raise ValueError(f"expected TaskerData root, got {root.tag!r}")
+
+    output = ET.Element(
+        "TaskerData",
+        {
+            "sr": "",
+            "dvi": root.get("dvi", "1"),
+            "tv": root.get("tv", ""),
+        },
+    )
+    dmetric = root.find("dmetric")
+    if dmetric is not None:
+        output.append(dmetric)
+
+    profiles = root.findall("Profile")
+    scenes = root.findall("Scene")
+    tasks = root.findall("Task")
+
+    for profile in profiles:
+        output.append(profile)
+    for scene in scenes:
+        output.append(scene)
+
+    now = str(int(time.time() * 1000))
+    project = ET.SubElement(output, "Project", {"sr": "proj0", "ve": "2"})
+    ET.SubElement(project, "cdate").text = now
+    ET.SubElement(project, "mdate").text = now
+    ET.SubElement(project, "name").text = name
+
+    profile_ids = [p.findtext("id") for p in profiles if p.findtext("id")]
+    task_ids = [t.findtext("id") for t in tasks if t.findtext("id")]
+    scene_names = [s.findtext("nme") for s in scenes if s.findtext("nme")]
+    if profile_ids:
+        ET.SubElement(project, "pids").text = ",".join(profile_ids)
+    if scene_names:
+        ET.SubElement(project, "scenes").text = ",".join(scene_names)
+    if task_ids:
+        ET.SubElement(project, "tids").text = ",".join(task_ids)
+
+    for task in tasks:
+        output.append(task)
+
+    ET.indent(output, space="\t")
+    body = ET.tostring(output, encoding="unicode")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
+
+
+def _xml_root(text: str) -> ET.Element:
+    """Parse Tasker XML and verify its root element."""
+    root = ET.fromstring(text)
+    if root.tag != "TaskerData":
+        raise ValueError(f"expected TaskerData root, got {root.tag!r}")
+    return root
+
+
+def export_profile(
+    profile: ET.Element,
+    tasks: dict[str, ET.Element],
+    tv: str,
+) -> str:
+    """Serialize one profile plus its entry and exit tasks."""
+    output = ET.Element("TaskerData", {"sr": "", "dvi": "1", "tv": tv})
+    output.append(profile)
+    for key in ("mid0", "mid1"):
+        task_id = profile.findtext(key)
+        if task_id and task_id in tasks:
+            output.append(tasks[task_id])
+    ET.indent(output, space="\t")
+    body = ET.tostring(output, encoding="unicode")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
+
+
+def export_task(task: ET.Element, tv: str) -> str:
+    """Serialize one standalone task."""
+    output = ET.Element("TaskerData", {"sr": "", "dvi": "1", "tv": tv})
+    output.append(task)
+    ET.indent(output, space="\t")
+    body = ET.tostring(output, encoding="unicode")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
+
+
+def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
+    """Run a command and return stdout, raising on failure."""
+    result = subprocess.run(
+        list(command),
+        input=input_text,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            f"command failed ({result.returncode}): {' '.join(command)}\n"
+            f"{result.stderr.strip()}"
+        )
+    return result.stdout
+
+
+def pull(phone: str, remote: str) -> str:
+    """Read the current Tasker backup from the phone over SSH."""
+    return _run(["ssh", phone, "cat", remote])
+
+
+def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
+    """Write text to the phone, using SSH or ADB."""
+    if transport == "adb":
+        with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as handle:
+            handle.write(text)
+            local = handle.name
+        try:
+            _run(["adb", "push", local, remote])
+        finally:
+            Path(local).unlink(missing_ok=True)
+        return
+    _run(["ssh", phone, f"cat > {shlex.quote(remote)}"], input_text=text)
+
+
+def import_xml(phone: str, remote: str, *, transport: str) -> None:
+    """Ask Tasker's exported import activity to load an XML file."""
+    args = [
+        "start",
+        "-W",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        f"file://{remote}",
+        "-t",
+        "text/xml",
+        IMPORT_ACTIVITY,
+    ]
+    if transport == "adb":
+        _run(["adb", "shell", "am", *args])
+    else:
+        _run(["ssh", phone, "am", *args])
+
+
+def cmd_capture(args: argparse.Namespace) -> int:
+    """Pull the phone backup, sanitize it, and update the tracked file."""
+    raw = pull(args.phone, args.remote)
+    sanitized, values = redact(raw, load_secrets(args.secrets))
+    assert_clean(sanitized)
+    args.tracked.parent.mkdir(parents=True, exist_ok=True)
+    args.tracked.write_text(sanitized, encoding="utf-8")
+    save_secrets(args.secrets, values)
+    print(f"wrote {args.tracked} ({len(values)} secret values in {args.secrets})")
+    return 0
+
+
+def cmd_sanitize(args: argparse.Namespace) -> int:
+    """Sanitize a local file."""
+    raw = Path(args.input).read_text(encoding="utf-8")
+    sanitized, values = redact(raw, load_secrets(args.secrets))
+    assert_clean(sanitized)
+    Path(args.output).write_text(sanitized, encoding="utf-8")
+    save_secrets(args.secrets, values)
+    print(f"wrote {args.output} ({len(values)} secret values in {args.secrets})")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    """Render a sanitized file back to raw XML."""
+    text = Path(args.input).read_text(encoding="utf-8")
+    rendered = render(
+        text, load_secrets(args.secrets), allow_missing=args.allow_missing
+    )
+    if args.output == "-":
+        sys.stdout.write(rendered)
+    else:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+        print(f"wrote {args.output}")
+    return 0
+
+
+def cmd_project(args: argparse.Namespace) -> int:
+    """Write a Tasker project export from the sanitized backup."""
+    text = Path(args.input).read_text(encoding="utf-8")
+    rendered = render(
+        text, load_secrets(args.secrets), allow_missing=args.allow_missing
+    )
+    Path(args.output).write_text(project_xml(rendered, args.name), encoding="utf-8")
+    print(f"wrote {args.output}")
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    """Compare the phone's current config with the tracked sanitized config."""
+    raw = pull(args.phone, args.remote)
+    current, _ = redact(raw, load_secrets(args.secrets))
+    tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
+    current_lines = current.splitlines(keepends=True)
+    diff = list(
+        difflib.unified_diff(
+            tracked,
+            current_lines,
+            fromfile=str(args.tracked),
+            tofile=f"{args.phone}:{args.remote}",
+        )
+    )
+    if diff:
+        sys.stdout.writelines(diff)
+        return 1
+    print("no differences")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Verify the tracked file contains no high-confidence secrets."""
+    assert_clean(args.tracked.read_text(encoding="utf-8"))
+    print(f"{args.tracked} contains no high-confidence secrets")
+    return 0
+
+
+def cmd_add_new(args: argparse.Namespace) -> int:
+    """Import profiles and tasks that exist only in the tracked config.
+
+    Tasker refuses to import a profile or task when its name already exists.
+    This command therefore compares the tracked config with the phone's current
+    backup and imports only the new entries. It is the safe update path for an
+    already-configured phone; a fresh install should use ``push``.
+    """
+    values = load_secrets(args.secrets)
+    current_text, _ = redact(pull(args.phone, args.remote), values)
+    tracked_text = render(
+        args.tracked.read_text(encoding="utf-8"),
+        values,
+        allow_missing=args.allow_missing,
+    )
+
+    current_root = _xml_root(current_text)
+    tracked_root = _xml_root(tracked_text)
+    current_profiles = {p.findtext("nme") for p in current_root.findall("Profile")}
+    current_tasks = {t.findtext("nme") for t in current_root.findall("Task")}
+
+    tasks_by_id = {
+        task.findtext("id"): task
+        for task in tracked_root.findall("Task")
+        if task.findtext("id")
+    }
+    new_profiles = [
+        profile
+        for profile in tracked_root.findall("Profile")
+        if profile.findtext("nme") not in current_profiles
+    ]
+    new_tasks = [
+        task
+        for task in tracked_root.findall("Task")
+        if task.findtext("nme") not in current_tasks
+    ]
+
+    if args.only:
+        wanted = {name.strip() for name in args.only.split(",") if name.strip()}
+        new_profiles = [p for p in new_profiles if p.findtext("nme") in wanted]
+        new_tasks = [t for t in new_tasks if t.findtext("nme") in wanted]
+
+    if not new_profiles and not new_tasks:
+        print("phone already has every requested profile and task")
+        return 0
+
+    tv = tracked_root.get("tv", "")
+    imported: list[str] = []
+    tempdir = Path(tempfile.mkdtemp(prefix="tasker-add-"))
+    try:
+        for profile in new_profiles:
+            name = profile.findtext("nme") or profile.get("sr") or "profile"
+            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
+            local = tempdir / f"{slug}.prf.xml"
+            local.write_text(export_profile(profile, tasks_by_id, tv), encoding="utf-8")
+            remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
+            upload(
+                args.phone,
+                remote,
+                local.read_text(encoding="utf-8"),
+                transport=args.transport,
+            )
+            import_xml(args.phone, remote, transport=args.transport)
+            imported.append(f"profile {name!r}")
+
+        referenced = {
+            profile.findtext(key)
+            for profile in new_profiles
+            for key in ("mid0", "mid1")
+            if profile.findtext(key)
+        }
+        for task in new_tasks:
+            task_id = task.findtext("id")
+            if task_id in referenced:
+                continue
+            name = task.findtext("nme") or task.get("sr") or "task"
+            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
+            local = tempdir / f"{slug}.tsk.xml"
+            local.write_text(export_task(task, tv), encoding="utf-8")
+            remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
+            upload(
+                args.phone,
+                remote,
+                local.read_text(encoding="utf-8"),
+                transport=args.transport,
+            )
+            import_xml(args.phone, remote, transport=args.transport)
+            imported.append(f"task {name!r}")
+    finally:
+        for path in tempdir.iterdir():
+            path.unlink(missing_ok=True)
+        tempdir.rmdir()
+
+    print("imported " + ", ".join(imported))
+    return 0
+
+
+def cmd_push(args: argparse.Namespace) -> int:
+    """Render the tracked config and import it into Tasker."""
+    text = args.tracked.read_text(encoding="utf-8")
+    rendered = render(
+        text, load_secrets(args.secrets), allow_missing=args.allow_missing
+    )
+    if args.full:
+        upload(args.phone, args.remote, rendered, transport=args.transport)
+        print(
+            f"uploaded {args.remote}; open Tasker > Data > Restore to import the full backup"
+        )
+        return 0
+    project = project_xml(rendered, args.name)
+    upload(args.phone, args.project_remote, project, transport=args.transport)
+    if args.no_import:
+        print(f"uploaded {args.project_remote}")
+        return 0
+    import_xml(args.phone, args.project_remote, transport=args.transport)
+    print(f"imported {args.project_remote}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--secrets",
+        type=Path,
+        default=default_secrets_path(),
+        help="untracked token-to-value JSON file (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--tracked",
+        type=Path,
+        default=default_tracked_path(),
+        help="tracked sanitized backup (default: %(default)s)",
+    )
+    parser.add_argument("--phone", default=DEFAULT_PHONE, help="SSH host alias")
+    parser.add_argument("--remote", default=DEFAULT_REMOTE, help="Tasker backup path")
+    parser.add_argument(
+        "--project-remote",
+        default=DEFAULT_PROJECT_REMOTE,
+        help="Tasker project import path",
+    )
+    parser.add_argument(
+        "--name",
+        default=DEFAULT_PROJECT_NAME,
+        help="Tasker project name for project imports",
+    )
+    parser.add_argument(
+        "--import-prefix",
+        default="tasker-import",
+        help="filename prefix for temporary import files",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("ssh", "adb"),
+        default="ssh",
+        help="how to reach the phone",
+    )
+    parser.add_argument(
+        "--allow-missing",
+        action="store_true",
+        help="leave unresolved tokens in place instead of failing",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    capture = sub.add_parser(
+        "capture", help="pull, sanitize, and save the phone backup"
+    )
+    capture.set_defaults(func=cmd_capture)
+
+    sanitize = sub.add_parser("sanitize", help="sanitize a local XML file")
+    sanitize.add_argument("input")
+    sanitize.add_argument("-o", "--output", required=True)
+    sanitize.set_defaults(func=cmd_sanitize)
+
+    render_cmd = sub.add_parser("render", help="render a sanitized XML file")
+    render_cmd.add_argument("input")
+    render_cmd.add_argument("-o", "--output", default="-")
+    render_cmd.set_defaults(func=cmd_render)
+
+    project = sub.add_parser("project", help="write a Tasker project export")
+    project.add_argument("input")
+    project.add_argument("-o", "--output", required=True)
+    project.set_defaults(func=cmd_project)
+
+    diff = sub.add_parser("diff", help="compare phone config with tracked config")
+    diff.set_defaults(func=cmd_diff)
+
+    check = sub.add_parser("check", help="verify tracked config has no secrets")
+    check.set_defaults(func=cmd_check)
+
+    add_new = sub.add_parser(
+        "add-new",
+        help="import only profiles and tasks missing from the phone",
+    )
+    add_new.add_argument(
+        "--only",
+        help="comma-separated profile or task names to import",
+    )
+    add_new.set_defaults(func=cmd_add_new)
+
+    push = sub.add_parser("push", help="render and import the tracked config")
+    push.add_argument(
+        "--full",
+        action="store_true",
+        help="upload a full backup instead of importing a project",
+    )
+    push.add_argument("--no-import", action="store_true", help="only upload")
+    push.set_defaults(func=cmd_push)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the CLI."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

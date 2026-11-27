@@ -22,6 +22,10 @@
 /.wget-hsts
 /.sqlite_history
 /.local/share/tasker.xml
+/.config/tasker/secrets.json
+/tasker/*.local.*
+/tasker/*.raw.xml
+/tasker/phone.prj.xml
 /.local/share/fish/fish_history
 /.local/share/fish/generated_completions/
 /.local/share/Trash/

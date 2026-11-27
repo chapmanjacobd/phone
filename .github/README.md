@@ -17,3 +17,14 @@ bash .github/setup.sh
 `setup.sh` installs the packages in `.github/apt_installed` and
 `.github/pip_installed`, restores tracked `$PREFIX` files from
 `.termux/prefix`, installs `.jobs/crontab`, and enables `sshd` and `crond`.
+
+## Tasker
+
+Tasker profiles and tasks are tracked in [`tasker/tasker.xml`](../tasker/README.md)
+with device secrets replaced by tokens. After enabling USB debugging on the
+phone, run this from the host to grant Tasker's restricted permissions, start
+Shizuku, and import the tracked project:
+
+```sh
+bash .github/setup-tasker.sh
+```

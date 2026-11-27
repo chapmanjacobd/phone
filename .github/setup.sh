@@ -98,7 +98,9 @@ disable_service ssh-agent
 disable_service tx11
 disable_service tx11-xfce4
 
-termux-open --view --content-type "application/vnd.android.package-archive" bin/moddh-1.01-release.apk
+if [ -f bin/moddh-1.01-release.apk ]; then
+    termux-open --view --content-type "application/vnd.android.package-archive" bin/moddh-1.01-release.apk
+fi
 
 wget -nc https://github.com/termux/termux-tasker/releases/download/v0.6.0/termux-tasker_v0.6.0+github-debug.apk
 wget -nc https://github.com/termux/termux-api/releases/download/v0.50.1/termux-api_v0.50.1+github-debug.apk
@@ -112,4 +114,22 @@ rm -f storage/external-1
 
 key.refresh.ssh phone
 
-adb shell pm grant net.dinglisch.android.taskerm android.permission.SET_MEDIA_KEY_LISTENER
+# Tasker configuration is tracked in tasker/tasker.xml with device secrets
+# replaced by tokens. Render it here when the untracked secrets file exists.
+if command -v python3 >/dev/null 2>&1 && [ -f "$repo_root/tasker/tasker.xml" ]; then
+    if python3 "$repo_root/tasker/tasker.py" \
+        --tracked "$repo_root/tasker/tasker.xml" \
+        render "$repo_root/tasker/tasker.xml" -o /storage/emulated/0/tasker.xml; then
+        echo "Tasker: rendered tracked config to /storage/emulated/0/tasker.xml"
+    else
+        echo "Tasker: no local secrets; restore a full backup manually or run .github/setup-tasker.sh from the host" >&2
+    fi
+fi
+
+# Tasker's import/restore intents are app-only, so the final import is done
+# from the host over USB debugging. Run this script on the host after setup.
+if command -v adb >/dev/null 2>&1 && adb get-state >/dev/null 2>&1; then
+    bash "$repo_root/.github/setup-tasker.sh" || true
+else
+    echo "Tasker: run .github/setup-tasker.sh from the host with USB debugging to import tasker/tasker.xml"
+fi
