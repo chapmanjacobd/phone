@@ -1,4 +1,9 @@
 function fish_right_prompt
+    # The desktop-style prompt already shows git and venv status on the left.
+    if set -q SSH_TTY
+        return
+    end
+
     set -g __fish_git_prompt_showdirtystate 1
     set -g __fish_git_prompt_showuntrackedfiles 1
     set -g __fish_git_prompt_showupstream informative

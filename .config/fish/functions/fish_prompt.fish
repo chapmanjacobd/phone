@@ -1,4 +1,11 @@
 function fish_prompt
+    # Local Termux keeps the compact path-only prompt. Remote shells get the
+    # desktop-style prompt with time, battery, and git status.
+    if set -q SSH_TTY
+        fish_prompt.desktop
+        return
+    end
+
     set -l last_status $status
 
     set -l normal (set_color normal)
