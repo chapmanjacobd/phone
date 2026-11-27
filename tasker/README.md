@@ -4,10 +4,10 @@
 and project membership in git while replacing device identifiers such as
 Bluetooth MAC addresses with stable tokens like `{{BT_MAC_1}}`.
 
-The real values live in an untracked file:
+The real values live in an untracked file next to the backup:
 
 ```sh
-~/.config/tasker/secrets.json
+tasker/secrets.json
 ```
 
 That file is created with mode `600` by the first `capture` or `sanitize`.
@@ -23,7 +23,7 @@ python3 tasker/tasker.py capture
 ```
 
 `capture` reads `/storage/emulated/0/tasker.xml` over `ssh phone`, replaces
-secrets, writes `tasker/tasker.xml`, and updates `~/.config/tasker/secrets.json`.
+secrets, writes `tasker/tasker.xml`, and updates `tasker/secrets.json`.
 
 To sanitize a local copy instead:
 

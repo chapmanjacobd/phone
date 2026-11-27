@@ -31,6 +31,10 @@ def test_doctests() -> None:
     assert failures == 0
 
 
+def test_default_secrets_path_is_next_to_backup() -> None:
+    assert tc.default_secrets_path() == _SCRIPT.with_name("secrets.json")
+
+
 def test_redact_is_stable_and_deduplicates() -> None:
     text = "AA:BB:CC:DD:EE:FF and AA:BB:CC:DD:EE:FF and 11:22:33:44:55:66"
     once, values = tc.redact(text, {})

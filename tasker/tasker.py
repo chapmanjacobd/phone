@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -121,9 +120,8 @@ class MissingSecretsError(RuntimeError):
 
 
 def default_secrets_path() -> Path:
-    """Return the default untracked secrets location."""
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return config_home / "tasker" / "secrets.json"
+    """Return the untracked secrets file next to the tracked config."""
+    return Path(__file__).with_name("secrets.json")
 
 
 def default_tracked_path() -> Path:

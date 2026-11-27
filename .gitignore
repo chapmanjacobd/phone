@@ -22,7 +22,7 @@
 /.wget-hsts
 /.sqlite_history
 /.local/share/tasker.xml
-/.config/tasker/secrets.json
+/tasker/secrets.json
 /tasker/*.local.*
 /tasker/*.raw.xml
 /tasker/phone.prj.xml
