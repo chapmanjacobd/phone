@@ -52,6 +52,22 @@ therefore renders a project export (`.prj.xml`) and imports that. The full
 backup is still the source of truth and can be restored manually from Tasker's
 `Data > Restore` screen (`push --full` uploads it).
 
+## Airplane mode automation
+
+The tracked config contains:
+
+- Profile `Night Charge Airplane` (23:00-06:00 while charging)
+- Task `Night Charge Airplane On` (Airplane Mode on)
+- Task `Night Charge Airplane Off` (Airplane Mode off)
+- Manual `Intent Received` triggers for testing:
+  - `com.chapmanjacobd.phone.AIRPLANE_ON`
+  - `com.chapmanjacobd.phone.AIRPLANE_OFF`
+  - `com.chapmanjacobd.phone.TASKER_BACKUP`
+
+On current Android, Tasker's Airplane Mode action needs Shizuku, ADB Wi-Fi, or
+root. `.github/setup-tasker.sh` starts Shizuku over USB when it is installed.
+Granting `WRITE_SECURE_SETTINGS` is also done there for other settings actions.
+
 ## Setup integration
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML
