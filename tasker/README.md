@@ -243,9 +243,10 @@ The `Play Ringtone` action uses the MediaStore title `Truck reversing beep`,
 which points at
 `/storage/emulated/0/Notifications/truck-reversing-beep.ogg` on this phone. The
 generated sound is tracked at `tasker/sounds/truck-reversing-beep.ogg` and
-`.github/setup-tasker.sh` pushes and rescans it. The task saves `%VOLM`, sets
-media volume to 30 (the device maximum), plays the sound, waits three seconds,
-then restores the saved level.
+`.github/setup-tasker.sh` pushes and rescans it. It follows the reference
+recording's ~1.13 kHz pitch and one-second pulse spacing. The task saves
+`%VOLM`, sets media volume to 30 (the device maximum), plays the sound, waits
+three seconds, then restores the saved level.
 
 ## Setup integration
 
