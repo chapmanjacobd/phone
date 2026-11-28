@@ -597,8 +597,8 @@
 	</Profile>
 	<Profile sr="prof25" ve="2">
 		<cdate>1789967979608</cdate>
-		<edate>1795811069463</edate>
-		<flags>8</flags>
+		<edate>1795822162421</edate>
+		<flags>10</flags>
 		<id>25</id>
 		<mid0>26</mid0>
 		<nme>Quiet Hours Start</nme>
@@ -1432,7 +1432,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 	</Task>
 	<Task sr="task26">
 		<cdate>1789968011279</cdate>
-		<edate>1795811078306</edate>
+		<edate>1795822162421</edate>
 		<id>26</id>
 		<nme>Quiet Hours</nme>
 		<Action sr="act0" ve="7">
@@ -1440,18 +1440,6 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg0" val="5"/>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="0"/>
-		</Action>
-		<Action sr="act1" ve="7">
-			<code>333</code>
-			<Int sr="arg0" val="1"/>
-			<Bundle sr="arg1">
-				<Vals sr="val">
-					<net.dinglisch.android.tasker.RELEVANT_VARIABLES>&lt;StringArray sr=""&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;%new_state
-New State
-true if it after the action the setting is enabled, false if not&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;&lt;/StringArray&gt;</net.dinglisch.android.tasker.RELEVANT_VARIABLES>
-					<net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>[Ljava.lang.String;</net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>
-				</Vals>
-			</Bundle>
 		</Action>
 	</Task>
 	<Task sr="task28">
@@ -1753,7 +1741,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 	</Task>
 	<Task sr="task63">
 		<cdate>1795821512765</cdate>
-		<edate>1795821639364</edate>
+		<edate>1795822047023</edate>
 		<id>63</id>
 		<nme>Volume Track Gesture</nme>
 		<pri>6</pri>
@@ -2126,7 +2114,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		</Action>
 		<Action sr="act9" ve="7">
 			<code>30</code>
-			<Int sr="arg0" val="0"/>
+			<Int sr="arg0" val="500"/>
 			<Int sr="arg1" val="1"/>
 			<Int sr="arg2" val="0"/>
 			<Int sr="arg3" val="0"/>
