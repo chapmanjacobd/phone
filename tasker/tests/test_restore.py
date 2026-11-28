@@ -107,7 +107,8 @@ def test_prepare_backup_rejects_non_backup(tmp_path: Path) -> None:
 
 
 def test_build_parser_accepts_backup_and_dry_run() -> None:
-    args = rs.build_parser().parse_args(["backup.xml", "--dry-run"])
+    args = rs.build_parser().parse_args(["backup.xml", "--dry-run", "--keep-backup"])
 
     assert args.backup == Path("backup.xml")
     assert args.dry_run is True
+    assert args.keep_backup is True

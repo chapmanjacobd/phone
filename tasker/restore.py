@@ -501,6 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="prepare the backup and print its path without changing Tasker",
     )
     parser.add_argument(
+        "--keep-backup",
+        action="store_true",
+        help="leave the copied restore file on shared storage",
+    )
+    parser.add_argument(
         "--no-stay-awake",
         action="store_true",
         help="do not set svc power stayon true while restoring",
@@ -531,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
         print(backup)
         return 0
 
+    copied = source is None or source.resolve() != backup.resolve()
     restorer = TaskerRestorer(rish=args.rish, timeout=args.timeout)
     if not args.no_stay_awake:
         restorer.set_stay_awake(True)
@@ -539,6 +545,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if not args.no_stay_awake:
             restorer.set_stay_awake(False)
+        if copied and not args.keep_backup:
+            backup.unlink(missing_ok=True)
+            LOGGER.info("Removed %s", backup)
     LOGGER.info("Restored %s", backup)
     return 0
 

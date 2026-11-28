@@ -17,6 +17,13 @@ The secrets file also holds the random UUID action names for the backup and
 full-restore intents. Keeping those out of the tracked XML means other apps
 cannot read or guess the triggers.
 
+Rendered backup and restore files live under
+`/data/data/com.termux/files/home/.local/state/tasker/` on the phone. Tasker
+runs as a different UID and cannot read Termux's private home, so the on-device
+tasks use the Termux:Tasker plugin to exchange a randomly named shared-storage
+handoff file and delete it immediately. The canonical files never stay on
+shared storage.
+
 ## Initial setup
 
 On a fresh phone, restore the tracked config with `restore.py` first (see
@@ -27,10 +34,10 @@ python3 tasker/tasker.py capture
 ```
 
 `capture` asks the phone for a fresh backup through the secret UUID action,
-reads `/storage/emulated/0/tasker.xml`, replaces secrets, writes
-`tasker/tasker.xml`, updates `tasker/secrets.json`, and deletes the rendered
-backup from the phone. Pass `--keep-backup` to leave the rendered file in
-place.
+reads `/data/data/com.termux/files/home/.local/state/tasker/backup.xml`,
+replaces secrets, writes `tasker/tasker.xml`, updates `tasker/secrets.json`,
+and deletes the rendered backup from the phone. Pass `--keep-backup` to leave
+the rendered file in place.
 
 To sanitize a local copy instead:
 
@@ -70,6 +77,10 @@ replacing the full configuration.
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
 wait after triggering a Tasker action (default 5 seconds).
 
+`apply`, `diff`, `capture`, and `add-new` read Termux app-private files, so they
+need the default `--transport ssh`. `push` still works over adb because project
+imports use shared storage.
+
 ## Tests
 
 The tests check that every fish command and `.shortcuts` executable referenced
@@ -83,10 +94,15 @@ uv run --with pytest --with hypothesis pytest -q tasker/tests
 
 `push` imports a project, and Tasker refuses to replace a profile or task whose
 name already exists. The tracked config therefore includes a `Restore Tasker
-Config` task. It reads `/storage/emulated/0/tasker-restore.xml` and imports it
-as the active configuration. The `Restore Tasker Config` profile matches a
-random UUID action stored in `tasker/secrets.json`, so the trigger is not in
-the tracked XML and cannot be read or guessed from it.
+Config` task. The `Restore Tasker Config` profile matches a random UUID action
+stored in `tasker/secrets.json`, so the trigger is not in the tracked XML and
+cannot be read or guessed from it.
+
+The task asks the Termux:Tasker plugin to copy
+`/data/data/com.termux/files/home/.local/state/tasker/restore.xml` to a random
+shared temp, reads that temp, deletes it, and imports the configuration. This
+keeps the canonical rendered file in Termux's private home and leaves the temp
+on shared storage only for the handoff.
 
 ```sh
 python3 tasker/tasker.py apply
@@ -113,7 +129,9 @@ restores that. It copies the backup to
 `/storage/emulated/0/tasker-restore.xml` before the file picker opens. Run it
 on the phone; it needs `rish` in `PATH` and Shizuku running. It sets
 `svc power stayon true` while restoring and restores the previous value
-afterward. Pass `--no-stay-awake` to skip that.
+afterward. Pass `--no-stay-awake` to skip that. The copied restore file is
+deleted after the restore; pass `--keep-backup` to leave it on shared storage
+for debugging.
 
 ## Fast Appium restore
 
@@ -178,7 +196,8 @@ profile leaves radios alone.
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML
   to `/storage/emulated/0/tasker-restore.xml` when local secrets exist, so the
-  phone's current config is not overwritten until the restore is deliberate.
+  phone's current config is not overwritten until the bootstrap restore is
+  deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
   it grants Tasker's restricted permissions, starts Shizuku, and imports the
   tracked project or adds missing profiles and tasks.

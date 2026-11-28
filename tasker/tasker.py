@@ -32,12 +32,15 @@ from collections.abc import Iterable
 from pathlib import Path
 
 DEFAULT_PHONE = "phone"
-DEFAULT_REMOTE = "/storage/emulated/0/tasker.xml"
-DEFAULT_RESTORE_REMOTE = "/storage/emulated/0/tasker-restore.xml"
+DEFAULT_REMOTE = "/data/data/com.termux/files/home/.local/state/tasker/backup.xml"
+DEFAULT_RESTORE_REMOTE = "/data/data/com.termux/files/home/.local/state/tasker/restore.xml"
 DEFAULT_PROJECT_REMOTE = "/storage/emulated/0/phone.prj.xml"
 DEFAULT_PROJECT_NAME = "Phone"
 BACKUP_ACTION_TOKEN = "{{TASKER_BACKUP_ACTION}}"
 RESTORE_ACTION_TOKEN = "{{TASKER_RESTORE_ACTION}}"
+BACKUP_TEMP_ID_TOKEN = "{{TASKER_BACKUP_TEMP_ID}}"
+RESTORE_TEMP_ID_TOKEN = "{{TASKER_RESTORE_TEMP_ID}}"
+TERMUX_PRIVATE_PREFIX = "/data/data/com.termux/"
 IMPORT_ACTIVITY = (
     "net.dinglisch.android.taskerm/"
     "com.joaomgcd.taskerm.datashare.import.ActivityImportTaskerDataFromXml"
@@ -164,8 +167,8 @@ def save_secrets(path: Path, values: dict[str, str]) -> None:
     path.chmod(0o600)
 
 
-def secret_action(values: dict[str, str], token: str) -> str:
-    """Return a Tasker intent action stored under *token*.
+def secret_value(values: dict[str, str], token: str) -> str:
+    """Return the secret stored under *token*.
 
     Parameters
     ----------
@@ -177,7 +180,7 @@ def secret_action(values: dict[str, str], token: str) -> str:
     Returns
     -------
     str
-        The rendered action string.
+        The rendered value.
 
     Raises
     ------
@@ -186,13 +189,47 @@ def secret_action(values: dict[str, str], token: str) -> str:
 
     Examples
     --------
+    >>> secret_value({"{{TASKER_RESTORE_ACTION}}": "abc"}, "{{TASKER_RESTORE_ACTION}}")
+    'abc'
+    """
+    value = values.get(token)
+    if not value:
+        raise SystemExit(f"missing {token} in secrets")
+    return value
+
+
+def secret_action(values: dict[str, str], token: str) -> str:
+    """Return a Tasker intent action stored under *token*.
+
+    Examples
+    --------
     >>> secret_action({"{{TASKER_RESTORE_ACTION}}": "abc"}, "{{TASKER_RESTORE_ACTION}}")
     'abc'
     """
-    action = values.get(token)
-    if not action:
-        raise SystemExit(f"missing {token} in secrets")
-    return action
+    return secret_value(values, token)
+
+
+def shared_temp_path(values: dict[str, str], token: str, kind: str) -> str:
+    """Return the random shared-storage handoff path for a Tasker action.
+
+    Tasker cannot read or write Termux's private home, so it briefly exchanges
+    the rendered backup or restore file with Termux through this path.
+
+    Examples
+    --------
+    >>> shared_temp_path({"{{TASKER_BACKUP_TEMP_ID}}": "abc"}, "{{TASKER_BACKUP_TEMP_ID}}", "backup")
+    '/storage/emulated/0/tasker-backup-abc.xml'
+    """
+    return f"/storage/emulated/0/tasker-{kind}-{secret_value(values, token)}.xml"
+
+
+def check_private_remote(remote: str, transport: str) -> None:
+    """Reject adb access to Termux app-private paths."""
+    if transport == "adb" and remote.startswith(TERMUX_PRIVATE_PREFIX):
+        raise SystemExit(
+            f"adb cannot access Termux app-private path {remote}; "
+            "use --transport ssh"
+        )
 
 
 def _next_token(kind: str, values: dict[str, str]) -> str:
@@ -398,6 +435,7 @@ def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
 
 def pull(phone: str, remote: str, *, transport: str = "ssh") -> str:
     """Read the current Tasker backup from the phone."""
+    check_private_remote(remote, transport)
     if transport == "adb":
         return _run(["adb", "shell", "cat", remote])
     return _run(["ssh", phone, "cat", remote])
@@ -405,6 +443,7 @@ def pull(phone: str, remote: str, *, transport: str = "ssh") -> str:
 
 def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
     """Write text to the phone, using SSH or ADB."""
+    check_private_remote(remote, transport)
     if transport == "adb":
         with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as handle:
             handle.write(text)
@@ -414,7 +453,15 @@ def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
         finally:
             Path(local).unlink(missing_ok=True)
         return
-    _run(["ssh", phone, f"cat > {shlex.quote(remote)}"], input_text=text)
+    parent = str(Path(remote).parent)
+    _run(
+        [
+            "ssh",
+            phone,
+            f"mkdir -p {shlex.quote(parent)} && cat > {shlex.quote(remote)}",
+        ],
+        input_text=text,
+    )
 
 
 def _adb_ui_xml() -> str:
@@ -455,6 +502,7 @@ def _adb_confirm_import() -> None:
 
 def remove_remote(phone: str, remote: str, *, transport: str) -> None:
     """Delete a temporary file from the phone."""
+    check_private_remote(remote, transport)
     if transport == "adb":
         _run(["adb", "shell", "rm", "-f", remote])
     else:
@@ -501,8 +549,16 @@ def trigger_backup(args: argparse.Namespace) -> None:
 
 
 def pull_backup(args: argparse.Namespace) -> str:
-    """Read the phone backup and remove it unless ``--keep-backup`` is set."""
-    raw = pull(args.phone, args.remote, transport=args.transport)
+    """Read the Termux-home backup and remove the handoff files."""
+    values = load_secrets(args.secrets)
+    try:
+        raw = pull(args.phone, args.remote, transport=args.transport)
+    finally:
+        remove_remote(
+            args.phone,
+            shared_temp_path(values, BACKUP_TEMP_ID_TOKEN, "backup"),
+            transport=args.transport,
+        )
     if not args.keep_backup:
         remove_remote(args.phone, args.remote, transport=args.transport)
     return raw
@@ -584,6 +640,17 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cleanup_restore(args: argparse.Namespace) -> None:
+    """Remove the rendered restore file and its shared-storage handoff."""
+    values = load_secrets(args.secrets)
+    remove_remote(
+        args.phone,
+        shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore"),
+        transport=args.transport,
+    )
+    remove_remote(args.phone, args.restore_remote, transport=args.transport)
+
+
 def cmd_apply(args: argparse.Namespace) -> int:
     """Upload a full backup and ask Tasker to import it via the UUID trigger."""
     values = load_secrets(args.secrets)
@@ -603,24 +670,27 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
     if args.no_verify:
         if not args.keep_backup:
-            remove_remote(args.phone, args.restore_remote, transport=args.transport)
+            cleanup_restore(args)
         print(f"uploaded {args.restore_remote}; restore not verified")
         return 0
 
-    trigger_backup(args)
-    raw = pull_backup(args)
-    current, _ = redact(raw, values)
-    tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
-    diff = list(
-        difflib.unified_diff(
-            tracked,
-            current.splitlines(keepends=True),
-            fromfile=str(args.tracked),
-            tofile=f"{args.phone}:{args.remote}",
+    try:
+        trigger_backup(args)
+        raw = pull_backup(args)
+        current, _ = redact(raw, values)
+        tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
+        diff = list(
+            difflib.unified_diff(
+                tracked,
+                current.splitlines(keepends=True),
+                fromfile=str(args.tracked),
+                tofile=f"{args.phone}:{args.remote}",
+            )
         )
-    )
-    if not args.keep_backup:
-        remove_remote(args.phone, args.restore_remote, transport=args.transport)
+    finally:
+        if not args.keep_backup:
+            cleanup_restore(args)
+
     if diff:
         sys.stdout.writelines(diff)
         return 1
@@ -747,8 +817,8 @@ def cmd_push(args: argparse.Namespace) -> int:
     if args.full:
         upload(args.phone, args.restore_remote, rendered, transport=args.transport)
         print(
-            f"uploaded {args.restore_remote}; open Tasker > Data > Restore "
-            "to import the full backup"
+            f"uploaded {args.restore_remote}; run `tasker.py apply` "
+            "to trigger the UUID restore"
         )
         return 0
     project = project_xml(rendered, args.name)

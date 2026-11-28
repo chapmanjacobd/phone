@@ -186,7 +186,9 @@ def test_apply_uploads_broadcasts_and_verifies(
         secrets,
         {
             "{{TASKER_BACKUP_ACTION}}": "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d",
+            "{{TASKER_BACKUP_TEMP_ID}}": "0b0e8e4f-06b3-4f9a-9d5b-0e3f6a1c2d7e",
             "{{TASKER_RESTORE_ACTION}}": "e90371b6-e665-41ff-b43b-a90e685de88a",
+            "{{TASKER_RESTORE_TEMP_ID}}": "6a1f0c2e-8d4b-4f3a-b7c9-2e5d1a0f9b4c",
         },
     )
     calls: list[tuple[str, tuple[object, ...]]] = []
@@ -219,9 +221,9 @@ def test_apply_uploads_broadcasts_and_verifies(
         secrets=secrets,
         tracked=tracked,
         phone="phone",
-        remote="/storage/emulated/0/tasker.xml",
-        restore_remote="/storage/emulated/0/tasker-restore.xml",
-        transport="adb",
+        remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
+        restore_remote="/data/data/com.termux/files/home/.local/state/tasker/restore.xml",
+        transport="ssh",
         allow_missing=False,
         wait=0,
         no_verify=False,
@@ -235,9 +237,19 @@ def test_apply_uploads_broadcasts_and_verifies(
         "broadcast",
         "remove",
         "remove",
+        "remove",
+        "remove",
     ]
     assert calls[1][1][1] == "e90371b6-e665-41ff-b43b-a90e685de88a"
     assert calls[2][1][1] == "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d"
+
+
+def test_adb_rejects_termux_private_path() -> None:
+    with pytest.raises(SystemExit, match="use --transport ssh"):
+        tc.check_private_remote(
+            "/data/data/com.termux/files/home/.local/state/tasker/backup.xml", "adb"
+        )
+    tc.check_private_remote("/storage/emulated/0/tasker.xml", "adb")
 
 
 def test_tasker_shortcut_executables_exist() -> None:
@@ -258,9 +270,11 @@ def test_tracked_config_uses_secret_action_tokens() -> None:
     assert "com.chapmanjacobd.phone.TASKER_BACKUP" not in text
     assert "{{TASKER_BACKUP_ACTION}}" in text
     assert "{{TASKER_RESTORE_ACTION}}" in text
+    assert "{{TASKER_BACKUP_TEMP_ID}}" in text
+    assert "{{TASKER_RESTORE_TEMP_ID}}" in text
 
 
-def test_restore_task_reads_file_then_imports_configuration() -> None:
+def test_restore_task_copies_reads_deletes_then_imports() -> None:
     root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
     task = next(
         task
@@ -269,14 +283,36 @@ def test_restore_task_reads_file_then_imports_configuration() -> None:
     )
     actions = task.findall("Action")
 
-    assert [action.findtext("code") for action in actions] == ["417", "153"]
-    assert actions[0].findtext("Str[@sr='arg0']") == (
-        "/storage/emulated/0/tasker-restore.xml"
+    assert [action.findtext("code") for action in actions] == [
+        "1256900802",
+        "417",
+        "406",
+        "153",
+    ]
+    temp = "/storage/emulated/0/tasker-restore-{{TASKER_RESTORE_TEMP_ID}}.xml"
+    assert actions[1].findtext("Str[@sr='arg0']") == temp
+    assert actions[1].findtext("Str[@sr='arg1']") == "%tasker_restore_data"
+    assert actions[2].findtext("Str[@sr='arg0']") == temp
+    assert actions[3].find("Int[@sr='arg0']").get("val") == "1"
+    assert actions[3].find("Int[@sr='arg1']").get("val") == "0"
+    assert actions[3].findtext("Str[@sr='arg2']") == "%tasker_restore_data"
+
+
+def test_backup_task_moves_shared_temp_into_termux_home() -> None:
+    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
+    task = next(
+        task for task in root.findall("Task") if task.findtext("nme") == "Tasker Backup"
     )
-    assert actions[0].findtext("Str[@sr='arg1']") == "%tasker_restore_data"
-    assert actions[1].find("Int[@sr='arg0']").get("val") == "1"
-    assert actions[1].find("Int[@sr='arg1']").get("val") == "0"
-    assert actions[1].findtext("Str[@sr='arg2']") == "%tasker_restore_data"
+    actions = task.findall("Action")
+
+    assert [action.findtext("code") for action in actions] == ["322", "1256900802"]
+    assert actions[0].findtext("Str[@sr='arg0']") == (
+        "/storage/emulated/0/tasker-backup-{{TASKER_BACKUP_TEMP_ID}}.xml"
+    )
+    bundle = actions[1].find("Bundle/Vals")
+    arguments = bundle.findtext("com.termux.execute.arguments")
+    assert "backup-{{TASKER_BACKUP_TEMP_ID}}.xml" in arguments
+    assert "/data/data/com.termux/files/home/.local/state/tasker/backup.xml" in arguments
 
 
 def test_scheduled_tasker_backup_is_removed() -> None:
