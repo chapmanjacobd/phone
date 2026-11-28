@@ -1,0 +1,10 @@
+complete -c PATH.conflicts -f
+complete -c PATH.conflicts -l path -x -d 'PATH-like string to inspect (default: $PATH)'
+complete -c PATH.conflicts -l timeout -x -d 'Seconds allowed per version probe (default: 5)'
+complete -c PATH.conflicts -l jobs -x -d 'Parallel version probes (default: 16)'
+complete -c PATH.conflicts -l tablefmt -x -a 'simple plain github grid fancy_grid pipe orgtbl psql rst html latex tsv' -d 'tabulate table format'
+complete -c PATH.conflicts -l no-versions -d 'Skip COMMAND --version probes'
+complete -c PATH.conflicts -l no-packages -d 'Skip rpm package lookup'
+complete -c PATH.conflicts -l only-conflicts -d 'Hide the non-conflicting command table'
+complete -c PATH.conflicts -l no-filter -d 'Keep terminal control characters in the report'
+complete -c PATH.conflicts -s v -l verbose -d 'List unambiguous commands and enable debug logging'
