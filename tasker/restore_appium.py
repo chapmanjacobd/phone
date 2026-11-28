@@ -468,6 +468,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Only uninstall Appium helpers",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="log host commands and Appium steps",
@@ -494,6 +499,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.dry_run:
             print(local)
+            return 0
+
+        if args.uninstall:
+            for package in APPIUM_PACKAGES:
+                run(["rish", "uninstall", package], check=False)
+            LOGGER.info("Uninstalled Appium helper packages")
             return 0
 
         check_prereqs(args.appium, args.appium_url)
