@@ -76,7 +76,32 @@ python3 tasker/restore.py path/to/backup.xml
 With no file argument it renders `tasker/tasker.xml` with `secrets.json` and
 restores that. The backup is copied to
 `/storage/emulated/0/tasker-restore.xml` before the file picker opens. Run this
-on the phone; it needs `rish` in `PATH` and Shizuku running.
+on the phone; it needs `rish` in `PATH` and Shizuku running. It sets
+`svc power stayon true` while restoring and restores the previous value
+afterward; pass `--no-stay-awake` to skip that.
+
+## Fast Appium restore
+
+For host-side development loops, `restore_appium.py` drives the same restore
+through Appium's UiAutomator2 driver over adb. It renders the tracked config on
+the host, pushes it to the phone, starts its own Appium server, and selects UI
+elements by text instead of coordinates.
+
+```sh
+npm install -g appium appium-uiautomator2-driver
+appium driver install uiautomator2
+
+uv run tasker/restore_appium.py
+uv run tasker/restore_appium.py path/to/backup.xml
+```
+
+The first session installs the UiAutomator2 server APKs on the phone. Unlock
+the phone and accept the install prompt; MIUI may block it with
+`INSTALL_FAILED_USER_RESTRICTED`. After that, warm restores take a few seconds.
+This path also sets `svc power stayon true` while it runs and restores the
+previous value afterward; pass `--no-stay-awake` to skip that. Use
+`--appium-url http://127.0.0.1:4723` to reuse a running server, and
+`--udid` when more than one adb device is connected.
 
 ## Airplane mode automation
 
