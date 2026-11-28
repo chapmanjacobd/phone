@@ -199,16 +199,53 @@ def restore_screen_timeout(udid: str, previous: str | None) -> None:
         )
 
 
+def disable_appium_services(udid: str) -> None:
+    """Disable the helper's notification listener and input methods.
+
+    Appium enables these services and leaves them enabled after a session, so
+    the system can restart the process after a reboot even without a boot
+    receiver.
+    """
+    run(
+        [
+            "adb",
+            "-s",
+            udid,
+            "shell",
+            "cmd",
+            "notification",
+            "disallow_listener",
+            "io.appium.settings/io.appium.settings.NLService",
+            "0",
+        ],
+        check=False,
+    )
+    for ime in ("AppiumIME", "EmptyIME", "UnicodeIME"):
+        run(
+            [
+                "adb",
+                "-s",
+                udid,
+                "shell",
+                "ime",
+                "disable",
+                f"io.appium.settings/.{ime}",
+            ],
+            check=False,
+        )
+
+
 def cleanup_appium(udid: str, mode: str) -> None:
     """Stop or uninstall Appium's helper packages.
 
     ``io.appium.settings`` requests READ_SMS, background location, Bluetooth,
     RECORD_AUDIO, and other sensitive permissions, and it exports unprotected
-    receivers. Stop its foreground service after each run, or uninstall the
-    helpers when the development loop is finished.
+    receivers. Stop its foreground service and system-bound services after each
+    run, or uninstall the helpers when the development loop is finished.
     """
     if mode == "none":
         return
+    disable_appium_services(udid)
     if mode == "uninstall":
         for package in APPIUM_PACKAGES:
             run(["adb", "-s", udid, "uninstall", package], check=False)
@@ -219,7 +256,7 @@ def cleanup_appium(udid: str, mode: str) -> None:
             ["adb", "-s", udid, "shell", "am", "force-stop", package],
             check=False,
         )
-    LOGGER.info("Stopped Appium helper processes")
+    LOGGER.info("Stopped Appium helper processes and disabled its listener/IME")
 
 
 def appium_ready(url: str, *, timeout: float = 1.0) -> bool:

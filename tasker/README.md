@@ -108,8 +108,9 @@ previous value afterward; pass `--no-stay-awake` to skip that. Use
 `io.appium.settings` is powerful: it requests SMS, background location,
 Bluetooth, microphone, and settings permissions, and it exports receivers
 without a permission guard. It also starts a foreground service and
-notification listener while active. The script stops the helper processes after
-each run by default. When you are done with a development loop, use
+notification listener while active. The script stops the helper processes and
+disables the helper's notification listener and input methods after each run,
+so a reboot will not restart it. When you are done with a development loop, use
 `--cleanup uninstall` to remove all three Appium APKs; the next run reinstalls
 them. `--cleanup none` leaves them running.
 
