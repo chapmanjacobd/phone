@@ -235,6 +235,47 @@ def disable_appium_services(udid: str) -> None:
         )
 
 
+def installed_appium_packages(udid: str) -> set[str]:
+    """Return the Appium helper packages that are installed on the device."""
+    result = run(
+        ["adb", "-s", udid, "shell", "pm", "list", "packages"],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            "could not list installed packages: "
+            f"{(result.stderr or result.stdout).strip()}"
+        )
+    installed = {
+        line.removeprefix("package:").strip()
+        for line in result.stdout.splitlines()
+        if line.startswith("package:")
+    }
+    return installed & set(APPIUM_PACKAGES)
+
+
+def uninstall_appium(udid: str) -> set[str]:
+    """Uninstall the Appium helper packages and return any still installed."""
+    installed = installed_appium_packages(udid)
+    for package in APPIUM_PACKAGES:
+        if package not in installed:
+            LOGGER.debug("%s is not installed", package)
+            continue
+        result = run(["adb", "-s", udid, "uninstall", package], check=False)
+        output = (result.stdout or result.stderr).strip()
+        if result.returncode != 0 or "Failure" in output:
+            LOGGER.warning("Could not uninstall %s: %s", package, output)
+        else:
+            LOGGER.info("Uninstalled %s", package)
+
+    remaining = installed_appium_packages(udid)
+    if remaining:
+        LOGGER.error("Still installed: %s", ", ".join(sorted(remaining)))
+    else:
+        LOGGER.info("No Appium helper packages are installed")
+    return remaining
+
+
 def cleanup_appium(udid: str, mode: str) -> None:
     """Stop or uninstall Appium's helper packages.
 
@@ -247,9 +288,7 @@ def cleanup_appium(udid: str, mode: str) -> None:
         return
     disable_appium_services(udid)
     if mode == "uninstall":
-        for package in APPIUM_PACKAGES:
-            run(["adb", "-s", udid, "uninstall", package], check=False)
-        LOGGER.info("Uninstalled Appium helper packages")
+        uninstall_appium(udid)
         return
     for package in APPIUM_PACKAGES[:2]:
         run(
@@ -321,10 +360,15 @@ def appium_server(
             process.wait()
 
 
-def check_prereqs(appium: str, appium_url: str | None) -> None:
-    """Check adb and the Appium UiAutomator2 driver."""
+def check_adb() -> None:
+    """Fail if adb is not in PATH."""
     if shutil.which("adb") is None:
         raise SystemExit("adb is not in PATH")
+
+
+def check_prereqs(appium: str, appium_url: str | None) -> None:
+    """Check adb and the Appium UiAutomator2 driver."""
+    check_adb()
     if appium_url is not None:
         return
     if shutil.which(appium) is None:
@@ -470,7 +514,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--uninstall",
         action="store_true",
-        help="Only uninstall Appium helpers",
+        help="uninstall the Appium helper APKs over adb and exit",
     )
     parser.add_argument(
         "--verbose",
@@ -490,6 +534,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("selenium").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
 
+    if args.uninstall:
+        check_adb()
+        remaining = uninstall_appium(select_device(args.udid))
+        if remaining:
+            raise SystemExit(
+                "could not uninstall Appium helper packages: "
+                + ", ".join(sorted(remaining))
+            )
+        return 0
+
     source = args.backup.expanduser().resolve() if args.backup else None
     if source is not None and not source.is_file():
         raise SystemExit(f"{source} does not exist")
@@ -499,12 +553,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.dry_run:
             print(local)
-            return 0
-
-        if args.uninstall:
-            for package in APPIUM_PACKAGES:
-                run(["rish", "uninstall", package], check=False)
-            LOGGER.info("Uninstalled Appium helper packages")
             return 0
 
         check_prereqs(args.appium, args.appium_url)

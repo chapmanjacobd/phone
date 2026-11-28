@@ -165,7 +165,9 @@ notification listener while active. The script stops the helper processes and
 disables the helper's notification listener and input methods after each run,
 so a reboot will not restart it. To remove all three Appium APKs after a
 development loop, use `--cleanup uninstall`; the next run reinstalls them.
-`--cleanup none` leaves them running.
+`--cleanup none` leaves them running. To remove the helpers without restoring
+anything, run `uv run tasker/restore_appium.py --uninstall`. Both forms
+uninstall over adb and report any package that could not be removed.
 
 The UiAutomator2 server APKs are idle when no session is active. Wireless ADB
 is the larger exposure: it grants full shell access, so turn it off when you are
