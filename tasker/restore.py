@@ -71,7 +71,8 @@ def parse_bounds(value: str) -> tuple[int, int, int, int]:
     match = BOUNDS_RE.fullmatch(value)
     if match is None:
         raise ValueError(f"invalid bounds: {value!r}")
-    return tuple(map(int, match.groups()))  # type: ignore[return-value]
+    left, top, right, bottom = map(int, match.groups())
+    return left, top, right, bottom
 
 
 def load_nodes(path: Path) -> list[UiNode]:
@@ -181,13 +182,25 @@ def prepare_backup(
     """
     if source is None:
         LOGGER.info("Rendering %s", TRACKED)
-        sys.path.insert(0, str(TASKER_DIR))
-        import tasker as tasker_config
-
-        text = tasker_config.render(
-            TRACKED.read_text(encoding="utf-8"),
-            tasker_config.load_secrets(tasker_config.default_secrets_path()),
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(TASKER_DIR / "tasker.py"),
+                "render",
+                str(TRACKED),
+                "-o",
+                str(destination),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"could not render {TRACKED}:\n{result.stderr.strip()}"
+            )
+        text = destination.read_text(encoding="utf-8")
     else:
         LOGGER.info("Reading %s", source)
         text = source.read_text(encoding="utf-8")
@@ -271,9 +284,25 @@ class TaskerRestorer:
             f"{describe_nodes(nodes)}"
         )
 
-    def screen_has(self, **kwargs: object) -> bool:
+    def screen_has(
+        self,
+        *,
+        text: str | None = None,
+        desc: str | None = None,
+        resource_id_suffix: str | None = None,
+        contains: bool = False,
+    ) -> bool:
         """Return whether the current screen has a matching node."""
-        return find_node(self.dump(), **kwargs) is not None  # type: ignore[arg-type]
+        return (
+            find_node(
+                self.dump(),
+                text=text,
+                desc=desc,
+                resource_id_suffix=resource_id_suffix,
+                contains=contains,
+            )
+            is not None
+        )
 
     def tap(self, node: UiNode) -> None:
         """Tap the center of *node*."""
