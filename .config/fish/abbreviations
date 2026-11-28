@@ -711,3 +711,165 @@ abbr -a -- gl git log --oneline --decorate --first-parent --stat
 abbr -a -- git.clean git clean -fd --interactive
 abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- rm trash
+
+# Abbreviations for helpers imported from the desktop config
+abbr -a -- fsadd lb database add filesystem
+abbr -a -- trashrestore trash.restore.d
+abbr -a -- eda lb table analyze
+abbr -a -- wdlf lb download --direct
+abbr -a -- timeout timeout --preserve-status --signal INT 20m
+abbr -a -- nmap nmap -Pn
+abbr -a -- vpipe vipe
+abbr -a -- trash.dirs trash-list --trash-dirs
+abbr -a -- tmux.slow tmux detach-client -a
+abbr -a -- port.user portuser
+abbr -a -- connectpg portforward remote-address 5432
+abbr -a -- history.last history -1
+abbr -a -- lta ltd
+abbr -a -- now lb playback now
+abbr -a -- next lb playback next
+abbr -a -- ping ping -c1
+abbr -a -- unardel lb archive extract -v
+abbr -a -- mega dl.mega
+abbr -a -- transcribe_ja audio.to.text.ja
+abbr -a -- bq_fetch_dataset_schema bq.dataset.schema
+abbr -a -- gdl-insta dl.insta
+abbr -a -- allqb servers.qb
+abbr -a -- sleepmusic audio.sleepmusic
+abbr -a -- cpfunc phone.copy.func
+abbr -a -- sync_links links.sync
+abbr -a -- syncpcs servers.sync
+abbr -a -- wtsync wt.sync
+abbr -a -- sync_history history.sync
+abbr -a -- trash-restore-d trash.restore.d
+abbr -a -- lsfd_paths ls.fd
+abbr -a -- mpvcmd mpv.cmd
+abbr -a -- d-expand d.expand
+abbr -a -- lb-maintainence lb.maintainence
+abbr -a -- trash-restore-here trash.restore.here
+abbr -a -- syncwebpy.release syncwebpy.release
+abbr -a -- lbrelease lb.release
+abbr -a -- locate_folders folders.locate
+abbr -a -- mv-by-filename-yearmonth paths.mv.date
+abbr -a -- tordel torrents.delete
+abbr -a -- nextSongDelete next.delete
+abbr -a -- stickysync_size stickysync.size
+abbr -a -- gcp-resize gcp.resize
+abbr -a -- cb2pdf cb.to.pdf
+abbr -a -- speak text.to.speach
+abbr -a -- redarc_site_search redarc.site.search
+abbr -a -- lt-search lt.search
+abbr -a -- folder-trash folder.trash
+abbr -a -- relaxvidd relax.video.multi
+abbr -a -- substack dl.substack
+abbr -a -- argo-check argo.check
+abbr -a -- wiiso wii.shrink
+abbr -a -- gscbdl gcs.cb.dl
+abbr -a -- trash-restore-all trash.restore.all
+abbr -a -- morganize-all morganize.all
+abbr -a -- ansible-repl ansible.repl
+abbr -a -- mrmusic music.mv.random
+abbr -a -- mrporn porn.mv.random
+abbr -a -- mrvideo video.mv.random
+abbr -a -- mpvf mpv.confirm
+abbr -a -- duckdb-open duckdb.open
+abbr -a -- sqlite-open sqlite.open
+abbr -a -- openfiles paths.is.open
+abbr -a -- llm_python llm.python
+abbr -a -- redarc_video redarc.video
+abbr -a -- check_local_video search.video
+abbr -a -- relaxvid relax.video
+abbr -a -- slideshowgen images.to.video
+abbr -a -- whichpip which.pip
+abbr -a -- parallel-stop parallel.stop
+abbr -a -- lt-wakeup lt.wakeup
+abbr -a -- stickysync_backup stickysync.backup
+abbr -a -- git_remote_use_server git-remote-server
+abbr -a -- gcsweblink link.gcs
+abbr -a -- gsgdalinfo gdalinfo.gcs
+abbr -a -- gsogr ogrinfo.gcs
+abbr -a -- redarc_pics redarc.pics
+abbr -a -- filehandles file.handles
+abbr -a -- check_local search.files
+abbr -a -- redarc_gifs redarc.gifs
+abbr -a -- lt_args lt.args
+abbr -a -- mu pmaps
+abbr -a -- coolpeople people.mentors
+abbr -a -- links-status links.db.stats
+abbr -a -- library-stats lb.stats
+abbr -a -- lb-rebuild-fts lb.rebuild.fts
+abbr -a -- mpvkeys mpv.keys
+abbr -a -- trash-restore-d-folder trash.restore.d.folder
+abbr -a -- mpvprop mpv.get
+abbr -a -- mpvset mpv.set
+abbr -a -- iiab-start iiab.start
+abbr -a -- lastconfigaccessed files.modified.last
+abbr -a -- last_watched wt.last
+abbr -a -- llm_pytest llm.pytest
+abbr -a -- lb-dev lb.dev
+abbr -a -- lt-dev lt.dev
+abbr -a -- wt-dev wt.dev
+abbr -a -- pulumi-cp-secret pulumi.secret.copy
+abbr -a -- note vipe
+abbr -a -- pip.download pip download --no-binary :all: --no-deps
+abbr -a -- trash.restore trash-restore
+abbr -a -- trashls trash-list
+abbr -a -- trash.list trash-list
+abbr -a -- phone.cb ssh phone cb
+abbr -a -- icat viu -h 30
+abbr -a -- argo_status.py argo.status
+abbr -a -- argo.yaml2py.py argo.yaml.to.py
+abbr -a -- wayback_dl.py dl.wayback
+abbr -a -- trans-cached.sh translate.cached.sh
+abbr -a -- unar_heshui.py unar.heshui.py
+abbr -a -- tokenize_bert.py tokenize.bert
+abbr -a -- sort_images_folder.py organize.images
+abbr -a -- rclone-cron.sh rclone.cron.sh
+abbr -a -- recipe_scale.nbt recipe.scale.nbt
+abbr -a -- rocky.py dl.arcgis.rocky
+abbr -a -- sleepy_run.py sleepy
+abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura.py
+abbr -a -- benchmark_fstree_read.py benchmark.fstree.read.py
+abbr -a -- benchmark_sqlite_duckdb.py benchmark.sqlite.duckdb.py
+abbr -a -- benchmark_sqlite_parallel.py benchmark.sqlite.parallel.py
+abbr -a -- clippy_json.py clippy.json
+abbr -a -- combine-ssh ssh.combine
+abbr -a -- context_cat.fish context.cat.fish
+abbr -a -- convert-video-to-transparent-gif.sh video.to.transparent.gif.sh
+abbr -a -- corrupt.py corrupt.a.file
+abbr -a -- csv2json.test.sh csv.to.json.test.sh
+abbr -a -- cv2_find_rectangles.py cv2.find.rectangles
+abbr -a -- detectstillimagevideo.sh video.detect.still
+abbr -a -- ffcat.sh video.concat
+abbr -a -- fish_history.vacuum fish.history.vacuum
+abbr -a -- gcs_intersects.py googlecloud.storage.st.intersects
+abbr -a -- gif.sh video.to.gif.sh
+abbr -a -- gist_dl_user dl.gist.user
+abbr -a -- group_lines.test.sh lines.group.test.sh
+abbr -a -- gutenberg_download.sh dl.gutenberg
+abbr -a -- image_crop_isotropic.py image.crop.isotropic.py
+abbr -a -- image_crop_simple.py image.crop.simple.py
+abbr -a -- instagram2whatsapp.py instagram.to.whatsapp.py
+abbr -a -- json2csv.test.py json.to.csv.test.py
+abbr -a -- plotR.py plot.R.py
+abbr -a -- plot_contour.py plot.contour.py
+abbr -a -- portfolio_overlap.py portfolio.overlap.py
+abbr -a -- pyliteral-to-json.test.py pyliteral.to.json.test.py
+abbr -a -- pdf-watermark pdf.watermark
+abbr -a -- pdf_anonymize.py pdf.anonymize
+abbr -a -- pdf_contrast.py pdf.contrast
+abbr -a -- pdf_scan.sh pdf.scan.sh
+abbr -a -- pdf_small_bw.py pdf.small.bw
+abbr -a -- order_of_operations.test.sh order.of.operations.test.sh
+abbr -a -- parallel-ssh ssh.parallel
+abbr -a -- mpv_identify.sh mpv.identify
+abbr -a -- mpv_playlist.sh mpv.playlist.sh
+abbr -a -- mktestdirtree_many_exts.py mktree.test.exts
+abbr -a -- locate_remote_mv.py locate.remote.mv
+abbr -a -- lsofgraph lsof.graph
+abbr -a -- pdftext mutool draw -F txt
+abbr -a -- rgopen rg.open
+abbr -a -- ytdan 'ytdan (cb)'
+abbr -a -- ytdn 'ytdn (cb)'
+abbr -a -- battery_percent battery.percent
+abbr -a -- low_battery_percent battery.percent.low
