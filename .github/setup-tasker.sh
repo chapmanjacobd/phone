@@ -27,6 +27,12 @@ fi
 adb shell pm grant "$tasker_package" android.permission.SET_MEDIA_KEY_LISTENER 2>/dev/null || true
 adb shell pm grant "$tasker_package" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
 
+# The package-delivery profile listens for Gmail notifications. Tasker's
+# Notification event needs its listener service enabled in Android settings.
+adb shell cmd notification allow_listener \
+    net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService \
+    2>/dev/null || true
+
 # Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
 # Shizuku over USB makes the tracked airplane-mode profile work without root.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then

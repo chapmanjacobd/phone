@@ -194,6 +194,50 @@ grants `WRITE_SECURE_SETTINGS` for other settings actions. If the phone reboots,
 make sure Shizuku is running again; otherwise the airplane action fails and the
 profile leaves radios alone.
 
+## Package delivery alert
+
+The tracked config contains:
+
+- Profile `Package Delivery Email` (Notification event)
+- Task `Package Delivery From Notification` (passes the notification fields on)
+- Task `Package Delivery Alert` (filters and plays the sound)
+- Profile `Package Delivery Test` (manual intent trigger)
+- Task `Package Delivery Test` (sample `USPS` / delivered alert)
+
+It only reacts to Gmail notifications whose title + text contain the whole word
+`delivered`. `out for delivery` and subjects that merely contain `delivery` do
+not match. On a match it plays the `Cha-Ching` notification ringtone.
+
+The profile leaves Tasker's Owner Application field empty and the task checks
+`%evtprm1` against `com.google.android.gm` itself. That is deliberate: the
+Owner Application field did not match the notifications used while testing,
+while the task-side package check did. The profile therefore wakes for every
+notification, but the task exits immediately unless the package is Gmail and
+the title + text contain `delivered`.
+
+Tasker does not post a second notification. The Gmail notification is already
+the corresponding notification, and tapping it opens that specific email
+thread. The automation only adds the short sound.
+
+Tasker's notification listener must be enabled. `.github/setup-tasker.sh` does
+this over USB; manually:
+
+```sh
+adb shell cmd notification allow_listener \
+  net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService
+```
+
+Trigger the sample alert without waiting for a real email:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.PACKAGE_DELIVERY_TEST
+```
+
+The `Play Ringtone` action uses the MediaStore title `Cha-Ching`, which points
+at `/storage/emulated/0/Notifications/Cha-Ching.ogg` on this phone. If that file
+is missing, copy a notification sound there (or change the `Sound` field on the
+`Play Ringtone` action).
+
 ## Setup integration
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML

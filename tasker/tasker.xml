@@ -711,6 +711,45 @@
 			<Str sr="arg4" ve="3"/>
 		</Event>
 	</Profile>
+	<Profile sr="prof65" ve="2">
+		<cdate>1795887145276</cdate>
+		<edate>1795887145276</edate>
+		<flags>10</flags>
+		<id>65</id>
+		<mid0>65</mid0>
+		<nme>Package Delivery Email</nme>
+		<Event sr="con0" ve="2">
+			<code>461</code>
+			<App sr="arg0">
+				<appClass></appClass>
+				<appPkg></appPkg>
+				<label></label>
+			</App>
+			<Str sr="arg1" ve="3"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Str sr="arg5" ve="3"/>
+			<Str sr="arg6" ve="3"/>
+			<Int sr="arg7" val="1"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof67" ve="2">
+		<cdate>1795887145276</cdate>
+		<edate>1795887145276</edate>
+		<flags>10</flags>
+		<id>67</id>
+		<mid0>68</mid0>
+		<nme>Package Delivery Test</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.PACKAGE_DELIVERY_TEST</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
 	<Profile sr="prof8" ve="2">
 		<cdate>1665101576521</cdate>
 		<edate>1793827408672</edate>
@@ -757,8 +796,8 @@
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,17,20,25,29,54,56,59,62,64</pids>
-		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58,64</tids>
+		<pids>2,8,9,17,20,25,29,54,56,59,62,64,65,67</pids>
+		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58,64,65,66,68</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -1844,6 +1883,150 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg0" val="1"/>
 			<Int sr="arg1" val="0"/>
 			<Str sr="arg2" ve="3">%tasker_restore_data</Str>
+		</Action>
+	</Task>
+	<Task sr="task65">
+		<cdate>1795887145276</cdate>
+		<edate>1795887145276</edate>
+		<id>65</id>
+		<nme>Package Delivery From Notification</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%pd_app</Str>
+			<Str sr="arg1" ve="3">%evtprm1</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Package Delivery Alert</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3">%evtprm2</Str>
+			<Str sr="arg3" ve="3">%evtprm3</Str>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="1"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task66">
+		<cdate>1795887145276</cdate>
+		<edate>1795887145276</edate>
+		<id>66</id>
+		<nme>Package Delivery Alert</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%pd_text</Str>
+			<Str sr="arg1" ve="3">%par2</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%par2</lhs>
+					<op>13</op>
+					<rhs></rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act10" ve="7">
+			<code>192</code>
+			<Int sr="arg0" val="2"/>
+			<Str sr="arg1" ve="3">Cha-Ching</Str>
+			<Int sr="arg2" val="5"/>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%pd_text</Str>
+			<Str sr="arg1" ve="3">%par1</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%pd_app</lhs>
+					<op>1</op>
+					<rhs>com.google.android.gm</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act5" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3"/>
+		</Action>
+		<Action sr="act6" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act7" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%par1 %pd_text</lhs>
+					<op>5</op>
+					<rhs>(?i)\bdelivered\b</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act8" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3"/>
+		</Action>
+		<Action sr="act9" ve="7">
+			<code>38</code>
+		</Action>
+	</Task>
+	<Task sr="task68">
+		<cdate>1795887145276</cdate>
+		<edate>1795887145276</edate>
+		<id>68</id>
+		<nme>Package Delivery Test</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%pd_app</Str>
+			<Str sr="arg1" ve="3">com.google.android.gm</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Package Delivery Alert</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3">USPS</Str>
+			<Str sr="arg3" ve="3">Your package was delivered</Str>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="1"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
 		</Action>
 	</Task>
 	<Task sr="task7">
