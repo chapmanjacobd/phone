@@ -223,6 +223,7 @@ class TaskerRestorer:
     def __init__(self, *, rish: str = "rish", timeout: float = 30.0) -> None:
         self.rish_bin = rish
         self.timeout = timeout
+        self.nodes: list[UiNode] = []
 
     def rish(
         self, command: str, *, check: bool = True
@@ -243,16 +244,21 @@ class TaskerRestorer:
             )
         return result
 
-    def dump(self) -> list[UiNode]:
-        """Return the current screen hierarchy."""
+    def dump_after(self, command: str) -> list[UiNode]:
+        """Run *command* and return the first UI dump after it."""
         try:
             UI_DUMP.unlink(missing_ok=True)
         except OSError:
             pass
-        self.rish(f"uiautomator dump {UI_DUMP}", check=False)
+        self.rish(f"{command}; uiautomator dump {UI_DUMP}", check=False)
         if not UI_DUMP.is_file():
             raise SystemExit(f"uiautomator did not write {UI_DUMP}")
-        return load_nodes(UI_DUMP)
+        self.nodes = load_nodes(UI_DUMP)
+        return self.nodes
+
+    def dump(self) -> list[UiNode]:
+        """Return the current screen hierarchy."""
+        return self.dump_after("true")
 
     def wait_for(
         self,
@@ -277,98 +283,68 @@ class TaskerRestorer:
             )
             if node is not None:
                 return node
-            time.sleep(0.5)
+            time.sleep(0.2)
         wanted = text or desc or resource_id_suffix or "<node>"
         raise SystemExit(
             f"timed out waiting for {wanted!r}; current screen:\n"
             f"{describe_nodes(nodes)}"
         )
 
-    def screen_has(
-        self,
-        *,
-        text: str | None = None,
-        desc: str | None = None,
-        resource_id_suffix: str | None = None,
-        contains: bool = False,
-    ) -> bool:
-        """Return whether the current screen has a matching node."""
-        return (
-            find_node(
-                self.dump(),
-                text=text,
-                desc=desc,
-                resource_id_suffix=resource_id_suffix,
-                contains=contains,
-            )
-            is not None
-        )
-
-    def tap(self, node: UiNode) -> None:
-        """Tap the center of *node*."""
+    def tap(self, node: UiNode, *, dump: bool = True) -> list[UiNode]:
+        """Tap the center of *node* and return the resulting UI dump."""
         x, y = node.center
         LOGGER.debug("tap %s at (%d, %d)", node.text or node.desc, x, y)
-        self.rish(f"input tap {x} {y}")
-        time.sleep(0.5)
-
-    def tap_text(self, text: str, *, contains: bool = False) -> None:
-        """Tap the first node with matching text."""
-        self.tap(self.wait_for(text=text, contains=contains))
-
-    def tap_desc(self, desc: str) -> None:
-        """Tap the first node with matching content description."""
-        self.tap(self.wait_for(desc=desc))
+        if not dump:
+            self.rish(f"input tap {x} {y}")
+            return self.nodes
+        return self.dump_after(f"input tap {x} {y}")
 
     def ensure_main(self) -> None:
         """Bring Tasker to its main screen."""
         LOGGER.info("Opening Tasker")
-        self.rish(f"am start -n {TASKER_MAIN}", check=False)
-        time.sleep(1)
-        if self.screen_has(text="PROFILES"):
-            time.sleep(0.5)
+        self.dump_after(f"am start -n {TASKER_MAIN}")
+        if find_node(self.nodes, text="PROFILES") is not None:
             return
         for _ in range(6):
-            self.rish("input keyevent 4", check=False)
-            time.sleep(0.5)
-            if self.screen_has(text="PROFILES"):
-                time.sleep(0.5)
+            self.dump_after("input keyevent 4")
+            if find_node(self.nodes, text="PROFILES") is not None:
                 return
         LOGGER.info("Restarting Tasker")
-        self.rish(f"am force-stop {TASKER_PACKAGE}", check=False)
-        time.sleep(1)
-        self.rish(f"am start -n {TASKER_MAIN}", check=False)
+        self.dump_after(f"am force-stop {TASKER_PACKAGE}; am start -n {TASKER_MAIN}")
         self.wait_for(text="PROFILES")
-        time.sleep(0.5)
 
-    def open_menu(self) -> None:
-        """Open Tasker's overflow menu."""
+    def open_menu(self) -> UiNode:
+        """Open Tasker's overflow menu and return the Data item."""
         for _ in range(3):
-            self.tap_desc("More options")
-            if self.screen_has(text="Data"):
-                return
+            more = find_node(self.nodes, desc="More options")
+            if more is None:
+                more = self.wait_for(desc="More options", timeout=5)
+            nodes = self.tap(more)
+            data = find_node(nodes, text="Data")
+            if data is not None:
+                return data
             LOGGER.debug("Tasker menu did not open; retrying")
         raise SystemExit("could not open Tasker's menu")
 
-    def set_path(self, path: Path) -> None:
-        """Enter an absolute backup path in the file picker."""
-        field = self.wait_for(resource_id_suffix="edittext")
-        self.tap(field)
-        self.rish("input keyevent 123")  # move cursor to the end
-        self.rish("input keyevent " + " ".join(["67"] * (len(field.text) + 10)))
-        self.rish(f"input text {shlex.quote(str(path))}")
-        time.sleep(0.3)
-        field = self.wait_for(resource_id_suffix="edittext")
-        if field.text != str(path):
-            raise SystemExit(
-                f"file picker contains {field.text!r}, expected {str(path)!r}"
-            )
-        self.rish("input keyevent 66")
+    def tap_and_type(self, field: UiNode, path: Path) -> None:
+        """Focus the file field, replace its text, and submit it."""
+        x, y = field.center
+        clear = " ".join(["67"] * (len(field.text) + 10))
+        command = (
+            f"input tap {x} {y}; "
+            "sleep 0.2; "
+            "input keyevent 123; "
+            f"input keyevent {clear}; "
+            f"input text {shlex.quote(str(path))}; "
+            "input keyevent 66"
+        )
+        self.dump_after(command)
 
     def finish_restore(self) -> None:
         """Confirm any restore dialogs and apply the new configuration."""
         deadline = time.monotonic() + self.timeout
+        nodes = self.dump()
         while time.monotonic() < deadline:
-            nodes = self.dump()
             error = next(
                 (
                     node
@@ -396,37 +372,58 @@ class TaskerRestorer:
                 None,
             )
             if button is None:
-                time.sleep(0.5)
+                time.sleep(0.2)
+                nodes = self.dump()
                 continue
             LOGGER.debug("confirming with %s", button.text)
-            self.tap(button)
+            nodes = self.tap(button)
         else:
             raise SystemExit(
                 "timed out waiting for Tasker to finish restoring; current screen:\n"
-                f"{describe_nodes(self.dump())}"
+                f"{describe_nodes(nodes)}"
             )
 
-        nodes = self.dump()
         save = find_node(nodes, desc="Save & Apply") or find_node(
             nodes, text="Save & Apply"
         )
         if save is not None:
             LOGGER.info("Applying restored configuration")
-            self.tap(save)
-            self.wait_for(text="PROFILES")
+            nodes = self.tap(save)
+            if find_node(nodes, text="PROFILES") is None:
+                self.wait_for(text="PROFILES")
 
     def restore(self, backup: Path) -> None:
         """Restore *backup* through Tasker's UI."""
         self.ensure_main()
         LOGGER.info("Opening Data > Restore")
-        self.open_menu()
-        self.tap_text("Data")
-        self.tap_text("Restore")
-        self.tap_text("User Local Backup")
+        data = self.open_menu()
+        nodes = self.tap(data)
+        restore_item = find_node(nodes, text="Restore")
+        if restore_item is None:
+            restore_item = self.wait_for(text="Restore")
+        nodes = self.tap(restore_item)
+        local = find_node(nodes, text="User Local Backup")
+        if local is None:
+            local = self.wait_for(text="User Local Backup")
+        nodes = self.tap(local)
+        field = find_node(nodes, resource_id_suffix="edittext")
+        if field is None:
+            field = self.wait_for(resource_id_suffix="edittext")
         LOGGER.info("Selecting %s", backup)
-        self.set_path(backup)
-        self.wait_for(text="This will overwrite existing data.", contains=True)
-        self.tap_text("OK")
+        self.tap_and_type(field, backup)
+        if (
+            find_node(
+                self.nodes,
+                text="This will overwrite existing data.",
+                contains=True,
+            )
+            is None
+        ):
+            self.wait_for(text="This will overwrite existing data.", contains=True)
+        ok = find_node(self.nodes, text="OK")
+        if ok is None:
+            ok = self.wait_for(text="OK", timeout=5)
+        self.tap(ok, dump=False)
         self.finish_restore()
 
 
@@ -437,7 +434,7 @@ def check_rish(rish: str) -> None:
             f"{rish!r} is not in PATH; run this on the phone with Shizuku running"
         )
     result = subprocess.run(
-        [rish, "-c", "id"],
+        [rish, "-c", f"id; pm list packages {TASKER_PACKAGE}"],
         check=False,
         capture_output=True,
         text=True,
@@ -446,14 +443,6 @@ def check_rish(rish: str) -> None:
     output = result.stdout + result.stderr
     if "uid=" not in output:
         raise SystemExit(f"{rish} is not usable: {output.strip()}")
-    result = subprocess.run(
-        [rish, "-c", f"pm list packages {TASKER_PACKAGE}"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    output = result.stdout + result.stderr
     if f"package:{TASKER_PACKAGE}" not in output:
         raise SystemExit(f"{TASKER_PACKAGE} is not installed")
 
