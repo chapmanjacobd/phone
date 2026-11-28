@@ -191,3 +191,5 @@ dmypy.json
 # Vendored shared libraries (stderred); keep these tracked.
 !/.local/lib64/
 !/.local/lib64/*.so
+/.config/tasker
+/.appium
