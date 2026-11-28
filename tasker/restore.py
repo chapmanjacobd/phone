@@ -224,6 +224,7 @@ class TaskerRestorer:
         self.rish_bin = rish
         self.timeout = timeout
         self.nodes: list[UiNode] = []
+        self.previous_stay_on: str | None = None
 
     def rish(
         self, command: str, *, check: bool = True
@@ -243,6 +244,30 @@ class TaskerRestorer:
                 f"{result.stderr.strip()}"
             )
         return result
+
+    def stay_on(self) -> str | None:
+        """Return the current ``stay_on_while_plugged_in`` value."""
+        result = self.rish(
+            "settings get global stay_on_while_plugged_in", check=False
+        )
+        value = (result.stdout + result.stderr).strip()
+        return value if value.isdigit() else None
+
+    def set_stay_awake(self, enabled: bool) -> None:
+        """Keep the screen on while the script runs, then restore the setting."""
+        if enabled:
+            self.previous_stay_on = self.stay_on()
+            LOGGER.info("Keeping the screen on while plugged in")
+            self.rish("svc power stayon true", check=False)
+            return
+        if self.previous_stay_on is not None:
+            self.rish(
+                "settings put global stay_on_while_plugged_in "
+                f"{self.previous_stay_on}",
+                check=False,
+            )
+        else:
+            self.rish("svc power stayon false", check=False)
 
     def dump_after(self, command: str) -> list[UiNode]:
         """Run *command* and return the first UI dump after it."""
@@ -476,6 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="prepare the backup and print its path without changing Tasker",
     )
     parser.add_argument(
+        "--no-stay-awake",
+        action="store_true",
+        help="do not set svc power stayon true while restoring",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="log rish commands and UI taps",
@@ -501,7 +531,14 @@ def main(argv: list[str] | None = None) -> int:
         print(backup)
         return 0
 
-    TaskerRestorer(rish=args.rish, timeout=args.timeout).restore(backup)
+    restorer = TaskerRestorer(rish=args.rish, timeout=args.timeout)
+    if not args.no_stay_awake:
+        restorer.set_stay_awake(True)
+    try:
+        restorer.restore(backup)
+    finally:
+        if not args.no_stay_awake:
+            restorer.set_stay_awake(False)
     LOGGER.info("Restored %s", backup)
     return 0
 
