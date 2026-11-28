@@ -48,6 +48,11 @@ TRACKED = TASKER_DIR / "tasker.xml"
 TASKER_PACKAGE = "net.dinglisch.android.taskerm"
 TASKER_MAIN_ACTIVITY = "net.dinglisch.android.taskerm.Tasker"
 REMOTE_BACKUP = "/storage/emulated/0/tasker-restore.xml"
+APPIUM_PACKAGES = (
+    "io.appium.settings",
+    "io.appium.uiautomator2.server",
+    "io.appium.uiautomator2.server.test",
+)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -192,6 +197,29 @@ def restore_screen_timeout(udid: str, previous: str | None) -> None:
             ["adb", "-s", udid, "shell", "svc", "power", "stayon", "false"],
             check=False,
         )
+
+
+def cleanup_appium(udid: str, mode: str) -> None:
+    """Stop or uninstall Appium's helper packages.
+
+    ``io.appium.settings`` requests READ_SMS, background location, Bluetooth,
+    RECORD_AUDIO, and other sensitive permissions, and it exports unprotected
+    receivers. Stop its foreground service after each run, or uninstall the
+    helpers when the development loop is finished.
+    """
+    if mode == "none":
+        return
+    if mode == "uninstall":
+        for package in APPIUM_PACKAGES:
+            run(["adb", "-s", udid, "uninstall", package], check=False)
+        LOGGER.info("Uninstalled Appium helper packages")
+        return
+    for package in APPIUM_PACKAGES[:2]:
+        run(
+            ["adb", "-s", udid, "shell", "am", "force-stop", package],
+            check=False,
+        )
+    LOGGER.info("Stopped Appium helper processes")
 
 
 def appium_ready(url: str, *, timeout: float = 1.0) -> bool:
@@ -394,6 +422,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not set svc power stayon true while restoring",
     )
     parser.add_argument(
+        "--cleanup",
+        choices=("stop", "uninstall", "none"),
+        default="stop",
+        help=(
+            "after restoring: stop Appium helpers (default), uninstall the "
+            "helper APKs, or leave them running"
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="log host commands and Appium steps",
@@ -465,8 +502,10 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.info("Restored %s", REMOTE_BACKUP)
         return 0
     finally:
-        if udid is not None and not args.no_stay_awake:
-            restore_screen_timeout(udid, previous_stay_on)
+        if udid is not None:
+            cleanup_appium(udid, args.cleanup)
+            if not args.no_stay_awake:
+                restore_screen_timeout(udid, previous_stay_on)
         if cleanup:
             local.unlink(missing_ok=True)
 

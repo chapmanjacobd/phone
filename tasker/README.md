@@ -103,6 +103,20 @@ previous value afterward; pass `--no-stay-awake` to skip that. Use
 `--appium-url http://127.0.0.1:4723` to reuse a running server, and
 `--udid` when more than one adb device is connected.
 
+### Appium helper security
+
+`io.appium.settings` is powerful: it requests SMS, background location,
+Bluetooth, microphone, and settings permissions, and it exports receivers
+without a permission guard. It also starts a foreground service and
+notification listener while active. The script stops the helper processes after
+each run by default. When you are done with a development loop, use
+`--cleanup uninstall` to remove all three Appium APKs; the next run reinstalls
+them. `--cleanup none` leaves them running.
+
+The UiAutomator2 server APKs are idle when no session is active. Wireless ADB
+is the larger exposure: it grants full shell access, so turn it off when you are
+not developing.
+
 ## Airplane mode automation
 
 The tracked config contains:

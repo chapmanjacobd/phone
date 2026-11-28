@@ -68,9 +68,18 @@ def test_prepare_backup_rejects_non_backup(tmp_path: Path) -> None:
 
 def test_build_parser_accepts_appium_options() -> None:
     args = ra.build_parser().parse_args(
-        ["backup.xml", "--udid", "abc", "--appium-url", "http://127.0.0.1:4723"]
+        [
+            "backup.xml",
+            "--udid",
+            "abc",
+            "--appium-url",
+            "http://127.0.0.1:4723",
+            "--cleanup",
+            "uninstall",
+        ]
     )
 
     assert args.backup == Path("backup.xml")
     assert args.udid == "abc"
     assert args.appium_url == "http://127.0.0.1:4723"
+    assert args.cleanup == "uninstall"
