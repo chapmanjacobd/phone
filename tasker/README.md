@@ -206,9 +206,9 @@ The tracked config contains:
 
 It only reacts to Gmail notifications whose title + text contain the whole word
 `delivered`. `out for delivery` and subjects that merely contain `delivery` do
-not match. On a match it plays `Slack - Here you go` on the media stream,
-temporarily raising media volume to maximum and restoring the previous level
-afterward.
+not match. On a match it plays a generated `Truck reversing beep` warning on the
+media stream, temporarily raising media volume to maximum and restoring the
+previous level afterward.
 
 The profile leaves Tasker's Owner Application field empty and the task checks
 `%evtprm1` against `com.google.android.gm` itself. That is deliberate: the
@@ -239,12 +239,13 @@ Trigger the sample alert without waiting for a real email:
 adb shell am broadcast -a com.chapmanjacobd.phone.PACKAGE_DELIVERY_TEST
 ```
 
-The `Play Ringtone` action uses the MediaStore title `Slack - Here you go`,
-which points at `/storage/emulated/0/Notifications/Slack - Here you go.mp3` on
-this phone. The task saves `%VOLM`, sets media volume to 30 (the device maximum),
-plays the sound, waits two seconds, then restores the saved level. If the file is
-missing, copy a notification sound there (or change the `Sound` field on the
-`Play Ringtone` action).
+The `Play Ringtone` action uses the MediaStore title `Truck reversing beep`,
+which points at
+`/storage/emulated/0/Notifications/truck-reversing-beep.ogg` on this phone. The
+generated sound is tracked at `tasker/sounds/truck-reversing-beep.ogg` and
+`.github/setup-tasker.sh` pushes and rescans it. The task saves `%VOLM`, sets
+media volume to 30 (the device maximum), plays the sound, waits three seconds,
+then restores the saved level.
 
 ## Setup integration
 

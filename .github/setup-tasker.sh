@@ -33,6 +33,13 @@ adb shell cmd notification allow_listener \
     net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService \
     2>/dev/null || true
 
+# Install the package-delivery alert sound and make MediaStore index it so
+# Tasker's Play Ringtone action can find it by title.
+alert_sound_remote=/storage/emulated/0/Notifications/truck-reversing-beep.ogg
+adb push "$repo_root/tasker/sounds/truck-reversing-beep.ogg" "$alert_sound_remote" >/dev/null
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+    -d "file://$alert_sound_remote" >/dev/null
+
 # Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
 # Shizuku over USB makes the tracked airplane-mode profile work without root.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
