@@ -8,6 +8,19 @@ if not status --is-interactive
     return 0
 end
 
+# Color stderr red to distinguish it from stdout. The prebuilt Android arm64
+# library is tracked in .termux/prefix/lib; see .github/setup.sh to rebuild it
+# for another CPU ABI.
+if test -f $PREFIX/lib/libstderred.so
+    if not string match -q -- '*/libstderred.so*' "$LD_PRELOAD"
+        if set -q LD_PRELOAD[1]
+            set --global --export LD_PRELOAD "$PREFIX/lib/libstderred.so:$LD_PRELOAD"
+        else
+            set --global --export LD_PRELOAD "$PREFIX/lib/libstderred.so"
+        end
+    end
+end
+
 ################################################################################                  ##
 ################################################################################ interactive zone ##
 ################################################################################                  ##

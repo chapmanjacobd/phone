@@ -44,6 +44,21 @@ done
 # service scripts and config files during install.
 restore_prefix || exit 1
 
+# stderred colors stderr red in interactive fish sessions. Its prebuilt
+# Android arm64 library is tracked at .termux/prefix/lib/libstderred.so and
+# restored by restore_prefix above. It was built from commit
+# cf0d118440a930024b4a58a9d787debc492256b7 of
+# https://github.com/ku1ik/stderred.
+#
+# On a device with a different CPU ABI, rebuild and commit the library:
+#   pkg install clang cmake git
+#   d=$(mktemp -d)
+#   git clone --depth 1 https://github.com/ku1ik/stderred "$d/stderred"
+#   cmake -S "$d/stderred/src" -B "$d/build" -DCMAKE_BUILD_TYPE=MinSizeRel
+#   cmake --build "$d/build" --target stderred
+#   llvm-strip --strip-unneeded "$d/build/libstderred.so"
+#   cp "$d/build/libstderred.so" "$repo_root/.termux/prefix/lib/"
+
 # cronie owns var/service/crond/run. Divert its copy so package upgrades write
 # to run.distrib instead of overwriting the hardened run script above.
 crond_run="$PREFIX/var/service/crond/run"

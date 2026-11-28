@@ -187,3 +187,7 @@ dmypy.json
 /.local/share/yt_archive.txt
 /.parallel/tmp/
 /.ssh/config.local
+
+# Vendored Termux shared libraries (stderred); keep these tracked.
+!/.termux/prefix/lib/
+!/.termux/prefix/lib/*.so
