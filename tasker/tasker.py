@@ -36,6 +36,8 @@ DEFAULT_REMOTE = "/storage/emulated/0/tasker.xml"
 DEFAULT_RESTORE_REMOTE = "/storage/emulated/0/tasker-restore.xml"
 DEFAULT_PROJECT_REMOTE = "/storage/emulated/0/phone.prj.xml"
 DEFAULT_PROJECT_NAME = "Phone"
+BACKUP_ACTION_TOKEN = "{{TASKER_BACKUP_ACTION}}"
+RESTORE_ACTION_TOKEN = "{{TASKER_RESTORE_ACTION}}"
 IMPORT_ACTIVITY = (
     "net.dinglisch.android.taskerm/"
     "com.joaomgcd.taskerm.datashare.import.ActivityImportTaskerDataFromXml"
@@ -160,6 +162,37 @@ def save_secrets(path: Path, values: dict[str, str]) -> None:
         json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     path.chmod(0o600)
+
+
+def secret_action(values: dict[str, str], token: str) -> str:
+    """Return a Tasker intent action stored under *token*.
+
+    Parameters
+    ----------
+    values
+        Token-to-secret mapping, usually from :func:`load_secrets`.
+    token
+        Token name such as ``{{TASKER_RESTORE_ACTION}}``.
+
+    Returns
+    -------
+    str
+        The rendered action string.
+
+    Raises
+    ------
+    SystemExit
+        If *token* is missing or empty.
+
+    Examples
+    --------
+    >>> secret_action({"{{TASKER_RESTORE_ACTION}}": "abc"}, "{{TASKER_RESTORE_ACTION}}")
+    'abc'
+    """
+    action = values.get(token)
+    if not action:
+        raise SystemExit(f"missing {token} in secrets")
+    return action
 
 
 def _next_token(kind: str, values: dict[str, str]) -> str:
@@ -363,8 +396,10 @@ def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     return result.stdout
 
 
-def pull(phone: str, remote: str) -> str:
-    """Read the current Tasker backup from the phone over SSH."""
+def pull(phone: str, remote: str, *, transport: str = "ssh") -> str:
+    """Read the current Tasker backup from the phone."""
+    if transport == "adb":
+        return _run(["adb", "shell", "cat", remote])
     return _run(["ssh", phone, "cat", remote])
 
 
@@ -426,6 +461,14 @@ def remove_remote(phone: str, remote: str, *, transport: str) -> None:
         _run(["ssh", phone, f"rm -f {shlex.quote(remote)}"])
 
 
+def broadcast(phone: str, action: str, *, transport: str) -> None:
+    """Send a Tasker intent action to the phone."""
+    if transport == "adb":
+        _run(["adb", "shell", "am", "broadcast", "-a", action])
+    else:
+        _run(["ssh", phone, "am", "broadcast", "-a", action])
+
+
 def import_xml(phone: str, remote: str, *, transport: str) -> None:
     """Ask Tasker's exported import activity to load an XML file."""
     args = [
@@ -446,9 +489,35 @@ def import_xml(phone: str, remote: str, *, transport: str) -> None:
         _run(["ssh", phone, "am", *args])
 
 
+def trigger_backup(args: argparse.Namespace) -> None:
+    """Ask Tasker to write a fresh data backup, then wait for it to finish."""
+    values = load_secrets(args.secrets)
+    broadcast(
+        args.phone,
+        secret_action(values, BACKUP_ACTION_TOKEN),
+        transport=args.transport,
+    )
+    time.sleep(args.wait)
+
+
+def pull_backup(args: argparse.Namespace) -> str:
+    """Read the phone backup and remove it unless ``--keep-backup`` is set."""
+    raw = pull(args.phone, args.remote, transport=args.transport)
+    if not args.keep_backup:
+        remove_remote(args.phone, args.remote, transport=args.transport)
+    return raw
+
+
+def fresh_pull(args: argparse.Namespace) -> str:
+    """Trigger a fresh backup unless ``--no-refresh`` is set, then read it."""
+    if not args.no_refresh:
+        trigger_backup(args)
+    return pull_backup(args)
+
+
 def cmd_capture(args: argparse.Namespace) -> int:
     """Pull the phone backup, sanitize it, and update the tracked file."""
-    raw = pull(args.phone, args.remote)
+    raw = fresh_pull(args)
     sanitized, values = redact(raw, load_secrets(args.secrets))
     assert_clean(sanitized)
     args.tracked.parent.mkdir(parents=True, exist_ok=True)
@@ -496,7 +565,7 @@ def cmd_project(args: argparse.Namespace) -> int:
 
 def cmd_diff(args: argparse.Namespace) -> int:
     """Compare the phone's current config with the tracked sanitized config."""
-    raw = pull(args.phone, args.remote)
+    raw = fresh_pull(args)
     current, _ = redact(raw, load_secrets(args.secrets))
     tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
     current_lines = current.splitlines(keepends=True)
@@ -512,6 +581,51 @@ def cmd_diff(args: argparse.Namespace) -> int:
         sys.stdout.writelines(diff)
         return 1
     print("no differences")
+    return 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    """Upload a full backup and ask Tasker to import it via the UUID trigger."""
+    values = load_secrets(args.secrets)
+    rendered = render(
+        args.tracked.read_text(encoding="utf-8"),
+        values,
+        allow_missing=args.allow_missing,
+    )
+    upload(args.phone, args.restore_remote, rendered, transport=args.transport)
+    broadcast(
+        args.phone,
+        secret_action(values, RESTORE_ACTION_TOKEN),
+        transport=args.transport,
+    )
+    print(f"restore triggered; waiting {args.wait:g}s")
+    time.sleep(args.wait)
+
+    if args.no_verify:
+        if not args.keep_backup:
+            remove_remote(args.phone, args.restore_remote, transport=args.transport)
+        print(f"uploaded {args.restore_remote}; restore not verified")
+        return 0
+
+    trigger_backup(args)
+    raw = pull_backup(args)
+    current, _ = redact(raw, values)
+    tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
+    diff = list(
+        difflib.unified_diff(
+            tracked,
+            current.splitlines(keepends=True),
+            fromfile=str(args.tracked),
+            tofile=f"{args.phone}:{args.remote}",
+        )
+    )
+    if not args.keep_backup:
+        remove_remote(args.phone, args.restore_remote, transport=args.transport)
+    if diff:
+        sys.stdout.writelines(diff)
+        return 1
+
+    print("applied; phone config matches tracked config")
     return 0
 
 
@@ -531,7 +645,7 @@ def cmd_add_new(args: argparse.Namespace) -> int:
     already-configured phone; a fresh install should use ``push``.
     """
     values = load_secrets(args.secrets)
-    current_text, _ = redact(pull(args.phone, args.remote), values)
+    current_text, _ = redact(fresh_pull(args), values)
     tracked_text = render(
         args.tracked.read_text(encoding="utf-8"),
         values,
@@ -695,6 +809,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="leave unresolved tokens in place instead of failing",
     )
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=5.0,
+        help="seconds to wait after triggering a Tasker action (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--keep-backup",
+        action="store_true",
+        help="leave the rendered backup files on the phone",
+    )
+    parser.add_argument(
+        "--no-refresh",
+        action="store_true",
+        help="use the existing phone backup instead of triggering a new one",
+    )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -720,6 +850,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     diff = sub.add_parser("diff", help="compare phone config with tracked config")
     diff.set_defaults(func=cmd_diff)
+
+    apply_cmd = sub.add_parser(
+        "apply",
+        help="upload and restore the tracked config through the UUID trigger",
+    )
+    apply_cmd.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="do not trigger a backup and compare afterwards",
+    )
+    apply_cmd.set_defaults(func=cmd_apply)
 
     check = sub.add_parser("check", help="verify tracked config has no secrets")
     check.set_defaults(func=cmd_check)

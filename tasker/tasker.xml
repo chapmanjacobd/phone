@@ -637,7 +637,7 @@
 		<nme>Tasker Backup Trigger</nme>
 		<Event sr="con0" ve="2">
 			<code>599</code>
-			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.TASKER_BACKUP</Str>
+			<Str sr="arg0" ve="3">{{TASKER_BACKUP_ACTION}}</Str>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="0"/>
 			<Str sr="arg3" ve="3"/>
@@ -659,21 +659,6 @@
 			<Str sr="arg3" ve="3"/>
 			<Str sr="arg4" ve="3"/>
 		</Event>
-	</Profile>
-	<Profile sr="prof57" ve="2">
-		<cdate>1795820463537</cdate>
-		<edate>1795819416367</edate>
-		<flags>10</flags>
-		<id>57</id>
-		<limit>true</limit>
-		<mid0>53</mid0>
-		<nme>Tasker Backup</nme>
-		<Time sr="con0">
-			<fh>3</fh>
-			<fm>30</fm>
-			<th>3</th>
-			<tm>32</tm>
-		</Time>
 	</Profile>
 	<Profile sr="prof59" ve="2">
 		<cdate>1795820467043</cdate>
@@ -704,6 +689,22 @@
 		<Event sr="con0" ve="2">
 			<code>599</code>
 			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.AIRPLANE_OFF</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof64" ve="2">
+		<cdate>1795839172637</cdate>
+		<edate>1795839172637</edate>
+		<flags>10</flags>
+		<id>64</id>
+		<mid0>64</mid0>
+		<nme>Restore Tasker Config</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">{{TASKER_RESTORE_ACTION}}</Str>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="0"/>
 			<Str sr="arg3" ve="3"/>
@@ -756,8 +757,8 @@
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,17,20,25,29,54,56,57,59,62</pids>
-		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58</tids>
+		<pids>2,8,9,17,20,25,29,54,56,59,62,64</pids>
+		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58,64</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -1724,6 +1725,25 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<Img sr="icn" ve="2">
 			<nme>hl_av_next</nme>
 		</Img>
+	</Task>
+	<Task sr="task64">
+		<cdate>1795839172637</cdate>
+		<edate>1795839172637</edate>
+		<id>64</id>
+		<nme>Restore Tasker Config</nme>
+		<pri>6</pri>
+		<Action sr="act0" ve="7">
+			<code>417</code>
+			<Str sr="arg0" ve="3">/storage/emulated/0/tasker-restore.xml</Str>
+			<Str sr="arg1" ve="3">%tasker_restore_data</Str>
+			<Int sr="arg2" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>153</code>
+			<Int sr="arg0" val="1"/>
+			<Int sr="arg1" val="0"/>
+			<Str sr="arg2" ve="3">%tasker_restore_data</Str>
+		</Action>
 	</Task>
 	<Task sr="task7">
 		<cdate>1665101581438</cdate>

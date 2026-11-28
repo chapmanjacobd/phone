@@ -13,17 +13,24 @@ tasker/secrets.json
 The first `capture` or `sanitize` creates this file with mode `600`. Never
 commit it.
 
+The secrets file also holds the random UUID action names for the backup and
+full-restore intents. Keeping those out of the tracked XML means other apps
+cannot read or guess the triggers.
+
 ## Initial setup
 
-Export a data backup from Tasker (`Data > Backup`) or use the `Tasker Backup`
-task in this config, then run:
+On a fresh phone, restore the tracked config with `restore.py` first (see
+below), then run:
 
 ```sh
 python3 tasker/tasker.py capture
 ```
 
-`capture` reads `/storage/emulated/0/tasker.xml` over `ssh phone`, replaces
-secrets, writes `tasker/tasker.xml`, and updates `tasker/secrets.json`.
+`capture` asks the phone for a fresh backup through the secret UUID action,
+reads `/storage/emulated/0/tasker.xml`, replaces secrets, writes
+`tasker/tasker.xml`, updates `tasker/secrets.json`, and deletes the rendered
+backup from the phone. Pass `--keep-backup` to leave the rendered file in
+place.
 
 To sanitize a local copy instead:
 
@@ -34,13 +41,20 @@ python3 tasker/tasker.py sanitize backup.xml -o tasker/tasker.xml
 ## Common commands
 
 ```sh
-# See what changed on the phone since the last capture.
+# Apply the tracked config through the UUID restore trigger, then verify it
+# with a fresh backup and remove the rendered files from the phone.
+python3 tasker/tasker.py apply
+
+# See what changed on the phone since the last capture (triggers a backup).
 python3 tasker/tasker.py diff
+
+# Use the last backup instead of asking Tasker for a fresh one.
+python3 tasker/tasker.py --no-refresh diff
 
 # Verify that the tracked file contains no device secrets.
 python3 tasker/tasker.py check
 
-# Render the tracked config and import it into Tasker.
+# Render the tracked config and import it as a project instead.
 python3 tasker/tasker.py push
 
 # Same, but over USB with adb instead of ssh.
@@ -48,9 +62,13 @@ python3 tasker/tasker.py --transport adb push
 ```
 
 Tasker cannot import a full data backup from an exported activity. `push`
-therefore renders a project export (`.prj.xml`) and imports that. The full
-backup is the source of truth and can be restored manually from Tasker's
-`Data > Restore` screen. `push --full` uploads it.
+therefore renders a project export (`.prj.xml`) and imports that. `apply` uses
+the on-device `Restore Tasker Config` task instead, which is the fast path for
+replacing the full configuration.
+
+`diff`, `capture`, and `add-new` trigger a fresh backup by default and delete
+it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
+wait after triggering a Tasker action (default 5 seconds).
 
 ## Tests
 
@@ -61,10 +79,27 @@ by `tasker.xml` exists in this repository. Run them after renaming helpers:
 uv run --with pytest --with hypothesis pytest -q tasker/tests
 ```
 
-## Full restore with rish
+## Fast full restore with a UUID trigger
 
 `push` imports a project, and Tasker refuses to replace a profile or task whose
-name already exists. To update existing tasks, restore a full backup instead.
+name already exists. The tracked config therefore includes a `Restore Tasker
+Config` task. It reads `/storage/emulated/0/tasker-restore.xml` and imports it
+as the active configuration. The `Restore Tasker Config` profile matches a
+random UUID action stored in `tasker/secrets.json`, so the trigger is not in
+the tracked XML and cannot be read or guessed from it.
+
+```sh
+python3 tasker/tasker.py apply
+```
+
+`apply` renders the tracked config, uploads it, broadcasts the UUID action,
+waits for Tasker to restart, then triggers a fresh backup and compares it with
+the tracked config. On success it deletes the rendered restore and backup files
+from the phone. If the task is not installed yet, bootstrap it with
+`restore.py`.
+
+## Bootstrap full restore with rish
+
 With Shizuku running, `restore.py` drives Tasker's `Data > Restore` screen
 through `rish`:
 
@@ -128,7 +163,10 @@ The tracked config contains:
 - Manual `Intent Received` triggers for testing:
   - `com.chapmanjacobd.phone.AIRPLANE_ON`
   - `com.chapmanjacobd.phone.AIRPLANE_OFF`
-  - `com.chapmanjacobd.phone.TASKER_BACKUP`
+
+Backup and full-restore triggers use random UUID actions from
+`tasker/secrets.json`. Use `tasker.py` to fire them instead of typing an action
+name.
 
 Tasker's Airplane Mode action needs Shizuku, ADB Wi-Fi, or root.
 `.github/setup-tasker.sh` starts Shizuku over USB when it is installed. It also
@@ -140,7 +178,7 @@ profile leaves radios alone.
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML
   to `/storage/emulated/0/tasker-restore.xml` when local secrets exist, so the
-  phone's own `/storage/emulated/0/tasker.xml` backup is not overwritten.
+  phone's current config is not overwritten until the restore is deliberate.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
   it grants Tasker's restricted permissions, starts Shizuku, and imports the
   tracked project or adds missing profiles and tasks.

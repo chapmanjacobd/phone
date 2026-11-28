@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.machinery
 import importlib.util
 import re
@@ -168,6 +169,77 @@ def _termux_actions() -> list[tuple[str, str, str | None]]:
     return actions
 
 
+def test_apply_uploads_broadcasts_and_verifies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n'
+        '<Profile sr="prof1" ve="2"><Event sr="con0" ve="2">'
+        "<code>599</code><Str sr=\"arg0\" ve=\"3\">{{TASKER_RESTORE_ACTION}}</Str>"
+        "</Event></Profile>\n"
+        "</TaskerData>\n",
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d",
+            "{{TASKER_RESTORE_ACTION}}": "e90371b6-e665-41ff-b43b-a90e685de88a",
+        },
+    )
+    calls: list[tuple[str, tuple[object, ...]]] = []
+
+    monkeypatch.setattr(
+        tc,
+        "upload",
+        lambda *args, **kwargs: calls.append(("upload", args)),
+    )
+    monkeypatch.setattr(
+        tc,
+        "broadcast",
+        lambda *args, **kwargs: calls.append(("broadcast", args)),
+    )
+    monkeypatch.setattr(
+        tc,
+        "pull",
+        lambda *args, **kwargs: tc.render(
+            tracked.read_text(encoding="utf-8"), tc.load_secrets(secrets)
+        ),
+    )
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda *args, **kwargs: calls.append(("remove", args)),
+    )
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+
+    args = argparse.Namespace(
+        secrets=secrets,
+        tracked=tracked,
+        phone="phone",
+        remote="/storage/emulated/0/tasker.xml",
+        restore_remote="/storage/emulated/0/tasker-restore.xml",
+        transport="adb",
+        allow_missing=False,
+        wait=0,
+        no_verify=False,
+        keep_backup=False,
+    )
+
+    assert tc.cmd_apply(args) == 0
+    assert [name for name, _ in calls] == [
+        "upload",
+        "broadcast",
+        "broadcast",
+        "remove",
+        "remove",
+    ]
+    assert calls[1][1][1] == "e90371b6-e665-41ff-b43b-a90e685de88a"
+    assert calls[2][1][1] == "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d"
+
+
 def test_tasker_shortcut_executables_exist() -> None:
     missing = []
     for task, executable, _ in _termux_actions():
@@ -178,6 +250,51 @@ def test_tasker_shortcut_executables_exist() -> None:
             missing.append(f"{task}: {executable}")
 
     assert not missing, "Tasker references missing shortcuts: " + ", ".join(missing)
+
+
+def test_tracked_config_uses_secret_action_tokens() -> None:
+    text = _TRACKED.read_text(encoding="utf-8")
+
+    assert "com.chapmanjacobd.phone.TASKER_BACKUP" not in text
+    assert "{{TASKER_BACKUP_ACTION}}" in text
+    assert "{{TASKER_RESTORE_ACTION}}" in text
+
+
+def test_restore_task_reads_file_then_imports_configuration() -> None:
+    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Restore Tasker Config"
+    )
+    actions = task.findall("Action")
+
+    assert [action.findtext("code") for action in actions] == ["417", "153"]
+    assert actions[0].findtext("Str[@sr='arg0']") == (
+        "/storage/emulated/0/tasker-restore.xml"
+    )
+    assert actions[0].findtext("Str[@sr='arg1']") == "%tasker_restore_data"
+    assert actions[1].find("Int[@sr='arg0']").get("val") == "1"
+    assert actions[1].find("Int[@sr='arg1']").get("val") == "0"
+    assert actions[1].findtext("Str[@sr='arg2']") == "%tasker_restore_data"
+
+
+def test_scheduled_tasker_backup_is_removed() -> None:
+    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
+    names = {profile.findtext("nme") for profile in root.findall("Profile")}
+
+    assert "Tasker Backup Trigger" in names
+    assert "Tasker Backup" not in names
+
+
+def test_redact_reuses_action_token() -> None:
+    action = "e90371b6-e665-41ff-b43b-a90e685de88a"
+    sanitized, values = tc.redact(
+        action, {"{{TASKER_RESTORE_ACTION}}": action}
+    )
+
+    assert sanitized == "{{TASKER_RESTORE_ACTION}}"
+    assert values == {"{{TASKER_RESTORE_ACTION}}": action}
 
 
 def test_tasker_fish_commands_exist() -> None:
