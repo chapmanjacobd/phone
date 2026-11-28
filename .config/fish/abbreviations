@@ -710,3 +710,4 @@ abbr -a -- g opencode mini
 abbr -a -- gl git log --oneline --decorate --first-parent --stat
 abbr -a -- git.clean git clean -fd --interactive
 abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
+abbr -a -- rm trash
