@@ -1,0 +1,957 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["tabulate"]
+# ///
+# SPDX-License-Identifier: WTFPL
+
+"""Report executable name collisions across $PATH.
+
+Every directory in ``$PATH`` is scanned for executable files. Commands found
+in exactly one place are listed grouped by that directory; commands whose name
+appears in several places are reported one table per name, with the file that
+actually runs in the first row, its real path, the version it reports, and the
+package that owns it.
+
+Run::
+
+    ./PATH.conflicts                 # current $PATH
+    ./PATH.conflicts -v              # also list unambiguous commands
+    ./PATH.conflicts --only-conflicts
+    ./PATH.conflicts --no-versions   # do not execute foreign --version flags
+
+Versions come from running ``COMMAND --version`` (first line of output) and
+fall back to ``rpm -qf`` for the owning package. Only commands that actually
+conflict are probed. ``--no-packages`` skips RPM, and ``--no-filter`` keeps
+terminal control characters in the report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import textwrap
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from tabulate import tabulate
+
+LOG = logging.getLogger("path_conflicts")
+
+MAX_VERSION_LEN = 120
+DEFAULT_WRAP_WIDTH = 100
+
+_ESCAPE_SEQUENCE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])"
+)
+_CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_text(text: str) -> str:
+    """Remove terminal escape sequences and control characters from text.
+
+    The report can contain text from untrusted sources: executable names,
+    resolved paths, and version output. Keeping terminal control characters
+    out of the report prevents them from changing colours, moving the cursor,
+    or otherwise corrupting the terminal that displays it.
+
+    Parameters
+    ----------
+    text : str
+        Text that may contain terminal escape sequences or control characters.
+
+    Returns
+    -------
+    str
+        Printable text with escape sequences and control characters removed.
+
+    Examples
+    --------
+    >>> clean_text("\\x1b[31mtool\\x1b[0m")
+    'tool'
+    >>> clean_text("tool\\x07 1.0")
+    'tool 1.0'
+    """
+    return _CONTROL_CHAR.sub("", _ESCAPE_SEQUENCE.sub("", text))
+
+
+@dataclass(frozen=True)
+class PathDir:
+    """One directory from ``$PATH``.
+
+    Parameters
+    ----------
+    path : str
+        Absolute directory path, spelled as it appears in ``$PATH``.
+    real : str
+        Symlink-resolved directory path, used for display and for dropping
+        duplicate entries.
+    kind : str
+        ``"user"`` when the directory lives under the home directory,
+        otherwise ``"system"``.
+    order : int
+        Zero-based position after resolving and deduplicating ``$PATH``,
+        which is also the order in which the shell consults the directory.
+
+    Examples
+    --------
+    >>> PathDir(path="/usr/bin", real="/usr/bin", kind="system", order=0).kind
+    'system'
+    """
+
+    path: str
+    real: str
+    kind: str
+    order: int = 0
+
+
+@dataclass
+class Occurrence:
+    """A command name found in one ``$PATH`` directory.
+
+    Parameters
+    ----------
+    name : str
+        Executable file name, as typed in a shell.
+    path_dir : PathDir
+        Directory that contains it.
+    file : str
+        Full path to the executable inside that directory.
+    real : str
+        Symlink-resolved path to the executable.
+    version : str
+        Version string reported by the executable, if any.
+    package : str
+        Owning package or installation source, if any.
+
+    Examples
+    --------
+    >>> occ = Occurrence("uv", PathDir("/usr/bin", "/usr/bin", "system"), "/usr/bin/uv", "/usr/bin/uv")
+    >>> occ.name
+    'uv'
+    """
+
+    name: str
+    path_dir: PathDir
+    file: str
+    real: str
+    version: str = ""
+    package: str = field(default="")
+
+
+def split_path(path_value: str) -> list[str]:
+    """Split a ``$PATH``-style string into unique absolute directories.
+
+    Empty entries are ignored, relative entries are resolved against the
+    current directory, and duplicates keep their first position.
+
+    Parameters
+    ----------
+    path_value : str
+        Colon-separated directory list, usually ``os.environ["PATH"]``.
+
+    Returns
+    -------
+    list[str]
+        Directory paths in their original order, without duplicates.
+
+    Examples
+    --------
+    >>> split_path("/a:/b:/a")
+    ['/a', '/b']
+    >>> split_path(":/a::")
+    ['/a']
+    """
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in path_value.split(os.pathsep):
+        if not raw:
+            continue
+        directory = os.path.abspath(raw)
+        if directory not in seen:
+            seen.add(directory)
+            result.append(directory)
+    return result
+
+
+def path_dirs(path_value: str, home: str | None = None) -> list[PathDir]:
+    """Build ``PathDir`` entries for the directories that exist in ``$PATH``.
+
+    Directories are deduplicated by their resolved path, so ``/bin`` and
+    ``/usr/bin`` collapse into one entry when ``/bin`` is a symlink.
+
+    Parameters
+    ----------
+    path_value : str
+        Colon-separated directory list.
+    home : str, optional
+        Home directory used to classify entries, defaults to ``Path.home()``.
+
+    Returns
+    -------
+    list[PathDir]
+        Existing directories in ``$PATH`` order.
+
+    Examples
+    --------
+    >>> path_dirs("/definitely/not/here") == []
+    True
+    """
+    home = os.path.realpath(home or Path.home())
+    result: list[PathDir] = []
+    seen: set[str] = set()
+    for directory in split_path(path_value):
+        if not os.path.isdir(directory):
+            LOG.debug("skipping missing PATH entry %s", directory)
+            continue
+        real = os.path.realpath(directory)
+        if real in seen:
+            LOG.debug("skipping duplicate PATH entry %s -> %s", directory, real)
+            continue
+        seen.add(real)
+        kind = "user" if _within(real, home) else "system"
+        result.append(PathDir(path=directory, real=real, kind=kind, order=len(result)))
+    return result
+
+
+def iter_commands(directory: str) -> list[str]:
+    """List executable file names in one directory.
+
+    Symlinks are followed, so a link to an executable counts and a broken link
+    does not. The result is sorted for stable output.
+
+    Parameters
+    ----------
+    directory : str
+        Directory to scan.
+
+    Returns
+    -------
+    list[str]
+        Executable file names.
+
+    Examples
+    --------
+    >>> iter_commands("/definitely/not/here") == []
+    True
+    """
+    try:
+        entries = list(os.scandir(directory))
+    except OSError as exc:
+        LOG.debug("cannot scan %s: %s", directory, exc)
+        return []
+    names = [
+        entry.name
+        for entry in entries
+        if entry.is_file(follow_symlinks=True) and os.access(entry.path, os.X_OK)
+    ]
+    return sorted(names)
+
+
+def scan(dirs: list[PathDir]) -> dict[str, list[Occurrence]]:
+    """Index every executable name across the given directories.
+
+    Parameters
+    ----------
+    dirs : list[PathDir]
+        Directories in ``$PATH`` order.
+
+    Returns
+    -------
+    dict[str, list[Occurrence]]
+        Command name to occurrences in ``$PATH`` order.
+
+    Examples
+    --------
+    >>> scan([])
+    {}
+    """
+    index: dict[str, list[Occurrence]] = {}
+    for path_dir in dirs:
+        for name in iter_commands(path_dir.path):
+            file = os.path.join(path_dir.path, name)
+            occurrence = Occurrence(
+                name=name,
+                path_dir=path_dir,
+                file=file,
+                real=os.path.realpath(file),
+            )
+            index.setdefault(name, []).append(occurrence)
+    return index
+
+
+def conflicting(index: dict[str, list[Occurrence]]) -> dict[str, list[Occurrence]]:
+    """Return names whose occurrences point at different real files.
+
+    Parameters
+    ----------
+    index : dict[str, list[Occurrence]]
+        Result of :func:`scan`.
+
+    Returns
+    -------
+    dict[str, list[Occurrence]]
+        Only the names that resolve to more than one distinct file.
+
+    Examples
+    --------
+    >>> conflicting({})
+    {}
+    """
+    return {name: items for name, items in index.items() if _distinct_files(items) > 1}
+
+
+def non_conflicting(
+    index: dict[str, list[Occurrence]],
+) -> dict[str, list[Occurrence]]:
+    """Return names that resolve to exactly one real file.
+
+    Parameters
+    ----------
+    index : dict[str, list[Occurrence]]
+        Result of :func:`scan`.
+
+    Returns
+    -------
+    dict[str, list[Occurrence]]
+        Names that are unambiguous, even if reachable through several
+        ``$PATH`` directories via symlinks.
+
+    Examples
+    --------
+    >>> non_conflicting({})
+    {}
+    """
+    return {name: items for name, items in index.items() if _distinct_files(items) == 1}
+
+
+def _probe_environment() -> dict[str, str]:
+    """Build an environment for version probes that discourages interaction.
+
+    Returns
+    -------
+    dict[str, str]
+        A copy of the current environment with colour disabled, a dumb
+        terminal, and display variables removed so GUI applications do not
+        open windows while reporting their version.
+    """
+    env = dict(os.environ)
+    env.setdefault("NO_COLOR", "1")
+    env["TERM"] = "dumb"
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
+        env.pop(name, None)
+    return env
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    """Kill a probe and every process it started.
+
+    Parameters
+    ----------
+    process : subprocess.Popen[str]
+        Probe launched in its own session, and therefore its own process
+        group.
+    """
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        process.kill()
+
+
+def _run_probe(
+    command: list[str], timeout: float, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run one probe without a controlling terminal.
+
+    The child gets its own session so helpers such as ``fzf`` cannot draw on
+    the terminal that is displaying the report. On timeout the whole process
+    group is killed, because descendants that inherit the output pipes would
+    otherwise keep the probe blocked.
+
+    Parameters
+    ----------
+    command : list[str]
+        Command and arguments to run.
+    timeout : float
+        Seconds to wait before killing the process group.
+    env : dict[str, str]
+        Environment for the child.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        Captured output and return status; a timeout is reported as a
+        negative ``SIGKILL`` status with empty output.
+    """
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        cwd="/",
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(process)
+        try:
+            stdout, stderr = process.communicate(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            stdout, stderr = "", ""
+        return subprocess.CompletedProcess(command, -signal.SIGKILL, stdout, stderr)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def probe_version(
+    executable: str, timeout: float = 5.0, filter_output: bool = True
+) -> str:
+    """Ask an executable for its version.
+
+    Runs ``executable --version`` with stdin closed, from ``/``, in its own
+    session so it has no controlling terminal, and returns the first non-empty
+    output line without terminal control sequences. Failures, timeouts, and
+    empty output all produce an empty string.
+
+    Parameters
+    ----------
+    executable : str
+        Path to the executable to run.
+    timeout : float, optional
+        Seconds to wait before killing it, by default 5.0.
+    filter_output : bool, optional
+        Strip terminal escape sequences and control characters from the
+        output, by default True.
+
+    Returns
+    -------
+    str
+        First output line, truncated to ``MAX_VERSION_LEN`` characters.
+
+    Examples
+    --------
+    >>> probe_version("/definitely/not/here") == ''
+    True
+    """
+    env = _probe_environment()
+    try:
+        completed = _run_probe([executable, "--version"], timeout, env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.debug("version probe failed for %s: %s", executable, exc)
+        return ""
+    output = (completed.stdout or "").strip() or (completed.stderr or "").strip()
+    if not output:
+        return ""
+    if completed.returncode != 0 and not (completed.stdout or "").strip():
+        # Usage text from a rejected --version is not a version.
+        return ""
+    line = output.splitlines()[0].strip()
+    if filter_output:
+        line = clean_text(line)
+    return line[:MAX_VERSION_LEN]
+
+
+def rpm_info(path: str, rpm: str = "rpm", timeout: float = 5.0) -> tuple[str, str]:
+    """Look up the RPM package that owns a file.
+
+    Parameters
+    ----------
+    path : str
+        File to query.
+    rpm : str, optional
+        ``rpm`` executable to run, by default ``"rpm"``.
+    timeout : float, optional
+        Seconds to wait, by default 5.0.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(package, version)``, or ``("", "")`` when unowned or on failure.
+
+    Examples
+    --------
+    >>> rpm_info("/definitely/not/here", rpm="/bin/false") == ('', '')
+    True
+    """
+    query_format = "%{NAME} %{VERSION}-%{RELEASE}"
+    try:
+        completed = subprocess.run(
+            [rpm, "-qf", "--queryformat", query_format, path],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.debug("rpm query failed for %s: %s", path, exc)
+        return ("", "")
+    if completed.returncode != 0:
+        return ("", "")
+    parts = completed.stdout.strip().split(maxsplit=1)
+    if len(parts) != 2:
+        return ("", "")
+    return (parts[0], parts[1])
+
+
+def package_label(
+    path: str,
+    home: str | None = None,
+    rpm: str = "rpm",
+    enabled: bool = True,
+) -> str:
+    """Describe where an executable came from.
+
+    User-directory files are labelled by installation style (``uv``,
+    ``cargo``, ``user install``); other files are looked up with ``rpm``.
+
+    Parameters
+    ----------
+    path : str
+        Executable path.
+    home : str, optional
+        Home directory, defaults to ``Path.home()``.
+    rpm : str, optional
+        ``rpm`` executable to run, by default ``"rpm"``.
+    enabled : bool, optional
+        When false, skip the RPM lookup, by default True.
+
+    Returns
+    -------
+    str
+        Human-readable source label, possibly empty.
+
+    Examples
+    --------
+    >>> package_label("/definitely/not/here", home="/home/xk", enabled=False)
+    ''
+    """
+    real = os.path.realpath(path)
+    home_real = os.path.realpath(home or Path.home())
+    if _within(real, home_real):
+        if "/.local/share/uv/" in real:
+            return "uv"
+        if "/cargo/bin/" in real or "/.cargo/bin/" in real:
+            return "cargo"
+        if "/.local/bin/" in real:
+            return "user install"
+        return "user file"
+    if not enabled:
+        return ""
+    name, version = rpm_info(path, rpm=rpm)
+    return f"{name} {version}" if name else ""
+
+
+def enrich(
+    index: dict[str, list[Occurrence]],
+    *,
+    timeout: float = 5.0,
+    jobs: int = 16,
+    versions: bool = True,
+    packages: bool = True,
+    filter_output: bool = True,
+    home: str | None = None,
+    rpm: str = "rpm",
+) -> None:
+    """Fill ``version`` and ``package`` on every occurrence in ``index``.
+
+    Probes run in parallel and are cached by ``$PATH`` file, so a command
+    reachable through several directories is executed once per directory.
+    The entry itself is probed instead of its symlink target, which matters for
+    argv[0] dispatchers such as ccache. Callers should pass only the
+    conflicting subset, because non-conflicting rows do not display versions.
+
+    Parameters
+    ----------
+    index : dict[str, list[Occurrence]]
+        Result of :func:`scan`, or a subset such as :func:`conflicting`,
+        modified in place.
+    timeout : float, optional
+        Seconds allowed per probe, by default 5.0.
+    jobs : int, optional
+        Worker threads, by default 16.
+    versions : bool, optional
+        Run ``--version`` probes, by default True.
+    packages : bool, optional
+        Query RPM, by default True.
+    filter_output : bool, optional
+        Strip terminal control sequences from version output, by default True.
+    home : str, optional
+        Home directory for source classification.
+    rpm : str, optional
+        ``rpm`` executable to run.
+
+    Examples
+    --------
+    >>> enrich({})
+    """
+    occurrences = [item for items in index.values() for item in items]
+    files = sorted({item.file for item in occurrences})
+    if not files:
+        return
+
+    def describe(file: str) -> tuple[str, str]:
+        version = (
+            probe_version(file, timeout=timeout, filter_output=filter_output)
+            if versions
+            else ""
+        )
+        package = package_label(file, home=home, rpm=rpm, enabled=packages)
+        return (version, package)
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        described = dict(zip(files, pool.map(describe, files)))
+    for item in occurrences:
+        item.version, item.package = described[item.file]
+
+
+def wrap_names(names: list[str], width: int = DEFAULT_WRAP_WIDTH) -> str:
+    """Join command names into a wrapped comma-separated cell.
+
+    Parameters
+    ----------
+    names : list[str]
+        Command names.
+    width : int, optional
+        Target line width, by default 100.
+
+    Returns
+    -------
+    str
+        Comma-separated text with newlines between wrapped lines.
+
+    Examples
+    --------
+    >>> wrap_names(["alpha", "beta"], width=80)
+    'alpha, beta'
+    """
+    return "\n".join(
+        textwrap.wrap(
+            ", ".join(names),
+            width=width,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+    )
+
+
+def render_conflict(
+    name: str,
+    occurrences: list[Occurrence],
+    tablefmt: str = "simple",
+    filter_output: bool = True,
+) -> str:
+    """Render one conflicting command as a table of its occurrences.
+
+    Rows are sorted by ``PathDir.order`` and show resolved directory paths.
+    The first row is the one the shell runs. Only directories that contain the
+    command appear, so there are no empty rows.
+
+    Parameters
+    ----------
+    name : str
+        Command name.
+    occurrences : list[Occurrence]
+        Occurrences in ``$PATH`` order.
+    tablefmt : str, optional
+        Any :mod:`tabulate` table format, by default ``"simple"``.
+    filter_output : bool, optional
+        Strip terminal escape sequences and control characters from dynamic
+        text, by default True.
+
+    Returns
+    -------
+    str
+        Title line followed by the table.
+
+    Examples
+    --------
+    >>> render_conflict("nothing", []).splitlines()[0]
+    'nothing'
+    """
+    clean = clean_text if filter_output else (lambda value: value)
+    rows = []
+    ordered = sorted(occurrences, key=lambda item: item.path_dir.order)
+    for item in ordered:
+        rows.append(
+            [
+                clean(item.path_dir.real),
+                item.path_dir.kind,
+                clean(item.real),
+                clean(item.version or "-"),
+                clean(item.package or "-"),
+            ]
+        )
+    table = tabulate(
+        rows,
+        headers=["PATH", "Kind", "Resolves to", "Version", "Package"],
+        tablefmt=tablefmt,
+        disable_numparse=True,
+        missingval="-",
+    )
+    return f"{clean(name)}\n{table}"
+
+
+def render_non_conflicting(
+    dirs: list[PathDir],
+    index: dict[str, list[Occurrence]],
+    tablefmt: str = "simple",
+    width: int = DEFAULT_WRAP_WIDTH,
+    filter_output: bool = True,
+    show_commands: bool = False,
+) -> str:
+    """Render unambiguous command names grouped by resolved ``$PATH`` directory.
+
+    Rows follow ``PathDir.order`` and show resolved directory paths.
+    Directories with no unambiguous names are omitted, so the table has no
+    empty rows. The command names themselves are only listed when
+    ``show_commands`` is set, because they dominate the output.
+
+    Parameters
+    ----------
+    dirs : list[PathDir]
+        Directories in ``$PATH`` order.
+    index : dict[str, list[Occurrence]]
+        Result of :func:`scan`.
+    tablefmt : str, optional
+        Any :mod:`tabulate` table format, by default ``"simple"``.
+    width : int, optional
+        Line width for the command list, by default 100.
+    filter_output : bool, optional
+        Strip terminal escape sequences and control characters from dynamic
+        text, by default True.
+    show_commands : bool, optional
+        Add a ``Commands`` column listing each directory's names, by default
+        False.
+
+    Returns
+    -------
+    str
+        Table text, or ``""`` when nothing is unambiguous.
+
+    Examples
+    --------
+    >>> render_non_conflicting([], {})
+    ''
+    """
+    clean = clean_text if filter_output else (lambda value: value)
+    by_dir: dict[str, list[str]] = {}
+    for name, items in index.items():
+        if _distinct_files(items) == 1:
+            primary = min(items, key=lambda item: item.path_dir.order)
+            by_dir.setdefault(primary.path_dir.real, []).append(clean(name))
+    rows = []
+    for path_dir in sorted(dirs, key=lambda item: item.order):
+        names = sorted(name for name in by_dir.get(path_dir.real, []) if name)
+        if not names:
+            continue
+        row = [clean(path_dir.real), path_dir.kind, len(names)]
+        if show_commands:
+            row.append(wrap_names(names, width=width))
+        rows.append(row)
+    if not rows:
+        return ""
+    headers = ["PATH", "Kind", "Count"]
+    if show_commands:
+        headers.append("Commands")
+    return tabulate(
+        rows,
+        headers=headers,
+        tablefmt=tablefmt,
+        disable_numparse=True,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the command-line parser.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Parser for :func:`main`.
+
+    Examples
+    --------
+    >>> build_parser().parse_args([]).timeout
+    5.0
+    """
+    parser = argparse.ArgumentParser(
+        description="Report commands that collide across $PATH.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--path",
+        default=os.environ.get("PATH", ""),
+        help="PATH-like string to inspect",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="seconds allowed per version probe",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=16,
+        help="parallel version probes",
+    )
+    parser.add_argument(
+        "--tablefmt",
+        default="simple",
+        help="tabulate table format",
+    )
+    parser.add_argument(
+        "--no-versions",
+        action="store_true",
+        help="do not run COMMAND --version",
+    )
+    parser.add_argument(
+        "--no-packages",
+        action="store_true",
+        help="do not query rpm for the owning package",
+    )
+    parser.add_argument(
+        "--only-conflicts",
+        action="store_true",
+        help="hide the non-conflicting command table",
+    )
+    parser.add_argument(
+        "--no-filter",
+        action="store_true",
+        help="keep terminal control characters in the report",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="list unambiguous commands and enable debug logging",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the report.
+
+    Parameters
+    ----------
+    argv : list[str], optional
+        Arguments, defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    int
+        Process exit status.
+
+    Examples
+    --------
+    >>> main(["--path", "", "--only-conflicts"])
+    1
+    """
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(levelname)s %(message)s",
+    )
+
+    dirs = path_dirs(args.path)
+    if not dirs:
+        LOG.error("no existing directories in --path")
+        return 1
+
+    index = scan(dirs)
+    conflicts = conflicting(index)
+    users = sum(1 for path_dir in dirs if path_dir.kind == "user")
+    LOG.debug(
+        "%d directories (%d user), %d command names, %d conflicting",
+        len(dirs),
+        users,
+        len(index),
+        len(conflicts),
+    )
+
+    enrich(
+        conflicts,
+        timeout=args.timeout,
+        jobs=args.jobs,
+        versions=not args.no_versions,
+        packages=not args.no_packages,
+        filter_output=not args.no_filter,
+    )
+
+    print(
+        f"PATH directories: {len(dirs)} ({users} user, "
+        f"{len(dirs) - users} system); "
+        f"commands: {len(index)} ({len(non_conflicting(index))} unambiguous, "
+        f"{len(conflicts)} conflicting)"
+    )
+
+    if not args.only_conflicts:
+        table = render_non_conflicting(
+            dirs,
+            index,
+            tablefmt=args.tablefmt,
+            filter_output=not args.no_filter,
+            show_commands=bool(args.verbose),
+        )
+        if table:
+            print("\n== Non-conflicting commands ==")
+            print(table)
+
+    if conflicts:
+        print(f"\n== Conflicting commands ({len(conflicts)}) ==")
+        print(
+            "PATHs are shown resolved, in PATH resolution order; "
+            "the first row wins.\n"
+        )
+        for name in sorted(conflicts):
+            print(
+                render_conflict(
+                    name,
+                    index[name],
+                    tablefmt=args.tablefmt,
+                    filter_output=not args.no_filter,
+                )
+            )
+            print()
+    else:
+        print("\nNo conflicting commands.")
+    return 0
+
+
+def _distinct_files(items: list[Occurrence]) -> int:
+    """Count distinct resolved files among occurrences."""
+    return len({item.real for item in items})
+
+
+def _within(path: str, parent: str) -> bool:
+    """Return whether ``path`` is ``parent`` or inside it."""
+    try:
+        return os.path.commonpath([path, parent]) == parent
+    except ValueError:
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())
