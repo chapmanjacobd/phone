@@ -45,8 +45,8 @@ done
 restore_prefix || exit 1
 
 # stderred colors stderr red in interactive fish sessions. Its prebuilt
-# Android arm64 library is tracked at .termux/prefix/lib/libstderred.so and
-# restored by restore_prefix above. It was built from commit
+# Android arm64 library is tracked at .local/lib64/libstderred.so, outside
+# $PREFIX so package upgrades cannot overwrite it. It was built from commit
 # cf0d118440a930024b4a58a9d787debc492256b7 of
 # https://github.com/ku1ik/stderred.
 #
@@ -57,7 +57,7 @@ restore_prefix || exit 1
 #   cmake -S "$d/stderred/src" -B "$d/build" -DCMAKE_BUILD_TYPE=MinSizeRel
 #   cmake --build "$d/build" --target stderred
 #   llvm-strip --strip-unneeded "$d/build/libstderred.so"
-#   cp "$d/build/libstderred.so" "$repo_root/.termux/prefix/lib/"
+#   cp "$d/build/libstderred.so" "$repo_root/.local/lib64/"
 
 # cronie owns var/service/crond/run. Divert its copy so package upgrades write
 # to run.distrib instead of overwriting the hardened run script above.

@@ -24,7 +24,8 @@ bash .github/setup.sh
 Interactive fish sessions set `LD_PRELOAD` to
 [stderred](https://github.com/ku1ik/stderred), which colors stderr red so it
 stands out from stdout. The library is tracked prebuilt at
-`.termux/prefix/lib/libstderred.so` and restored by `setup.sh`.
+`.local/lib64/libstderred.so`, outside `$PREFIX` so package upgrades cannot
+overwrite it.
 
 The tracked library is for Android arm64. If you switch to a device with a
 different CPU ABI, rebuild and commit it on the phone:
@@ -36,7 +37,7 @@ git clone --depth 1 https://github.com/ku1ik/stderred "$d/stderred"
 cmake -S "$d/stderred/src" -B "$d/build" -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build "$d/build" --target stderred
 llvm-strip --strip-unneeded "$d/build/libstderred.so"
-cp "$d/build/libstderred.so" ~/.termux/prefix/lib/
+cp "$d/build/libstderred.so" ~/.local/lib64/
 ```
 
 The current copy was built from stderred commit

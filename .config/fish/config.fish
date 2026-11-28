@@ -9,14 +9,14 @@ if not status --is-interactive
 end
 
 # Color stderr red to distinguish it from stdout. The prebuilt Android arm64
-# library is tracked in .termux/prefix/lib; see .github/setup.sh to rebuild it
-# for another CPU ABI.
-if test -f $PREFIX/lib/libstderred.so
+# library is tracked in .local/lib64; see .github/setup.sh to rebuild it for
+# another CPU ABI.
+if test -f $HOME/.local/lib64/libstderred.so
     if not string match -q -- '*/libstderred.so*' "$LD_PRELOAD"
         if set -q LD_PRELOAD[1]
-            set --global --export LD_PRELOAD "$PREFIX/lib/libstderred.so:$LD_PRELOAD"
+            set --global --export LD_PRELOAD "$HOME/.local/lib64/libstderred.so:$LD_PRELOAD"
         else
-            set --global --export LD_PRELOAD "$PREFIX/lib/libstderred.so"
+            set --global --export LD_PRELOAD "$HOME/.local/lib64/libstderred.so"
         end
     end
 end

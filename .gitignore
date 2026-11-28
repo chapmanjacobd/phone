@@ -188,6 +188,6 @@ dmypy.json
 /.parallel/tmp/
 /.ssh/config.local
 
-# Vendored Termux shared libraries (stderred); keep these tracked.
-!/.termux/prefix/lib/
-!/.termux/prefix/lib/*.so
+# Vendored shared libraries (stderred); keep these tracked.
+!/.local/lib64/
+!/.local/lib64/*.so
