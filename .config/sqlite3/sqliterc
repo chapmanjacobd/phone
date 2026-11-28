@@ -1,0 +1,6 @@
+.headers on
+.mode box
+.timer on
+.progress 100000000
+.eqp on
+.changes on

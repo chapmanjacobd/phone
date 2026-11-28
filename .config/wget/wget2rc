@@ -1,0 +1,22 @@
+verbose = off
+progress = none
+server-response = on
+
+prefer-family = IPv4
+timeout = 80
+dns-timeout = 10
+connect-timeout = 5
+read-timeout = 45
+tries = 4
+check-certificate = quiet
+https-enforce = none
+trust-server-names = on
+content-disposition = on
+robots = off
+
+timestamping = on
+
+adjust-extension = on
+page-requisites = on
+convert-links = on
+cut-file-get-vars = on

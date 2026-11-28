@@ -1,0 +1,14 @@
+.prompt 'd> '
+
+#set default_block_size = '131072';
+set checkpoint_threshold = '32MB';
+set enable_view_dependencies = true;
+set preserve_insertion_order = false;
+
+.bail on
+.changes on
+#.columns
+#.maxrows 1
+.maxrows 200
+.nullvalue <null>
+.timer on
