@@ -1947,8 +1947,8 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<Action sr="act10" ve="7">
 			<code>192</code>
 			<Int sr="arg0" val="2"/>
-			<Str sr="arg1" ve="3">Slack - Here you go</Str>
-			<Int sr="arg2" val="5"/>
+			<Str sr="arg1" ve="3">Slack - Tada</Str>
+			<Int sr="arg2" val="3"/>
 		</Action>
 		<Action sr="act2" ve="7">
 			<code>547</code>
