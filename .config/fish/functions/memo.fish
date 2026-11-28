@@ -6,7 +6,7 @@ function memo --argument num
             echo Memo $num not found
         end
     else
-        set file (path.iter ~/memo/)
+        set file (path.increment ~/memo/)
         cb >$file
         echo Saved memo (path basename $file)
     end

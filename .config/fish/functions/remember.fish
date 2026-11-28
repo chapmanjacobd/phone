@@ -1,3 +1,3 @@
 function remember
-    echo $argv >(path.iter ~/memo/)
+    echo $argv >(path.increment ~/memo/)
 end
