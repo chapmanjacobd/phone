@@ -52,6 +52,15 @@ therefore renders a project export (`.prj.xml`) and imports that. The full
 backup is still the source of truth and can be restored manually from Tasker's
 `Data > Restore` screen (`push --full` uploads it).
 
+## Command references
+
+The tests check that every fish command and `.shortcuts` executable referenced
+by `tasker.xml` exists in this repository. Run them after renaming helpers:
+
+```sh
+uv run --with pytest --with hypothesis pytest -q tasker/tests
+```
+
 ## Airplane mode automation
 
 The tracked config contains:

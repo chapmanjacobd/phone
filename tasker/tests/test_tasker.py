@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import re
+import shlex
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,7 +17,15 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-_SCRIPT = Path(__file__).parents[1] / "tasker.py"
+_REPO = Path(__file__).parents[2]
+_SCRIPT = _REPO / "tasker" / "tasker.py"
+_TRACKED = _REPO / "tasker" / "tasker.xml"
+_FISH_FUNCTIONS = _REPO / ".config" / "fish" / "functions"
+_BIN = _REPO / "bin"
+_SHORTCUTS_PREFIX = "/data/data/com.termux/files/home/.shortcuts/"
+# Commands provided by the OS rather than this repository. Abbreviations are
+# deliberately not accepted here because `fish -c` does not expand them.
+_EXTERNAL_COMMANDS = {"open", "pkill"}
 _LOADER = importlib.machinery.SourceFileLoader("tasker_config", str(_SCRIPT))
 _SPEC = importlib.util.spec_from_loader("tasker_config", _LOADER)
 assert _SPEC is not None
@@ -141,3 +151,54 @@ def test_redact_round_trips_generated_macs(
 
     assert not tc.findings(sanitized)
     assert tc.render(sanitized, values) == raw
+
+
+def _termux_actions() -> list[tuple[str, str, str | None]]:
+    """Return (task name, executable, arguments) for every Termux action."""
+    root = ET.parse(_TRACKED).getroot()
+    actions: list[tuple[str, str, str | None]] = []
+    for task in root.findall("Task"):
+        name = task.findtext("nme") or "<unnamed>"
+        for vals in task.iter("Vals"):
+            executable = vals.findtext("com.termux.tasker.extra.EXECUTABLE")
+            if not executable:
+                continue
+            arguments = vals.findtext("com.termux.execute.arguments")
+            actions.append((name, executable, arguments))
+    return actions
+
+
+def test_tasker_shortcut_executables_exist() -> None:
+    missing = []
+    for task, executable, _ in _termux_actions():
+        if not executable.startswith(_SHORTCUTS_PREFIX):
+            continue
+        path = _REPO / ".shortcuts" / executable.removeprefix(_SHORTCUTS_PREFIX)
+        if not path.is_file():
+            missing.append(f"{task}: {executable}")
+
+    assert not missing, "Tasker references missing shortcuts: " + ", ".join(missing)
+
+
+def test_tasker_fish_commands_exist() -> None:
+    missing = []
+    for task, executable, arguments in _termux_actions():
+        if Path(executable).name != "fish" or not arguments:
+            continue
+        tokens = shlex.split(arguments)
+        if tokens[:1] != ["-c"] or len(tokens) < 2:
+            continue
+        commands = {
+            match.group(1)
+            for match in re.finditer(r"(?:^|[;&|(]\s*)([A-Za-z0-9_.-]+)", tokens[1])
+        }
+        for command in sorted(commands):
+            if command in _EXTERNAL_COMMANDS:
+                continue
+            if (_FISH_FUNCTIONS / f"{command}.fish").is_file():
+                continue
+            if (_BIN / command).is_file():
+                continue
+            missing.append(f"{task}: {command}")
+
+    assert not missing, "Tasker references missing fish commands: " + ", ".join(missing)
