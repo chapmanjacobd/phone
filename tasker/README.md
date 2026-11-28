@@ -219,6 +219,10 @@ Tasker does not post a second notification. The Gmail notification is already
 the corresponding notification, and tapping it opens that specific email
 thread. The automation only adds the short sound.
 
+The tasks set `Show In Notification` to false and the profiles set
+`Hide In Notification`, so neither the task nor the profile flashes in Tasker's
+Running Tasks notification.
+
 Tasker's notification listener must be enabled. `.github/setup-tasker.sh` does
 this over USB; manually:
 
