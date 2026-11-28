@@ -61,6 +61,23 @@ by `tasker.xml` exists in this repository. Run them after renaming helpers:
 uv run --with pytest --with hypothesis pytest -q tasker/tests
 ```
 
+## Full restore with rish
+
+`push` imports a project, and Tasker refuses to replace a profile or task whose
+name already exists. To update existing tasks, restore a full backup instead.
+With Shizuku running, `restore.py` drives Tasker's `Data > Restore` screen
+through `rish`:
+
+```sh
+python3 tasker/restore.py
+python3 tasker/restore.py path/to/backup.xml
+```
+
+With no file argument it renders `tasker/tasker.xml` with `secrets.json` and
+restores that. The backup is copied to
+`/storage/emulated/0/tasker-restore.xml` before the file picker opens. Run this
+on the phone; it needs `rish` in `PATH` and Shizuku running.
+
 ## Airplane mode automation
 
 The tracked config contains:

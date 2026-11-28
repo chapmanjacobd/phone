@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: WTFPL
+
+"""Restore a full Tasker backup through Tasker's Restore screen.
+
+Tasker's project import refuses to replace tasks that already exist, so
+updating an existing setup needs a full backup restore. Tasker only exposes
+that from its Data > Restore screen. This script drives that screen with
+``rish`` (the Shizuku shell) and uiautomator dumps.
+
+Run it on the phone:
+
+    python3 tasker/restore.py
+    python3 tasker/restore.py path/to/backup.xml
+
+With no backup argument it renders ``tasker/tasker.xml`` with ``secrets.json``
+and restores the result. The backup is copied to
+``/storage/emulated/0/tasker-restore.xml`` before the file picker is opened.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+TASKER_DIR = Path(__file__).resolve().parent
+TRACKED = TASKER_DIR / "tasker.xml"
+DEFAULT_BACKUP = Path("/storage/emulated/0/tasker-restore.xml")
+UI_DUMP = Path("/sdcard/window.xml")
+TASKER_PACKAGE = "net.dinglisch.android.taskerm"
+TASKER_MAIN = f"{TASKER_PACKAGE}/net.dinglisch.android.taskerm.Tasker"
+BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class UiNode:
+    """One node from a uiautomator hierarchy dump."""
+
+    text: str
+    desc: str
+    resource_id: str
+    bounds: tuple[int, int, int, int]
+
+    @property
+    def center(self) -> tuple[int, int]:
+        """Return the center point of the node.
+
+        >>> UiNode("", "", "", (10, 20, 30, 60)).center
+        (20, 40)
+        """
+        left, top, right, bottom = self.bounds
+        return ((left + right) // 2, (top + bottom) // 2)
+
+
+def parse_bounds(value: str) -> tuple[int, int, int, int]:
+    """Parse a uiautomator bounds string.
+
+    >>> parse_bounds("[0,0][100,50]")
+    (0, 0, 100, 50)
+    """
+    match = BOUNDS_RE.fullmatch(value)
+    if match is None:
+        raise ValueError(f"invalid bounds: {value!r}")
+    return tuple(map(int, match.groups()))  # type: ignore[return-value]
+
+
+def load_nodes(path: Path) -> list[UiNode]:
+    """Load clickable and visible nodes from a uiautomator dump."""
+    root = ET.parse(path).getroot()
+    nodes = []
+    for element in root.iter("node"):
+        bounds_text = element.get("bounds")
+        if not bounds_text:
+            continue
+        try:
+            bounds = parse_bounds(bounds_text)
+        except ValueError:
+            continue
+        nodes.append(
+            UiNode(
+                text=element.get("text") or "",
+                desc=element.get("content-desc") or "",
+                resource_id=element.get("resource-id") or "",
+                bounds=bounds,
+            )
+        )
+    return nodes
+
+
+def find_node(
+    nodes: list[UiNode],
+    *,
+    text: str | None = None,
+    desc: str | None = None,
+    resource_id_suffix: str | None = None,
+    contains: bool = False,
+) -> UiNode | None:
+    """Return the first node matching all supplied criteria.
+
+    Parameters
+    ----------
+    nodes
+        Nodes from :func:`load_nodes`.
+    text
+        Exact text to match, or a substring when *contains* is true.
+    desc
+        Exact content description to match, or a substring when *contains*
+        is true.
+    resource_id_suffix
+        Match nodes whose resource id ends with this value.
+    contains
+        Match substrings instead of whole strings.
+
+    Returns
+    -------
+    UiNode | None
+        The first matching node, if any.
+    """
+    for node in nodes:
+        if text is not None:
+            candidate = node.text
+            if contains:
+                if text.lower() not in candidate.lower():
+                    continue
+            elif candidate != text:
+                continue
+        if desc is not None:
+            candidate = node.desc
+            if contains:
+                if desc.lower() not in candidate.lower():
+                    continue
+            elif candidate != desc:
+                continue
+        if resource_id_suffix is not None and not node.resource_id.endswith(
+            resource_id_suffix
+        ):
+            continue
+        return node
+    return None
+
+
+def describe_nodes(nodes: list[UiNode]) -> str:
+    """Render a readable summary of the current screen for error messages."""
+    lines = []
+    for node in nodes:
+        if not node.text and not node.desc:
+            continue
+        lines.append(
+            f"  text={node.text!r} desc={node.desc!r} id={node.resource_id!r}"
+        )
+    return "\n".join(lines) or "  <no labelled nodes>"
+
+
+def prepare_backup(
+    source: Path | None,
+    destination: Path = DEFAULT_BACKUP,
+) -> Path:
+    """Render or copy a full backup and return its canonical path.
+
+    Parameters
+    ----------
+    source
+        Existing full backup, or ``None`` to render the tracked config.
+    destination
+        Path that Tasker will read in its file picker.
+
+    Returns
+    -------
+    Path
+        The path written to *destination*.
+    """
+    if source is None:
+        LOGGER.info("Rendering %s", TRACKED)
+        sys.path.insert(0, str(TASKER_DIR))
+        import tasker as tasker_config
+
+        text = tasker_config.render(
+            TRACKED.read_text(encoding="utf-8"),
+            tasker_config.load_secrets(tasker_config.default_secrets_path()),
+        )
+    else:
+        LOGGER.info("Reading %s", source)
+        text = source.read_text(encoding="utf-8")
+
+    if "{{" in text:
+        raise SystemExit(
+            f"{source or TRACKED} still contains secret tokens; render it first"
+        )
+    if "<TaskerData" not in text:
+        raise SystemExit(f"{source or TRACKED} is not a full Tasker data backup")
+
+    if source is None or source.resolve() != destination.resolve():
+        destination.write_text(text, encoding="utf-8")
+    return destination
+
+
+class TaskerRestorer:
+    """Drive Tasker's full-backup restore screen through rish."""
+
+    def __init__(self, *, rish: str = "rish", timeout: float = 30.0) -> None:
+        self.rish_bin = rish
+        self.timeout = timeout
+
+    def rish(
+        self, command: str, *, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a command as the Android shell user."""
+        LOGGER.debug("rish: %s", command)
+        result = subprocess.run(
+            [self.rish_bin, "-c", command],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout,
+        )
+        if check and result.returncode != 0:
+            raise SystemExit(
+                f"rish failed ({result.returncode}): {command}\n"
+                f"{result.stderr.strip()}"
+            )
+        return result
+
+    def dump(self) -> list[UiNode]:
+        """Return the current screen hierarchy."""
+        try:
+            UI_DUMP.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.rish(f"uiautomator dump {UI_DUMP}", check=False)
+        if not UI_DUMP.is_file():
+            raise SystemExit(f"uiautomator did not write {UI_DUMP}")
+        return load_nodes(UI_DUMP)
+
+    def wait_for(
+        self,
+        *,
+        text: str | None = None,
+        desc: str | None = None,
+        resource_id_suffix: str | None = None,
+        contains: bool = False,
+        timeout: float | None = None,
+    ) -> UiNode:
+        """Wait for a matching node and return it."""
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        nodes: list[UiNode] = []
+        while time.monotonic() < deadline:
+            nodes = self.dump()
+            node = find_node(
+                nodes,
+                text=text,
+                desc=desc,
+                resource_id_suffix=resource_id_suffix,
+                contains=contains,
+            )
+            if node is not None:
+                return node
+            time.sleep(0.5)
+        wanted = text or desc or resource_id_suffix or "<node>"
+        raise SystemExit(
+            f"timed out waiting for {wanted!r}; current screen:\n"
+            f"{describe_nodes(nodes)}"
+        )
+
+    def screen_has(self, **kwargs: object) -> bool:
+        """Return whether the current screen has a matching node."""
+        return find_node(self.dump(), **kwargs) is not None  # type: ignore[arg-type]
+
+    def tap(self, node: UiNode) -> None:
+        """Tap the center of *node*."""
+        x, y = node.center
+        LOGGER.debug("tap %s at (%d, %d)", node.text or node.desc, x, y)
+        self.rish(f"input tap {x} {y}")
+        time.sleep(0.5)
+
+    def tap_text(self, text: str, *, contains: bool = False) -> None:
+        """Tap the first node with matching text."""
+        self.tap(self.wait_for(text=text, contains=contains))
+
+    def tap_desc(self, desc: str) -> None:
+        """Tap the first node with matching content description."""
+        self.tap(self.wait_for(desc=desc))
+
+    def ensure_main(self) -> None:
+        """Bring Tasker to its main screen."""
+        LOGGER.info("Opening Tasker")
+        self.rish(f"am start -n {TASKER_MAIN}", check=False)
+        time.sleep(1)
+        if self.screen_has(text="PROFILES"):
+            return
+        for _ in range(6):
+            self.rish("input keyevent 4", check=False)
+            time.sleep(0.5)
+            if self.screen_has(text="PROFILES"):
+                return
+        LOGGER.info("Restarting Tasker")
+        self.rish(f"am force-stop {TASKER_PACKAGE}", check=False)
+        time.sleep(1)
+        self.rish(f"am start -n {TASKER_MAIN}", check=False)
+        self.wait_for(text="PROFILES")
+
+    def set_path(self, path: Path) -> None:
+        """Enter an absolute backup path in the file picker."""
+        field = self.wait_for(resource_id_suffix="edittext")
+        self.tap(field)
+        self.rish("input keyevent 123")  # move cursor to the end
+        self.rish("input keyevent " + " ".join(["67"] * (len(field.text) + 10)))
+        self.rish(f"input text {shlex.quote(str(path))}")
+        time.sleep(0.3)
+        field = self.wait_for(resource_id_suffix="edittext")
+        if field.text != str(path):
+            raise SystemExit(
+                f"file picker contains {field.text!r}, expected {str(path)!r}"
+            )
+        self.rish("input keyevent 66")
+
+    def finish_restore(self) -> None:
+        """Confirm any restore dialogs and apply the new configuration."""
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            nodes = self.dump()
+            error = next(
+                (
+                    node
+                    for node in nodes
+                    if node.text
+                    and any(
+                        word in node.text.lower() for word in ("error", "failed")
+                    )
+                ),
+                None,
+            )
+            if error is not None:
+                raise SystemExit(
+                    f"Tasker reported {error.text!r}; current screen:\n"
+                    f"{describe_nodes(nodes)}"
+                )
+            if find_node(nodes, text="PROFILES") is not None:
+                break
+            button = next(
+                (
+                    find_node(nodes, text=label)
+                    for label in ("YES", "OK", "ALLOW")
+                    if find_node(nodes, text=label) is not None
+                ),
+                None,
+            )
+            if button is None:
+                time.sleep(0.5)
+                continue
+            LOGGER.debug("confirming with %s", button.text)
+            self.tap(button)
+        else:
+            raise SystemExit(
+                "timed out waiting for Tasker to finish restoring; current screen:\n"
+                f"{describe_nodes(self.dump())}"
+            )
+
+        nodes = self.dump()
+        save = find_node(nodes, desc="Save & Apply") or find_node(
+            nodes, text="Save & Apply"
+        )
+        if save is not None:
+            LOGGER.info("Applying restored configuration")
+            self.tap(save)
+            self.wait_for(text="PROFILES")
+
+    def restore(self, backup: Path) -> None:
+        """Restore *backup* through Tasker's UI."""
+        self.ensure_main()
+        LOGGER.info("Opening Data > Restore")
+        self.tap_desc("More options")
+        self.tap_text("Data")
+        self.tap_text("Restore")
+        self.tap_text("User Local Backup")
+        LOGGER.info("Selecting %s", backup)
+        self.set_path(backup)
+        self.wait_for(text="This will overwrite existing data.", contains=True)
+        self.tap_text("OK")
+        self.finish_restore()
+
+
+def check_rish(rish: str) -> None:
+    """Verify that rish and the Android shell are available."""
+    if shutil.which(rish) is None:
+        raise SystemExit(
+            f"{rish!r} is not in PATH; run this on the phone with Shizuku running"
+        )
+    result = subprocess.run(
+        [rish, "-c", "id"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    if "uid=" not in output:
+        raise SystemExit(f"{rish} is not usable: {output.strip()}")
+    result = subprocess.run(
+        [rish, "-c", f"pm list packages {TASKER_PACKAGE}"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    if f"package:{TASKER_PACKAGE}" not in output:
+        raise SystemExit(f"{TASKER_PACKAGE} is not installed")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Return the command-line parser."""
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "backup",
+        nargs="?",
+        type=Path,
+        help="full backup to restore (default: render tasker/tasker.xml)",
+    )
+    parser.add_argument(
+        "--rish",
+        default="rish",
+        help="rish executable to use (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="seconds to wait for each UI step (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="prepare the backup and print its path without changing Tasker",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="log rish commands and UI taps",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the restore workflow."""
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(message)s",
+    )
+
+    source = args.backup.expanduser().resolve() if args.backup else None
+    if source is not None and not source.is_file():
+        raise SystemExit(f"{source} does not exist")
+    if not args.dry_run:
+        check_rish(args.rish)
+    backup = prepare_backup(source)
+    if args.dry_run:
+        print(backup)
+        return 0
+
+    TaskerRestorer(rish=args.rish, timeout=args.timeout).restore(backup)
+    LOGGER.info("Restored %s", backup)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
