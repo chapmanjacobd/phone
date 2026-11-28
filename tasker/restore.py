@@ -325,17 +325,29 @@ class TaskerRestorer:
         self.rish(f"am start -n {TASKER_MAIN}", check=False)
         time.sleep(1)
         if self.screen_has(text="PROFILES"):
+            time.sleep(0.5)
             return
         for _ in range(6):
             self.rish("input keyevent 4", check=False)
             time.sleep(0.5)
             if self.screen_has(text="PROFILES"):
+                time.sleep(0.5)
                 return
         LOGGER.info("Restarting Tasker")
         self.rish(f"am force-stop {TASKER_PACKAGE}", check=False)
         time.sleep(1)
         self.rish(f"am start -n {TASKER_MAIN}", check=False)
         self.wait_for(text="PROFILES")
+        time.sleep(0.5)
+
+    def open_menu(self) -> None:
+        """Open Tasker's overflow menu."""
+        for _ in range(3):
+            self.tap_desc("More options")
+            if self.screen_has(text="Data"):
+                return
+            LOGGER.debug("Tasker menu did not open; retrying")
+        raise SystemExit("could not open Tasker's menu")
 
     def set_path(self, path: Path) -> None:
         """Enter an absolute backup path in the file picker."""
@@ -407,7 +419,7 @@ class TaskerRestorer:
         """Restore *backup* through Tasker's UI."""
         self.ensure_main()
         LOGGER.info("Opening Data > Restore")
-        self.tap_desc("More options")
+        self.open_menu()
         self.tap_text("Data")
         self.tap_text("Restore")
         self.tap_text("User Local Backup")
