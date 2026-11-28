@@ -245,8 +245,9 @@ which points at
 generated sound is tracked at `tasker/sounds/truck-reversing-beep.ogg` and
 `.github/setup-tasker.sh` pushes and rescans it. It follows the reference
 recording's ~1.13 kHz pitch and one-second pulse spacing. The task saves
-`%VOLM`, sets media volume to 30 (the device maximum), plays the sound, waits
-three seconds, then restores the saved level.
+`%VOLM` and raises media volume to 12 (40% of the device's 30 steps) only when
+the current level is lower; higher levels are left alone. It plays the sound,
+waits three seconds, then restores the saved level if it changed anything.
 
 ## Setup integration
 
