@@ -338,7 +338,7 @@ def restore(driver, wait, remote_backup: str) -> None:
     field.click()
     field.clear()
     field.send_keys(remote_backup)
-    driver.press_keycode(66)
+    driver.execute_script("mobile: performEditorAction", {"action": "done"})
     wait_text("This will overwrite existing data.", contains=True)
     wait_text("OK").click()
 
@@ -408,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(message)s",
     )
+    logging.getLogger("selenium").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
 
     source = args.backup.expanduser().resolve() if args.backup else None
     if source is not None and not source.is_file():
@@ -452,7 +454,9 @@ def main(argv: list[str] | None = None) -> int:
                 restore(driver, wait, REMOTE_BACKUP)
             except WebDriverException:
                 try:
-                    LOGGER.error("Current screen:\n%s", driver.page_source[:4000])
+                    LOGGER.error(
+                        "Current screen:\n%s", driver.page_source[:2000]
+                    )
                 except WebDriverException:
                     LOGGER.debug("Could not read current screen", exc_info=True)
                 raise
