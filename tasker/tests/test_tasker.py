@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import re
 import shlex
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -438,6 +439,104 @@ def test_screen_wake_guard_helper_is_tracked() -> None:
     helper = _REPO / ".shortcuts" / "tasks" / "wake-guard.sh"
     assert helper.is_file()
     assert helper.stat().st_mode & 0o111
+
+
+def test_adb_stay_awake_profiles_and_tasks() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    for name, setting in (
+        ("ADB Stay Awake", "adb_enabled"),
+        ("ADB Wi-Fi Stay Awake", "adb_wifi_enabled"),
+    ):
+        profile = profiles[name]
+        assert profile.findtext("flags") == "11"
+        assert profile.findtext("mid0") == "87"
+        state = profile.find("State[@sr='con0']")
+        assert state is not None
+        assert state.findtext("code") == "186"
+        assert state.find("Int[@sr='arg0']").get("val") == "0"
+        assert state.findtext("Str[@sr='arg1']") == setting
+        assert state.findtext("Str[@sr='arg2']") == "1"
+        window = profile.find("Time[@sr='con1']")
+        assert window is not None
+        assert tuple(
+            window.findtext(part) for part in ("fh", "fm", "th", "tm")
+        ) == ("7", "0", "22", "59")
+
+    nightly = profiles["ADB Stay Awake Off"]
+    assert nightly.findtext("flags") == "11"
+    assert nightly.findtext("mid0") == "88"
+    window = nightly.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(
+        window.findtext(part) for part in ("fh", "fm", "th", "tm")
+    ) == ("23", "0", "23", "59")
+
+    for name, argument in (
+        ("ADB Stay Awake On", "true"),
+        ("ADB Stay Awake Off", "false"),
+    ):
+        task = tasks[name]
+        assert task.findtext("showinnot") == "false"
+        action = task.find("Action")
+        assert action is not None
+        assert action.findtext("code") == "1256900802"
+        values = action.find("Bundle/Vals")
+        assert values is not None
+        assert values.findtext("com.termux.execute.arguments") == argument
+        assert values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+            "/data/data/com.termux/files/home/.shortcuts/tasks/stay-awake.sh"
+        )
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"87", "88", "89"} <= set(project.findtext("pids", "").split(","))
+    assert {"87", "88"} <= set(project.findtext("tids", "").split(","))
+
+
+def test_stay_awake_helper_is_tracked() -> None:
+    helper = _REPO / ".shortcuts" / "tasks" / "stay-awake.sh"
+    assert helper.is_file()
+    assert helper.stat().st_mode & 0o111
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected_rc"),
+    [
+        ("true", 0),
+        ("false", 0),
+        ("maybe", 2),
+    ],
+)
+def test_stay_awake_helper_sends_the_flag_through_rish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    expected_rc: int,
+) -> None:
+    log = tmp_path / "rish.txt"
+    fake_rish = tmp_path / "rish"
+    fake_rish.write_text(
+        f'#!/bin/sh\ncat > {shlex.quote(str(log))}\n', encoding="utf-8"
+    )
+    fake_rish.chmod(0o755)
+    monkeypatch.setenv("RISH", str(fake_rish))
+    helper = _REPO / ".shortcuts" / "tasks" / "stay-awake.sh"
+
+    result = subprocess.run(
+        ["/bin/sh", str(helper), argument],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == expected_rc
+    if expected_rc == 0:
+        assert log.read_text() == f"svc power stayon {argument}\n"
+    else:
+        assert not log.exists()
 
 
 def test_tracked_config_uses_secret_action_tokens() -> None:
