@@ -258,6 +258,40 @@ def test_dry_run_leaves_history_alone(
     assert "Absorb" in capsys.readouterr().out
 
 
+def test_build_plan_leaves_history_alone(repo: Path) -> None:
+    """Planning reads history without creating refs or commits."""
+    commit(repo, "base")
+    source = commit(repo, "middle")
+    target = commit(repo, "target")
+
+    plan = ga.build_plan(source, target, no_backup=False)
+
+    assert plan.collapse.metadata.sha == target
+    assert plan.backup.startswith(ga.BACKUP_PREFIX)
+    assert rev_parse(repo, "HEAD") == target
+    assert backup_refs(repo) == []
+
+
+def test_apply_plan_rolls_back_when_verification_fails(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A post-move verification failure restores the original HEAD."""
+    commit(repo, "base")
+    source = commit(repo, "middle")
+    target = commit(repo, "target")
+    plan = ga.build_plan(source, target, no_backup=True)
+
+    def fail_verification(new_head: str, tree: str) -> None:
+        raise ga.AbsorbError("verification failed")
+
+    monkeypatch.setattr(ga, "verify_head", fail_verification)
+
+    with pytest.raises(ga.AbsorbError, match="verification failed"):
+        ga.apply_plan(plan)
+
+    assert rev_parse(repo, "HEAD") == target
+
+
 def test_target_below_head_replays_later_commits(repo: Path) -> None:
     """A target below HEAD replays the commits above it unchanged."""
     base = commit(repo, "base")
