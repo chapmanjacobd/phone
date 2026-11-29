@@ -1,4 +1,51 @@
 #!/usr/bin/env bash
-# Show commits that are on the upstream but not yet in HEAD.
+# Show commits that are on <target> but not on HEAD, oldest first, ignoring
+# commits whose patch is already on HEAD.
+#
+# Usage: git log-incoming [<target>] [git log options]
+#
+# <target> defaults to HEAD's upstream, then the origin default branch.
+# Extra arguments are passed to git log.
 set -euo pipefail
-exec git log --stat 'HEAD..@{u}' "$@"
+
+die () {
+	echo "git log-incoming: $*" >&2
+	exit 1
+}
+
+default_target () {
+	local ref
+	for ref in origin/HEAD origin/main origin/master main master; do
+		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
+		if [ "$ref" = origin/HEAD ]; then
+			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
+		else
+			printf '%s\n' "$ref"
+		fi
+		return 0
+	done
+	return 1
+}
+
+target=''
+if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+	target=$1
+	shift
+fi
+
+branch=$(git rev-parse --abbrev-ref HEAD)
+
+if [ -z "$target" ]; then
+	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
+		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
+	else
+		target=$(default_target) ||
+			die "no upstream for $branch and no default branch to compare against"
+		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
+	fi
+else
+	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
+		die "cannot resolve '$target' to a commit"
+fi
+
+git -P log --reverse --oneline --cherry-pick --left-only "$target...HEAD" "$@"
