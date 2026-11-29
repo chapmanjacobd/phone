@@ -97,8 +97,9 @@ they run set `Show In Notification` to false, so routine work such as the
 nightly imports, battery checks, and morning restore does not flash in Tasker's
 Running Tasks notification. The covered profiles are `Quiet Hours Start`,
 `Upload Steps`, `Night Charge Airplane`, `Nightly BasicSync`,
-`Morning Restore`, `Notification Import`, `Battery Protection`, and
-`Night Charge ExtraDim`. Bluetooth and media profiles stay visible.
+`Morning Restore`, `Late Morning Brightness`, `Notification Import`,
+`Battery Protection`, and `Night Charge ExtraDim`. Bluetooth and media profiles
+stay visible.
 
 ## Fast full restore with a UUID trigger
 
@@ -260,12 +261,22 @@ The tracked config contains:
 - Task `Morning Restore` (runs once per date)
 
 On the first unlock after 07:00 the task restores media volume to the connected
-Bluetooth device's remembered level, or to 12 when the phone speaker is in use.
-It then temporarily disables auto-brightness, sets the display brightness to 1
-with Tasker's low-level safeguard disabled, turns Extra Dim off, waits one
-second, and re-enables auto-brightness. Disabling it first lets Android
-recalibrate from the new lighting instead of immediately overriding the reset.
+Bluetooth device's remembered level, or to 5 when the phone speaker is in use.
 A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
+
+## Late morning brightness
+
+The tracked config contains:
+
+- Profile `Late Morning Brightness` (Display Unlocked, 10:00-23:59)
+- Task `Late Morning Brightness` (runs once per date)
+
+On the first unlock after 10:00 the task temporarily disables auto-brightness,
+sets the display brightness to 1 with Tasker's low-level safeguard disabled,
+turns Extra Dim off, waits one second, and re-enables auto-brightness. Disabling
+it first lets Android recalibrate from the new lighting instead of immediately
+overriding the reset. A date guard in `%BRIGHTNESS_DATE` keeps later unlocks
+that day from repeating it.
 
 ## Night charge ExtraDim
 
@@ -276,8 +287,8 @@ The tracked config contains:
 
 The profile runs `ExtraDimOn` once when the phone starts charging inside the
 window. It also runs at 22:30 if the phone is already charging. Reconnecting
-inside the window reapplies the same setting. `Morning Restore` turns Extra Dim
-off again after 07:00.
+inside the window reapplies the same setting. `Late Morning Brightness` turns
+Extra Dim off again after 10:00.
 
 The profile is hidden from Tasker's Running Tasks notification. `ExtraDimOn`
 and `ExtraDimOff` are hidden there too, so the nightly dim and the morning

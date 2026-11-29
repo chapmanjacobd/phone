@@ -487,7 +487,7 @@ def test_delivery_volume_is_untouched_while_bluetooth_is_connected() -> None:
     assert len(volume_actions) == 2
 
 
-def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
+def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     root = ET.parse(_TRACKED).getroot()
     profile = next(
         profile
@@ -518,6 +518,46 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
         "43",
         "307",
         "38",
+        "547",
+        "38",
+    ]
+    date_condition = actions[0].find("ConditionList/Condition")
+    assert date_condition is not None
+    assert date_condition.findtext("lhs") == "%MORNING_DATE"
+    assert date_condition.findtext("op") == "1"
+    assert date_condition.findtext("rhs") == "%DATE"
+
+    assert actions[5].find("Int[@sr='arg0']").get("val") == "5"
+
+    assert actions[7].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
+    assert actions[7].findtext("Str[@sr='arg1']") == "%DATE"
+
+
+def test_late_morning_brightness_runs_once_after_ten() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Late Morning Brightness"
+    )
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Late Morning Brightness"
+    )
+
+    event = profile.find("Event[@sr='con0']")
+    window = profile.find("Time[@sr='con1']")
+    assert event is not None
+    assert event.findtext("code") == "1000"
+    assert window is not None
+    assert (window.findtext("fh"), window.findtext("fm")) == ("10", "0")
+    assert (window.findtext("th"), window.findtext("tm")) == ("23", "59")
+    assert profile.findtext("mid0") == "81"
+
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
         "235",
         "810",
         "130",
@@ -528,29 +568,28 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
     ]
     date_condition = actions[0].find("ConditionList/Condition")
     assert date_condition is not None
-    assert date_condition.findtext("lhs") == "%MORNING_DATE"
+    assert date_condition.findtext("lhs") == "%BRIGHTNESS_DATE"
     assert date_condition.findtext("op") == "1"
     assert date_condition.findtext("rhs") == "%DATE"
 
-    brightness = actions[8]
+    custom_off = actions[1]
+    assert custom_off.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
+    assert custom_off.findtext("Str[@sr='arg2']") == "0"
+
+    brightness = actions[2]
     assert brightness.find("Int[@sr='arg0']").get("val") == "1"
     assert brightness.find("Int[@sr='arg1']").get("val") == "1"
     assert brightness.find("Int[@sr='arg2']").get("val") == "1"
 
-    custom_off = actions[7]
-    assert custom_off.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
-    assert custom_off.findtext("Str[@sr='arg2']") == "0"
+    assert actions[3].findtext("Str[@sr='arg0']") == "ExtraDimOff"
+    assert actions[4].find("Int[@sr='arg1']").get("val") == "1"
 
-    assert actions[9].findtext("Str[@sr='arg0']") == "ExtraDimOff"
-    assert actions[10].findtext("code") == "30"
-    assert actions[10].find("Int[@sr='arg1']").get("val") == "1"
-
-    custom_on = actions[11]
+    custom_on = actions[5]
     assert custom_on.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
     assert custom_on.findtext("Str[@sr='arg2']") == "1"
 
-    assert actions[12].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
-    assert actions[12].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[6].findtext("Str[@sr='arg0']") == "%BRIGHTNESS_DATE"
+    assert actions[6].findtext("Str[@sr='arg1']") == "%DATE"
 
 
 def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
@@ -587,6 +626,7 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
         ),
         ("Nightly BasicSync", ("BasicSync Restart",)),
         ("Morning Restore", ("Morning Restore",)),
+        ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),
         (
             "Battery Protection",
