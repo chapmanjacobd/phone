@@ -171,53 +171,6 @@ def test_render_placeholders_is_not_recursive() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("specs", "branch", "should_raise"),
-    [
-        ([], "main", False),
-        (["main"], "main", False),
-        (["dev"], "main", True),
-        (["!main"], "main", True),
-        (["!main"], "dev", False),
-        (["main,dev"], "dev", False),
-        (["main,!main"], "main", True),
-        (["release/*"], "release/1.2", False),
-    ],
-)
-def test_check_allowed_branch(
-    specs: list[str],
-    branch: str,
-    should_raise: bool,
-) -> None:
-    if should_raise:
-        with pytest.raises(go_release.ReleaseError):
-            go_release._check_allowed_branch(branch, specs)
-    else:
-        go_release._check_allowed_branch(branch, specs)
-
-
-def test_next_version_metadata() -> None:
-    current = Version.parse("1.2.3")
-    assert str(go_release._next_version(current, "patch", "build.5")) == "1.2.4+build.5"
-    assert str(go_release._next_version(current, "v2.0.0", None)) == "2.0.0"
-    assert str(go_release._next_version(current, "v2.0.0+foo", None)) == "2.0.0+foo"
-    assert (
-        str(go_release._next_version(current, "v2.0.0+foo", "bar.1")) == "2.0.0+bar.1"
-    )
-
-
-def test_next_version_rejects_metadata_with_spaces() -> None:
-    with pytest.raises(go_release.ReleaseError):
-        go_release._next_version(Version.parse("1.2.3"), "patch", "bad metadata")
-
-
-def test_next_version_must_increase() -> None:
-    with pytest.raises(go_release.ReleaseError):
-        go_release._next_version(Version.parse("1.2.3"), "v1.2.3", None)
-    with pytest.raises(go_release.ReleaseError):
-        go_release._next_version(Version.parse("1.2.3"), "v1.2.2", None)
-
-
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git in *repo* and return the completed process."""
     return subprocess.run(
@@ -417,31 +370,84 @@ def test_detached_head_is_rejected(
     assert "detached HEAD" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("specs", "branch", "exit_code"),
+    [
+        ([], "main", 0),
+        (["main"], "main", 0),
+        (["dev"], "main", 1),
+        (["!main"], "main", 1),
+        (["!main"], "dev", 0),
+        (["main,dev"], "dev", 0),
+        (["main,!main"], "main", 1),
+        (["release/*"], "release/1.2", 0),
+    ],
+)
 def test_allow_branch(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
+    specs: list[str],
+    branch: str,
+    exit_code: int,
 ) -> None:
+    if branch != "main":
+        run_git(repo, "checkout", "-q", "-b", branch)
     monkeypatch.chdir(repo)
-    assert go_release.main(["-x", "--no-confirm", "-q", "--allow-branch", "main"]) == 0
-    assert go_release.main(["-x", "--no-confirm", "-q", "--allow-branch", "!main"]) == 1
+
+    args: list[str] = []
+    for spec in specs:
+        args.extend(["--allow-branch", spec])
+
+    assert go_release.main(args) == exit_code
 
 
-def test_metadata(
+@pytest.mark.parametrize(
+    ("level", "metadata", "expected"),
+    [
+        ("patch", "build.5", "v1.2.4+build.5"),
+        ("v2.0.0", None, "v2.0.0"),
+        ("v2.0.0+foo", None, "v2.0.0+foo"),
+        ("v2.0.0+foo", "bar.1", "v2.0.0+bar.1"),
+    ],
+)
+def test_next_version(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
+    level: str,
+    metadata: str | None,
+    expected: str,
 ) -> None:
-    monkeypatch.chdir(repo)
-    assert go_release.main(["-x", "--no-confirm", "-q", "-m", "build.5"]) == 0
-    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.0.1+build.5"
-
-
-def test_explicit_version_must_increase(
-    repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.chdir(repo)
     run_git(repo, "tag", "-a", "-m", "old", "v1.2.3")
+    monkeypatch.chdir(repo)
 
-    assert go_release.main(["-x", "--no-confirm", "v1.2.3"]) == 1
-    assert go_release.main(["-x", "--no-confirm", "v1.2.2"]) == 1
+    args = ["-x", "--no-confirm", "-q", level]
+    if metadata is not None:
+        args += ["-m", metadata]
+
+    assert go_release.main(args) == 0
+    assert set(run_git(repo, "tag", "--list").stdout.split()) == {"v1.2.3", expected}
+
+
+@pytest.mark.parametrize(
+    ("level", "metadata"),
+    [
+        ("patch", "bad metadata"),
+        ("v1.2.3", None),
+        ("v1.2.2", None),
+    ],
+)
+def test_next_version_rejects(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    level: str,
+    metadata: str | None,
+) -> None:
+    run_git(repo, "tag", "-a", "-m", "old", "v1.2.3")
+    monkeypatch.chdir(repo)
+
+    args = ["-x", "--no-confirm", "-q", level]
+    if metadata is not None:
+        args += ["-m", metadata]
+
+    assert go_release.main(args) == 1
     assert run_git(repo, "tag", "--list").stdout.strip() == "v1.2.3"

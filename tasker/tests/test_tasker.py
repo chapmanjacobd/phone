@@ -43,7 +43,8 @@ def test_doctests() -> None:
 
 
 def test_default_secrets_path_is_next_to_backup() -> None:
-    assert tc.default_secrets_path() == _SCRIPT.with_name("secrets.json")
+    assert tc.default_secrets_path().parent == tc.default_tracked_path().parent
+    assert tc.default_secrets_path().name == "secrets.json"
 
 
 def test_redact_is_stable_and_deduplicates() -> None:
@@ -181,14 +182,18 @@ def test_apply_uploads_broadcasts_and_verifies(
         "</TaskerData>\n",
         encoding="utf-8",
     )
+    backup_action = "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d"
+    backup_temp_id = "0b0e8e4f-06b3-4f9a-9d5b-0e3f6a1c2d7e"
+    restore_action = "e90371b6-e665-41ff-b43b-a90e685de88a"
+    restore_temp_id = "6a1f0c2e-8d4b-4f3a-b7c9-2e5d1a0f9b4c"
     secrets = tmp_path / "secrets.json"
     tc.save_secrets(
         secrets,
         {
-            "{{TASKER_BACKUP_ACTION}}": "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d",
-            "{{TASKER_BACKUP_TEMP_ID}}": "0b0e8e4f-06b3-4f9a-9d5b-0e3f6a1c2d7e",
-            "{{TASKER_RESTORE_ACTION}}": "e90371b6-e665-41ff-b43b-a90e685de88a",
-            "{{TASKER_RESTORE_TEMP_ID}}": "6a1f0c2e-8d4b-4f3a-b7c9-2e5d1a0f9b4c",
+            "{{TASKER_BACKUP_ACTION}}": backup_action,
+            "{{TASKER_BACKUP_TEMP_ID}}": backup_temp_id,
+            "{{TASKER_RESTORE_ACTION}}": restore_action,
+            "{{TASKER_RESTORE_TEMP_ID}}": restore_temp_id,
         },
     )
     calls: list[tuple[str, tuple[object, ...]]] = []
@@ -231,17 +236,25 @@ def test_apply_uploads_broadcasts_and_verifies(
     )
 
     assert tc.cmd_apply(args) == 0
-    assert [name for name, _ in calls] == [
-        "upload",
-        "broadcast",
-        "broadcast",
-        "remove",
-        "remove",
-        "remove",
-        "remove",
-    ]
-    assert calls[1][1][1] == "e90371b6-e665-41ff-b43b-a90e685de88a"
-    assert calls[2][1][1] == "b3f1d7b0-4a2e-4b5f-9d4c-6f2b8a1c3e5d"
+
+    uploads = [arguments for name, arguments in calls if name == "upload"]
+    assert len(uploads) == 1
+    _, remote, uploaded = uploads[0]
+    assert remote == args.restore_remote
+    assert uploaded == tracked.read_text(encoding="utf-8").replace(
+        "{{TASKER_RESTORE_ACTION}}", restore_action
+    )
+
+    broadcasts = [arguments[1] for name, arguments in calls if name == "broadcast"]
+    assert broadcasts == [restore_action, backup_action]
+
+    removed = {arguments[1] for name, arguments in calls if name == "remove"}
+    assert removed == {
+        args.restore_remote,
+        args.remote,
+        f"/storage/emulated/0/tasker-restore-{restore_temp_id}.xml",
+        f"/storage/emulated/0/tasker-backup-{backup_temp_id}.xml",
+    }
 
 
 def test_adb_rejects_termux_private_path() -> None:

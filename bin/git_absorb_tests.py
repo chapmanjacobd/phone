@@ -267,7 +267,7 @@ def test_build_plan_leaves_history_alone(repo: Path) -> None:
     plan = ga.build_plan(source, target, no_backup=False)
 
     assert plan.collapse.metadata.sha == target
-    assert plan.backup.startswith(ga.BACKUP_PREFIX)
+    assert plan.backup.startswith("backup/absorb-")
     assert rev_parse(repo, "HEAD") == target
     assert backup_refs(repo) == []
 

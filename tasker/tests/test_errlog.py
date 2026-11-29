@@ -47,13 +47,11 @@ def test_add_writes_json_line(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     lines = (tmp_path / "tasker" / "errors.jsonl").read_text().splitlines()
-    assert [json.loads(line) for line in lines] == [
-        {
-            "ts": json.loads(lines[0])["ts"],
-            "source": "tasker",
-            "message": "something failed",
-        }
-    ]
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert set(entry) == {"ts", "source", "message"}
+    assert entry["source"] == "tasker"
+    assert entry["message"] == "something failed"
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
