@@ -598,7 +598,7 @@
 	<Profile sr="prof25" ve="2">
 		<cdate>1789967979608</cdate>
 		<edate>1795822162421</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>25</id>
 		<mid0>26</mid0>
 		<nme>Quiet Hours Start</nme>
@@ -612,7 +612,7 @@
 	<Profile sr="prof29" ve="2">
 		<cdate>1793833119240</cdate>
 		<edate>1793837153887</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>29</id>
 		<mid0>28</mid0>
 		<nme>Upload Steps</nme>
@@ -663,7 +663,7 @@
 	<Profile sr="prof59" ve="2">
 		<cdate>1795820467043</cdate>
 		<edate>1795819416367</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>59</id>
 		<mid0>55</mid0>
 		<mid1>58</mid1>
@@ -753,7 +753,7 @@
 	<Profile sr="prof69" ve="2">
 		<cdate>1795920805629</cdate>
 		<edate>1795920805629</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>69</id>
 		<mid0>69</mid0>
 		<nme>Nightly BasicSync</nme>
@@ -804,7 +804,7 @@
 	<Profile sr="prof72" ve="2">
 		<cdate>1795924611105</cdate>
 		<edate>1795924611105</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>72</id>
 		<mid0>72</mid0>
 		<nme>Morning Restore</nme>
@@ -844,7 +844,7 @@
 	<Profile sr="prof74" ve="2">
 		<cdate>1795926450790</cdate>
 		<edate>1795926450790</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>74</id>
 		<mid0>75</mid0>
 		<nme>Notification Import</nme>
@@ -890,7 +890,7 @@
 	<Profile sr="prof77" ve="2">
 		<cdate>1795928292435</cdate>
 		<edate>1795928292435</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>77</id>
 		<mid0>78</mid0>
 		<nme>Battery Protection</nme>
@@ -1655,6 +1655,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<edate>1795822162421</edate>
 		<id>26</id>
 		<nme>Quiet Hours</nme>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>307</code>
 			<Int sr="arg0" val="5"/>
@@ -1667,6 +1668,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<edate>1793837032282</edate>
 		<id>28</id>
 		<nme>Open PersonifyHealth</nme>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>20</code>
 			<App sr="arg0">
@@ -1901,6 +1903,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>55</id>
 		<nme>Night Charge Airplane On</nme>
 		<pri>6</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>333</code>
 			<Int sr="arg0" val="1"/>
@@ -1916,6 +1919,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>58</id>
 		<nme>Night Charge Airplane Off</nme>
 		<pri>6</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>333</code>
 			<Int sr="arg0" val="0"/>
@@ -2284,6 +2288,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>69</id>
 		<nme>BasicSync Restart</nme>
 		<pri>100</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>877</code>
 			<Str sr="arg0" ve="3">com.chiller3.basicsync.STOP</Str>

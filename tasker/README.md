@@ -90,6 +90,16 @@ by `tasker.xml` exists in this repository. Run them after renaming helpers:
 uv run --with pytest --with hypothesis pytest -q tasker/tests
 ```
 
+## Running Tasks notification
+
+Time-scheduled profiles set `Hide In Notification` (`flags` 11) and the tasks
+they run set `Show In Notification` to false, so routine work such as the
+nightly imports, battery checks, and morning restore does not flash in Tasker's
+Running Tasks notification. The covered profiles are `Quiet Hours Start`,
+`Upload Steps`, `Night Charge Airplane`, `Nightly BasicSync`,
+`Morning Restore`, `Notification Import`, `Battery Protection`, and
+`Night Charge ExtraDim`. Bluetooth and media profiles stay visible.
+
 ## Fast full restore with a UUID trigger
 
 `push` imports a project, and Tasker refuses to replace a profile or task whose

@@ -576,10 +576,39 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
     assert profile.findtext("id") in project.findtext("pids", "").split(",")
 
 
-def test_extra_dim_tasks_stay_out_of_running_notification() -> None:
+@pytest.mark.parametrize(
+    ("profile_name", "task_names"),
+    [
+        ("Quiet Hours Start", ("Quiet Hours",)),
+        ("Upload Steps", ("Open PersonifyHealth",)),
+        (
+            "Night Charge Airplane",
+            ("Night Charge Airplane On", "Night Charge Airplane Off"),
+        ),
+        ("Nightly BasicSync", ("BasicSync Restart",)),
+        ("Morning Restore", ("Morning Restore",)),
+        ("Notification Import", ("Notification Import",)),
+        (
+            "Battery Protection",
+            ("Battery Protection Check", "Battery Protection Cap"),
+        ),
+        ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
+    ],
+)
+def test_time_scheduled_items_stay_out_of_running_notification(
+    profile_name: str, task_names: tuple[str, ...]
+) -> None:
     root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == profile_name
+    )
 
-    for name in ("ExtraDimOn", "ExtraDimOff"):
+    assert profile.find("Time") is not None, profile_name
+    assert profile.findtext("flags") == "11", profile_name
+
+    for name in task_names:
         task = next(
             task for task in root.findall("Task") if task.findtext("nme") == name
         )
