@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Show the patches of the commits that are only on HEAD and only on <target>.
+# Nothing is merged or checked out, so the working tree and index stay as they
+# are.
+#
+# Usage: git diff-divergent [<target>] [git log options]
+#
+# <target> defaults to HEAD's upstream, then the origin default branch.
+# Extra arguments are passed to git log.
+set -euo pipefail
+
+die () {
+	echo "git diff-divergent: $*" >&2
+	exit 1
+}
+
+default_target () {
+	local ref
+	for ref in origin/HEAD origin/main origin/master main master; do
+		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
+		if [ "$ref" = origin/HEAD ]; then
+			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
+		else
+			printf '%s\n' "$ref"
+		fi
+		return 0
+	done
+	return 1
+}
+
+target=''
+if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+	target=$1
+	shift
+fi
+
+branch=$(git rev-parse --abbrev-ref HEAD)
+
+if [ -z "$target" ]; then
+	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
+		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
+	else
+		target=$(default_target) ||
+			die "no upstream for $branch and no default branch to compare against"
+		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
+	fi
+else
+	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
+		die "cannot resolve '$target' to a commit"
+fi
+
+read -r behind ahead < <(git rev-list --left-right --cherry-pick --count "$target...HEAD")
+
+printf '%s vs %s: %d ahead, %d behind\n\n' "$branch" "$target" "$ahead" "$behind"
+
+if [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ]; then
+	read -r behind_raw ahead_raw < <(git rev-list --left-right --count "$target...HEAD")
+	if [ "$ahead_raw" -eq 0 ] && [ "$behind_raw" -eq 0 ]; then
+		printf 'Nothing divergent.\n'
+	else
+		printf 'No unique commits; the sides differ only by patch-equivalent commits.\n'
+	fi
+	exit 0
+fi
+
+show_side () {
+	local label=$1 count=$2 side=$3
+	shift 3
+
+	if [ "$count" -eq 0 ]; then
+		printf '%s: none\n\n' "$label"
+		return
+	fi
+
+	printf '%s (%d):\n\n' "$label" "$count"
+	git -P log --reverse -p --cherry-pick "$side" "$target...HEAD" "$@"
+	printf '\n'
+}
+
+show_side "Only on $target" "$behind" --left-only "$@"
+show_side "Only on $branch" "$ahead" --right-only "$@"
