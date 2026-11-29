@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
-# Show commits that differ between HEAD and its upstream, in both directions.
+# Show a graph of commits unique to HEAD and to its upstream, dropping
+# commits that were cherry-picked to the other side.
 set -euo pipefail
 exec git log --oneline --graph --decorate --left-right --cherry-pick --boundary '@{u}...HEAD' "$@"
