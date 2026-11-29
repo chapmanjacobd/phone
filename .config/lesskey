@@ -9,9 +9,9 @@
 
 #command
 # next / previous file header
-] noaction /^(Δ|added:|removed:|renamed:)\n
-[ noaction ?^(Δ|added:|removed:|renamed:)\n
+] noaction /\^(Δ|added:|removed:|renamed:)\n
+[ noaction ?\^(Δ|added:|removed:|renamed:)\n
 
 # next / previous commit (git log)
-} noaction /^commit [0-9a-f]\n
-{ noaction ?^commit [0-9a-f]\n
+} noaction /\^commit [0-9a-f]\n
+{ noaction ?\^commit [0-9a-f]\n
