@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Show the commits that are only on HEAD and only on its upstream, ignoring
+# commits whose patch is already on the other side, and say whether merging
+# the upstream into HEAD would conflict.
+set -euo pipefail
+
+die () {
+	echo "git log-divergent: $*" >&2
+	exit 1
+}
+
+upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) ||
+	die "HEAD has no upstream branch; set one with: git branch --set-upstream-to=origin/<branch>"
+
+branch=$(git rev-parse --abbrev-ref HEAD)
+
+base=$(git merge-base HEAD "$upstream" 2>/dev/null) ||
+	die "$branch and $upstream have no common ancestor"
+
+read -r behind ahead < <(git rev-list --left-right --count "$upstream...HEAD")
+read -r behind_unique ahead_unique < <(git rev-list --left-right --cherry-pick --count "$upstream...HEAD")
+
+printf '%s vs %s: %d ahead, %d behind\n' "$branch" "$upstream" "$ahead_unique" "$behind_unique"
+if [ "$ahead" -ne "$ahead_unique" ] || [ "$behind" -ne "$behind_unique" ]; then
+	printf '  (%d ahead, %d behind counting commits whose patch is already on the other side)\n' "$ahead" "$behind"
+fi
+printf 'merge base: %s\n' "$(git -P log -1 --format='%h %s' "$base")"
+
+if [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ]; then
+	printf '\nNothing divergent.\n'
+	exit 0
+fi
+
+list_side () {
+	local label=$1 count=$2 side=$3
+
+	if [ "$count" -eq 0 ]; then
+		printf '\n%s: none\n' "$label"
+		return
+	fi
+
+	printf '\n%s (%d):\n' "$label" "$count"
+	git -P log --cherry-pick "$side" --no-decorate \
+		--format='  %C(bold yellow)%h%C(reset) %s %C(dim)(%an, %ar)%C(reset)' \
+		'@{u}...HEAD'
+}
+
+list_side "Only on $upstream" "$behind_unique" --left-only
+list_side "Only on $branch" "$ahead_unique" --right-only
+
+check_merge () {
+	if ! git merge-tree -h 2>&1 | grep -q -- '--write-tree'; then
+		printf '\nMerge: cannot check, git is too old for merge-tree --write-tree\n'
+		return 0
+	fi
+
+	local output rc
+	if output=$(git merge-tree --write-tree --name-only --no-messages HEAD "$upstream" 2>&1); then
+		rc=0
+	else
+		rc=$?
+	fi
+
+	if [ "$rc" -eq 0 ]; then
+		printf '\nMerge: %s into %s is clean, no conflicts\n' "$upstream" "$branch"
+		return 0
+	fi
+
+	if [ "$rc" -ne 1 ]; then
+		printf '\nMerge: check failed, git merge-tree exited %d:\n%s\n' "$rc" "$output" >&2
+		return 0
+	fi
+
+	# Output is the merged tree's object id, then one conflicted path per line.
+	local conflicts count
+	conflicts=$(printf '%s\n' "$output" | tail -n +2)
+	count=$(printf '%s\n' "$conflicts" | awk 'NF {n++} END {print n + 0}')
+
+	printf '\nMerge: %s into %s conflicts in %d file(s)\n' "$upstream" "$branch" "$count"
+	printf '%s\n' "$conflicts" | sed 's/^/  /'
+}
+
+check_merge
