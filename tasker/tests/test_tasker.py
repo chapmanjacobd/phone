@@ -521,6 +521,8 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
         "235",
         "810",
         "130",
+        "30",
+        "235",
         "547",
         "38",
     ]
@@ -535,10 +537,17 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
     assert brightness.find("Int[@sr='arg1']").get("val") == "1"
     assert brightness.find("Int[@sr='arg2']").get("val") == "1"
 
-    custom = actions[7]
-    assert custom.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
-    assert custom.findtext("Str[@sr='arg2']") == "0"
+    custom_off = actions[7]
+    assert custom_off.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
+    assert custom_off.findtext("Str[@sr='arg2']") == "0"
 
     assert actions[9].findtext("Str[@sr='arg0']") == "ExtraDimOff"
-    assert actions[10].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
-    assert actions[10].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[10].findtext("code") == "30"
+    assert actions[10].find("Int[@sr='arg1']").get("val") == "1"
+
+    custom_on = actions[11]
+    assert custom_on.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
+    assert custom_on.findtext("Str[@sr='arg2']") == "1"
+
+    assert actions[12].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
+    assert actions[12].findtext("Str[@sr='arg1']") == "%DATE"

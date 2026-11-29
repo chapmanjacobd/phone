@@ -251,13 +251,11 @@ The tracked config contains:
 
 On the first unlock after 07:00 the task restores media volume to the connected
 Bluetooth device's remembered level, or to 12 when the phone speaker is in use.
-It then disables auto-brightness, sets the display brightness to 1 with
-Tasker's low-level safeguard disabled, and turns Extra Dim off. A date guard in
-`%MORNING_DATE` keeps later unlocks that day from repeating it.
-
-Disabling auto-brightness is deliberate: Android otherwise overrides the
-requested level. Re-enable it from quick settings if you want it back during the
-day.
+It then temporarily disables auto-brightness, sets the display brightness to 1
+with Tasker's low-level safeguard disabled, turns Extra Dim off, waits one
+second, and re-enables auto-brightness. Disabling it first lets Android
+recalibrate from the new lighting instead of immediately overriding the reset.
+A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
 
 ## Nightly BasicSync
 
