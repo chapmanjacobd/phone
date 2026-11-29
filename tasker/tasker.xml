@@ -981,14 +981,11 @@
 		<id>81</id>
 		<mid0>81</mid0>
 		<nme>Late Morning Brightness</nme>
-		<Event sr="con0" ve="2">
-			<code>1000</code>
-		</Event>
-		<Time sr="con1">
+		<Time sr="con0">
 			<fh>10</fh>
 			<fm>0</fm>
-			<th>23</th>
-			<tm>59</tm>
+			<th>10</th>
+			<tm>2</tm>
 		</Time>
 	</Profile>
 	<Profile sr="prof9" ve="2">

@@ -533,7 +533,7 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     assert actions[7].findtext("Str[@sr='arg1']") == "%DATE"
 
 
-def test_late_morning_brightness_runs_once_after_ten() -> None:
+def test_late_morning_brightness_runs_at_ten() -> None:
     root = ET.parse(_TRACKED).getroot()
     profile = next(
         profile
@@ -546,13 +546,10 @@ def test_late_morning_brightness_runs_once_after_ten() -> None:
         if task.findtext("nme") == "Late Morning Brightness"
     )
 
-    event = profile.find("Event[@sr='con0']")
-    window = profile.find("Time[@sr='con1']")
-    assert event is not None
-    assert event.findtext("code") == "1000"
+    window = profile.find("Time[@sr='con0']")
     assert window is not None
     assert (window.findtext("fh"), window.findtext("fm")) == ("10", "0")
-    assert (window.findtext("th"), window.findtext("tm")) == ("23", "59")
+    assert (window.findtext("th"), window.findtext("tm")) == ("10", "2")
     assert profile.findtext("mid0") == "81"
 
     actions = _actions_in_order(task)
