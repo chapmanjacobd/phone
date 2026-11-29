@@ -1,0 +1,17 @@
+# less key bindings (see lesskey(5))
+#
+# delta --navigate makes n/N jump to the next/previous commit, file header,
+# or hunk as one combined sequence. These keys separate file and commit
+# navigation while paging `git log -p`.
+#
+# The patterns use delta's default labels. If you change
+# delta.file-modified-label, file-added-label, etc., update them here.
+
+#command
+# next / previous file header
+] noaction /^(Δ|added:|removed:|renamed:)\n
+[ noaction ?^(Δ|added:|removed:|renamed:)\n
+
+# next / previous commit (git log)
+} noaction /^commit [0-9a-f]\n
+{ noaction ?^commit [0-9a-f]\n
