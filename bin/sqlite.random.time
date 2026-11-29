@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 from library.utils import arggroups, argparse_utils, printing, db_utils
 
 GROUP_SQL_TEMPLATES = {

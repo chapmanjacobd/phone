@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 from pathlib import Path
 
 from library.utils import arggroups, argparse_utils, shell_utils

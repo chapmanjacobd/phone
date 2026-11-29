@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 # ~/bin/sleepy --trigger "429 Too Many Requests" yes 429 Too Many Requests
 
 import random

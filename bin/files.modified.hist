@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 """Chart recursive file modification times without an external chart tool.
 
 Script-specific options control the chart. Other options are passed through to

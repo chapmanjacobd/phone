@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # https://github.com/opensource25/Syncthing-Audit-Log-Viewer/blob/main/audit-log-viewer.py
 from datetime import datetime, timedelta
 import argparse
