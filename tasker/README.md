@@ -254,14 +254,15 @@ waits three seconds, then restores the saved level if it changed anything.
 The tracked config contains:
 
 - Profile `Nightly BasicSync` (03:00-03:02 while battery level is 51-100%)
-- Task `BasicSync Start` (starts Syncthing through BasicSync)
+- Task `BasicSync Restart` (cycles Syncthing off and back into auto mode)
 - Profile `BasicSync Test` (manual intent trigger)
 
 BasicSync runs Syncthing on the phone. At 3am, when the battery is above 50%,
-the task sends `com.chiller3.basicsync.START`. That switches BasicSync to manual
-mode and starts Syncthing even when its own run conditions would not. It does
-not stop Syncthing afterward; switch BasicSync back to auto mode from its
-notification if you want its network and battery conditions to apply again.
+the task sends `STOP`, waits 15 seconds, then sends `AUTO_MODE`. That stops
+Syncthing and lets BasicSync start it again under its normal auto-mode
+conditions. The daily restart recovers a BasicSync service that was killed
+earlier in the day without needing to detect whether it is actually stuck, and
+it leaves BasicSync in auto mode.
 
 BasicSync's own schedule repeats on a cycle rather than starting at a fixed
 time of day, so the 3am trigger lives in Tasker. Enable `Allow remote control`

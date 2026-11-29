@@ -323,7 +323,7 @@ def test_scheduled_tasker_backup_is_removed() -> None:
     assert "Tasker Backup" not in names
 
 
-def test_nightly_basicsync_starts_when_battery_is_above_half() -> None:
+def test_nightly_basicsync_restarts_in_auto_mode_when_battery_is_above_half() -> None:
     root = ET.parse(_TRACKED).getroot()
     profile = next(
         profile
@@ -335,9 +335,9 @@ def test_nightly_basicsync_starts_when_battery_is_above_half() -> None:
     task = next(
         task
         for task in root.findall("Task")
-        if task.findtext("nme") == "BasicSync Start"
+        if task.findtext("nme") == "BasicSync Restart"
     )
-    action = task.find("Action")
+    actions = task.findall("Action")
 
     assert battery is not None
     assert battery.findtext("code") == "140"
@@ -346,11 +346,15 @@ def test_nightly_basicsync_starts_when_battery_is_above_half() -> None:
     assert time is not None
     assert time.findtext("fh") == "3"
     assert time.findtext("fm") == "0"
-    assert action is not None
-    assert action.findtext("code") == "877"
-    assert action.findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.START"
-    assert action.findtext("Str[@sr='arg7']") == "com.chiller3.basicsync"
-    assert action.find("Int[@sr='arg9']").get("val") == "0"
+    assert [action.findtext("code") for action in actions] == ["877", "30", "877"]
+    assert actions[0].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.STOP"
+    assert actions[1].find("Int[@sr='arg1']").get("val") == "15"
+    assert (
+        actions[2].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.AUTO_MODE"
+    )
+    for action in (actions[0], actions[2]):
+        assert action.findtext("Str[@sr='arg7']") == "com.chiller3.basicsync"
+        assert action.find("Int[@sr='arg9']").get("val") == "0"
 
 
 def test_redact_reuses_action_token() -> None:
