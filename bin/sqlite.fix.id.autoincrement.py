@@ -6,11 +6,13 @@ import sys
 from pathlib import Path
 
 
-def fix_table_ids(db_path, table_name, id_column='id'):
+def fix_table_ids(db_path, table_name, id_column="id"):
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
-    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table_name,))
+    cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
+    )
     if not cursor.fetchone():
         print(f"Error: Table '{table_name}' does not exist in the database.")
         return False
@@ -50,7 +52,10 @@ def fix_table_ids(db_path, table_name, id_column='id'):
         # Update each NULL id
         next_id = max_id + 1
         for row in null_rows:
-            cursor.execute(f"UPDATE {table_name} SET {id_column} = ? WHERE rowid = ?", (next_id, row[0]))
+            cursor.execute(
+                f"UPDATE {table_name} SET {id_column} = ? WHERE rowid = ?",
+                (next_id, row[0]),
+            )
             next_id += 1
 
         conn.commit()
@@ -76,23 +81,31 @@ def fix_table_ids(db_path, table_name, id_column='id'):
 
     temp_table = f"{table_name}_temp"
 
-    # Create temporary table with new schema
-    create_stmt = f"CREATE TABLE {temp_table} ({', '.join(col_defs)})"
-    cursor.execute(create_stmt)
+    try:
+        cursor.execute("BEGIN")
+        # Create temporary table with new schema
+        create_stmt = f"CREATE TABLE {temp_table} ({', '.join(col_defs)})"
+        cursor.execute(create_stmt)
 
-    # Copy data to temporary table
-    col_names = [col[1] for col in columns]
-    cursor.execute(
-        f"INSERT INTO {temp_table} ({', '.join(col_names)}) " f"SELECT {', '.join(col_names)} FROM {table_name}"
-    )
+        # Copy data to temporary table
+        col_names = [col[1] for col in columns]
+        cursor.execute(
+            f"INSERT INTO {temp_table} ({', '.join(col_names)}) "
+            f"SELECT {', '.join(col_names)} FROM {table_name}"
+        )
 
-    # Drop original table
-    cursor.execute(f"DROP TABLE {table_name}")
+        # Drop original table
+        cursor.execute(f"DROP TABLE {table_name}")
 
-    # Rename temporary table
-    cursor.execute(f"ALTER TABLE {temp_table} RENAME TO {table_name}")
+        # Rename temporary table
+        cursor.execute(f"ALTER TABLE {temp_table} RENAME TO {table_name}")
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        print(f"Error: could not recreate table '{table_name}': {exc}")
+        conn.close()
+        return False
 
-    conn.commit()
     print(f"✓ Table recreated with AUTOINCREMENT on {id_column}")
 
     # Verify changes
@@ -102,7 +115,6 @@ def fix_table_ids(db_path, table_name, id_column='id'):
 
     conn.close()
     return True
-
 
 
 def main():
@@ -115,15 +127,22 @@ Examples:
   %(prog)s database.db products --id-column product_id
         """,
     )
-    parser.add_argument('--id-column', type=str, default='id', help='Name of the id column (default: id)')
+    parser.add_argument(
+        "--id-column",
+        type=str,
+        default="id",
+        help="Name of the id column (default: id)",
+    )
 
-    parser.add_argument('database', type=str, help='Path to the SQLite database file')
-    parser.add_argument('table', type=str, help='Name of the table to fix')
+    parser.add_argument("database", type=str, help="Path to the SQLite database file")
+    parser.add_argument("table", type=str, help="Name of the table to fix")
     args = parser.parse_args()
 
     db_path = Path(args.database)
     if not db_path.exists():
-        print(f"Error: Database file '{args.database}' does not exist.", file=sys.stderr)
+        print(
+            f"Error: Database file '{args.database}' does not exist.", file=sys.stderr
+        )
         sys.exit(1)
 
     # Fix the table
@@ -131,5 +150,5 @@ Examples:
     sys.exit(0 if success else 1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

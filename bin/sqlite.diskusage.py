@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import curses
 import os
 import sqlite3
@@ -26,6 +27,11 @@ def format_row_count(count, width=10):
     return f"{count:,}".rjust(width)
 
 
+def quote_identifier(name):
+    """Return *name* escaped for use as a SQL identifier."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 class SQLiteAnalyzer:
     def __init__(self, db_path):
         self.db_path = db_path
@@ -36,17 +42,18 @@ class SQLiteAnalyzer:
         if row_count == 0:
             return 0, 0, 0, 0
 
+        column = quote_identifier(column_name)
         sql = f"""
         SELECT
-            SUM(CASE WHEN "{column_name}" IS NULL THEN 1 ELSE 0 END) AS null_count,
-            SUM(CASE WHEN "{column_name}" = 0 AND "{column_name}" IS NOT NULL THEN 1 ELSE 0 END) AS zero_count,
-            SUM(CASE WHEN "{column_name}" = '' AND "{column_name}" IS NOT NULL THEN 1 ELSE 0 END) AS empty_string_count
-        FROM {table_name};
+            SUM(CASE WHEN {column} IS NULL THEN 1 ELSE 0 END) AS null_count,
+            SUM(CASE WHEN {column} = 0 AND {column} IS NOT NULL THEN 1 ELSE 0 END) AS zero_count,
+            SUM(CASE WHEN {column} = '' AND {column} IS NOT NULL THEN 1 ELSE 0 END) AS empty_string_count
+        FROM {quote_identifier(table_name)};
         """
         try:
             self.cursor.execute(sql)
             null, zero, empty = self.cursor.fetchone()
-        except Exception:
+        except sqlite3.Error:
             # If query fails (e.g., incompatible type comparison, or general error)
             null, zero, empty = row_count, 0, 0
 
@@ -64,15 +71,17 @@ class SQLiteAnalyzer:
         except OSError:
             raise FileNotFoundError(f"Database file not found: {self.db_path}")
 
-        self.cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        self.cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
         table_names = [row[0] for row in self.cursor.fetchall()]
 
         tree = {
-            'name': os.path.basename(self.db_path),
-            'type': 'database',
-            'size': total_db_size,
-            'items': [],
-            'row_count': None,
+            "name": os.path.basename(self.db_path),
+            "type": "database",
+            "size": total_db_size,
+            "items": [],
+            "row_count": None,
         }
 
         total_estimated_data_size = 0
@@ -80,10 +89,14 @@ class SQLiteAnalyzer:
 
         for table_name in table_names:
             try:
-                self.cursor.execute(f"SELECT COUNT(*) FROM {table_name}")
+                self.cursor.execute(
+                    f"SELECT COUNT(*) FROM {quote_identifier(table_name)}"
+                )
                 row_count = self.cursor.fetchone()[0]
 
-                self.cursor.execute(f"PRAGMA table_info({table_name})")
+                self.cursor.execute(
+                    f"PRAGMA table_info({quote_identifier(table_name)})"
+                )
                 columns_info = self.cursor.fetchall()
 
                 column_data_map = {}
@@ -93,113 +106,141 @@ class SQLiteAnalyzer:
                     col_data_size = 0
 
                     if row_count > 0:
-                        self.cursor.execute(f"SELECT AVG(LENGTH({name})) FROM {table_name} LIMIT {sample_limit}")
+                        self.cursor.execute(
+                            f"SELECT AVG(LENGTH({quote_identifier(name)})) "
+                            f"FROM {quote_identifier(table_name)} LIMIT {sample_limit}"
+                        )
                         avg_len = self.cursor.fetchone()[0] or 0
 
-                        if type_str.upper() in ['INTEGER', 'REAL', 'NUMERIC'] and avg_len == 0:
+                        if (
+                            type_str.upper() in ["INTEGER", "REAL", "NUMERIC"]
+                            and avg_len == 0
+                        ):
                             # Heuristic for numeric types with no string length data
                             col_data_size = row_count * 4
                         else:
                             # Estimate based on average string length
-                            col_data_size = int(avg_len * row_count) + (row_count if avg_len > 0 else 0)
+                            col_data_size = int(avg_len * row_count) + (
+                                row_count if avg_len > 0 else 0
+                            )
 
-                    null, zero, empty, present = self.get_column_stats(table_name, name, row_count)
+                    null, zero, empty, present = self.get_column_stats(
+                        table_name, name, row_count
+                    )
 
                     column_data_map[name] = {
-                        'name': name,
-                        'type': 'column',
-                        'data_size': col_data_size,  # Data size only
-                        'size': col_data_size,  # Total size (starts as data size)
-                        'index_size': 0,  # Index size component
-                        'info': f"Type: {type_str}, PK: {'Yes' if pk else 'No'}",
-                        'row_count': row_count,
-                        'table_name': table_name,
-                        'null_count': null,
-                        'zero_count': zero,
-                        'empty_count': empty,
-                        'present_count': present,
-                        'single_index': None,  # Store single-column index info here
+                        "name": name,
+                        "type": "column",
+                        "data_size": col_data_size,  # Data size only
+                        "size": col_data_size,  # Total size (starts as data size)
+                        "index_size": 0,  # Index size component
+                        "info": f"Type: {type_str}, PK: {'Yes' if pk else 'No'}",
+                        "row_count": row_count,
+                        "table_name": table_name,
+                        "null_count": null,
+                        "zero_count": zero,
+                        "empty_count": empty,
+                        "present_count": present,
+                        "single_index": None,  # Store single-column index info here
                     }
 
                 # Step 2: Analyze and size Indexes
-                self.cursor.execute(f"PRAGMA index_list({table_name})")
+                self.cursor.execute(
+                    f"PRAGMA index_list({quote_identifier(table_name)})"
+                )
                 indexes = self.cursor.fetchall()
 
                 multi_index_items = []
 
                 for idx_cid, idx_name, unique, origin, partial in indexes:
-                    self.cursor.execute(f"PRAGMA index_info({idx_name})")
+                    self.cursor.execute(
+                        f"PRAGMA index_info({quote_identifier(idx_name)})"
+                    )
                     index_columns = self.cursor.fetchall()
                     index_col_names = [c[2] for c in index_columns]
 
                     # Calculate index size based on component column data sizes
                     index_key_size_estimate = sum(
-                        column_data_map.get(col_name, {}).get('data_size', 0) for col_name in index_col_names
+                        column_data_map.get(col_name, {}).get("data_size", 0)
+                        for col_name in index_col_names
                     )
-                    index_size = int((index_key_size_estimate / row_count) * row_count * 1.5) if row_count > 0 else 0
+                    index_size = (
+                        int((index_key_size_estimate / row_count) * row_count * 1.5)
+                        if row_count > 0
+                        else 0
+                    )
 
                     index_item = {
-                        'name': idx_name,
-                        'type': 'index',
-                        'table_name': table_name,
-                        'size': index_size,
-                        'info': f"Unique: {unique}, Columns: {', '.join(index_col_names)}",
-                        'row_count': None,
+                        "name": idx_name,
+                        "type": "index",
+                        "table_name": table_name,
+                        "size": index_size,
+                        "info": f"Unique: {unique}, Columns: {', '.join(index_col_names)}",
+                        "row_count": None,
                     }
 
-                    if len(index_col_names) == 1 and index_col_names[0] in column_data_map:
+                    if (
+                        len(index_col_names) == 1
+                        and index_col_names[0] in column_data_map
+                    ):
                         # Single-column index: Aggregate size into column node
                         col_name = index_col_names[0]
-                        column_data_map[col_name]['size'] += index_size
-                        column_data_map[col_name]['index_size'] += index_size
-                        column_data_map[col_name]['single_index'] = index_item
+                        column_data_map[col_name]["size"] += index_size
+                        column_data_map[col_name]["index_size"] += index_size
+                        column_data_map[col_name]["single_index"] = index_item
                     else:
                         # Multi-column index: Direct child of table
                         multi_index_items.append(index_item)
 
                 column_items = list(column_data_map.values())
 
-                table_items = sorted(column_items + multi_index_items, key=lambda x: x['size'], reverse=True)
+                table_items = sorted(
+                    column_items + multi_index_items,
+                    key=lambda x: x["size"],
+                    reverse=True,
+                )
 
-                total_table_size = sum(item['size'] for item in table_items)
+                total_table_size = sum(item["size"] for item in table_items)
                 total_estimated_data_size += total_table_size
 
                 table_data[table_name] = {
-                    'name': table_name,
-                    'type': 'table',
-                    'size': total_table_size,
-                    'row_count': row_count,
-                    'table_name': table_name,
-                    'items': table_items,
+                    "name": table_name,
+                    "type": "table",
+                    "size": total_table_size,
+                    "row_count": row_count,
+                    "table_name": table_name,
+                    "items": table_items,
                 }
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - keep analysing other tables
                 table_data[table_name] = {
-                    'name': f"{table_name} (ERROR: {e})",
-                    'type': 'table',
-                    'size': 0,
-                    'row_count': 0,
-                    'table_name': table_name,
-                    'items': [],
+                    "name": f"{table_name} (ERROR: {e})",
+                    "type": "table",
+                    "size": 0,
+                    "row_count": 0,
+                    "table_name": table_name,
+                    "items": [],
                 }
 
-        sorted_tables = sorted(table_data.values(), key=lambda x: x['size'], reverse=True)
-        tree['items'] = sorted_tables
+        sorted_tables = sorted(
+            table_data.values(), key=lambda x: x["size"], reverse=True
+        )
+        tree["items"] = sorted_tables
 
         overhead_size = max(0, total_db_size - total_estimated_data_size)
 
         if overhead_size > 0 or total_db_size == 0:
-            tree['items'].append(
+            tree["items"].append(
                 {
-                    'name': 'Overhead / Unaccounted Space',
-                    'type': 'overhead',
-                    'size': overhead_size,
-                    'info': 'Journal, Free List, Internal Pages, etc.',
-                    'row_count': None,
-                    'items': [],
+                    "name": "Overhead / Unaccounted Space",
+                    "type": "overhead",
+                    "size": overhead_size,
+                    "info": "Journal, Free List, Internal Pages, etc.",
+                    "row_count": None,
+                    "items": [],
                 }
             )
-            tree['items'].sort(key=lambda x: x['size'], reverse=True)
+            tree["items"].sort(key=lambda x: x["size"], reverse=True)
 
         return tree
 
@@ -208,12 +249,12 @@ class SQLiteAnalyzer:
         warnings = []
 
         # Check for Multi-column indexes
-        self.cursor.execute(f"PRAGMA index_list({table_name})")
+        self.cursor.execute(f"PRAGMA index_list({quote_identifier(table_name)})")
         indexes = self.cursor.fetchall()
         multi_index_names = []
 
         for idx_cid, idx_name, unique, origin, partial in indexes:
-            self.cursor.execute(f"PRAGMA index_info({idx_name})")
+            self.cursor.execute(f"PRAGMA index_info({quote_identifier(idx_name)})")
             index_columns = self.cursor.fetchall()
             if len(index_columns) > 1:
                 multi_index_names.append(idx_name)
@@ -222,8 +263,10 @@ class SQLiteAnalyzer:
             warnings.append(f"Multi-column indexes: {', '.join(multi_index_names)}")
 
         # Check for Outbound Foreign Keys
-        self.cursor.execute(f"PRAGMA foreign_key_list({table_name})")
-        fks_outbound = [f"references {row[2]}({row[4]})" for row in self.cursor.fetchall()]
+        self.cursor.execute(f"PRAGMA foreign_key_list({quote_identifier(table_name)})")
+        fks_outbound = [
+            f"references {row[2]}({row[4]})" for row in self.cursor.fetchall()
+        ]
 
         if fks_outbound:
             warnings.append(f"Outbound Foreign Keys: {'; '.join(fks_outbound)}")
@@ -231,33 +274,35 @@ class SQLiteAnalyzer:
         return warnings
 
     def execute_drop(self, selected_item):
-        entity_type = selected_item['type']
-        entity_name = selected_item['name']
-        table_name = selected_item.get('table_name')
+        entity_type = selected_item["type"]
+        entity_name = selected_item["name"]
+        table_name = selected_item.get("table_name")
 
         try:
-            if entity_type == 'column':
-                index_to_drop = selected_item.get('single_index')
+            if entity_type == "column":
+                index_to_drop = selected_item.get("single_index")
                 idx_name = None
                 if index_to_drop:
-                    idx_name = index_to_drop['name']
-                    self.cursor.execute(f"DROP INDEX IF EXISTS {idx_name}")
+                    idx_name = index_to_drop["name"]
+                    self.cursor.execute(
+                        f"DROP INDEX IF EXISTS {quote_identifier(idx_name)}"
+                    )
 
-                sql = f"ALTER TABLE {table_name} DROP COLUMN {entity_name}"
+                sql = f"ALTER TABLE {quote_identifier(table_name)} DROP COLUMN {quote_identifier(entity_name)}"
                 self.cursor.execute(sql)
                 self.conn.commit()
 
                 index_msg = f" (and index '{idx_name}')" if idx_name else ""
                 return True, f"Dropped column '{entity_name}'{index_msg}."
 
-            elif entity_type == 'table':
-                sql = f"DROP TABLE IF EXISTS {entity_name}"
+            elif entity_type == "table":
+                sql = f"DROP TABLE IF EXISTS {quote_identifier(entity_name)}"
                 self.cursor.execute(sql)
                 self.conn.commit()
                 return True, f"Dropped table '{entity_name}'."
 
-            elif entity_type == 'index':
-                sql = f"DROP INDEX IF EXISTS {entity_name}"
+            elif entity_type == "index":
+                sql = f"DROP INDEX IF EXISTS {quote_identifier(entity_name)}"
                 self.cursor.execute(sql)
                 self.conn.commit()
                 return True, f"Dropped index '{entity_name}'."
@@ -265,12 +310,12 @@ class SQLiteAnalyzer:
             else:
                 return False, f"Cannot drop entity of type '{entity_type}'."
 
-        except Exception as e:
+        except sqlite3.Error as e:
             self.conn.rollback()
             return False, f"SQL Error: {e}"
 
 
-class NCduTUI:
+class NCduTUI:  # pragma: no cover - interactive curses UI, exercised manually
     def __init__(self, screen, analyzer):
         self.screen = screen
         self.analyzer = analyzer
@@ -287,21 +332,21 @@ class NCduTUI:
         DEFAULT = curses.color_pair(1)
 
         self.color_map = {
-            'database': curses.A_BOLD | DEFAULT,
-            'table': curses.A_NORMAL | DEFAULT,
-            'index': curses.A_NORMAL | DEFAULT,
-            'column': curses.A_NORMAL | DEFAULT,
-            'data': curses.A_DIM | DEFAULT,
-            'overhead': curses.A_BOLD | DEFAULT,
+            "database": curses.A_BOLD | DEFAULT,
+            "table": curses.A_NORMAL | DEFAULT,
+            "index": curses.A_NORMAL | DEFAULT,
+            "column": curses.A_NORMAL | DEFAULT,
+            "data": curses.A_DIM | DEFAULT,
+            "overhead": curses.A_BOLD | DEFAULT,
         }
 
-        self._current_view_mode = 'standard'
+        self._current_view_mode = "standard"
         curses.curs_set(0)
 
     def _get_path_breadcrumb(self):
-        path = [self.data_tree['name']]
+        path = [self.data_tree["name"]]
         for parent, _, _ in self.history:
-            path.append(parent['name'])
+            path.append(parent["name"])
         return " / ".join(path)
 
     def _draw_header(self):
@@ -310,13 +355,15 @@ class NCduTUI:
         display_text = header_text.center(self.width)
         self.screen.attron(curses.A_REVERSE)
         try:
-            self.screen.addstr(0, 0, display_text[: self.width - 1].ljust(self.width), curses.A_REVERSE)
+            self.screen.addstr(
+                0, 0, display_text[: self.width - 1].ljust(self.width), curses.A_REVERSE
+            )
         except curses.error:
             pass
         self.screen.attroff(curses.A_REVERSE)
 
     def _draw_footer(self):
-        if self._current_view_mode == 'column_detail':
+        if self._current_view_mode == "column_detail":
             footer_text = " LEFT: Back to Table | d: Drop Column | q: Exit "
         else:
             footer_text = " UP/DOWN: Navigate | RIGHT/ENTER: Drill Down | LEFT: Up | d: Drop | q: Exit "
@@ -343,7 +390,7 @@ class NCduTUI:
     def _draw_column_detail_view(self):
         column = self.current_node
 
-        total_size_str = format_size(column['size'])
+        total_size_str = format_size(column["size"])
         header_text = f" Column Detail: {column['table_name']}.{column['name']} (Total Size: {total_size_str}) "
 
         self.screen.attron(curses.A_BOLD)
@@ -356,23 +403,23 @@ class NCduTUI:
         components = []
         components.append(
             {
-                'name': 'Column Data (Estimated)',
-                'type': 'data',
-                'size': column['data_size'],
-                'row_count': column['row_count'],
-                'info': f"Base type: {column['info']}",
+                "name": "Column Data (Estimated)",
+                "type": "data",
+                "size": column["data_size"],
+                "row_count": column["row_count"],
+                "info": f"Base type: {column['info']}",
             }
         )
 
-        if column['single_index']:
-            idx = column['single_index']
+        if column["single_index"]:
+            idx = column["single_index"]
             components.append(
                 {
-                    'name': f"Index: {idx['name']}",
-                    'type': 'index',
-                    'size': idx['size'],
-                    'row_count': None,
-                    'info': idx['info'],
+                    "name": f"Index: {idx['name']}",
+                    "type": "index",
+                    "size": idx["size"],
+                    "row_count": None,
+                    "info": idx["info"],
                 }
             )
 
@@ -380,7 +427,10 @@ class NCduTUI:
         list_header_line = "  Size Info"
         try:
             self.screen.addstr(
-                start_line - 1, 0, list_header_line.ljust(self.width)[: self.width - 1], curses.A_REVERSE
+                start_line - 1,
+                0,
+                list_header_line.ljust(self.width)[: self.width - 1],
+                curses.A_REVERSE,
             )
         except curses.error:
             pass
@@ -390,9 +440,9 @@ class NCduTUI:
             if line_num >= self.height - 2:
                 break
 
-            attr = self.color_map.get(item['type'], curses.A_NORMAL)
+            attr = self.color_map.get(item["type"], curses.A_NORMAL)
 
-            size_str = format_size(item['size']).rjust(6)
+            size_str = format_size(item["size"]).rjust(6)
             name_info = f"{item['name']} - {item['info']}"
             max_name_len = self.width - len(list_header_line)
             display_name_info = name_info[:max_name_len].ljust(max_name_len)
@@ -405,24 +455,28 @@ class NCduTUI:
                 pass
 
     def _draw_list(self):
-        items = self.current_node.get('items', [])
+        items = self.current_node.get("items", [])
         display_start_line = 1
         display_end_line = self.height - 2
 
-        is_root_view = self.current_node.get('type') == 'database'
+        is_root_view = self.current_node.get("type") == "database"
 
         # Width for Present, Null, Zero, Empty counts
         COUNT_WIDTH = 10
 
         if is_root_view:
             header_line = "  Size   Size%       Rows Name"
-            total_db_size = self.data_tree['size']
+            total_db_size = self.data_tree["size"]
         else:
-            header_line = "  Size Values%     Values       Null       Zero      Empty Name"
+            header_line = (
+                "  Size Values%     Values       Null       Zero      Empty Name"
+            )
 
         display_start_line += 1
         try:
-            self.screen.addstr(1, 0, header_line.ljust(self.width)[: self.width - 1], curses.A_REVERSE)
+            self.screen.addstr(
+                1, 0, header_line.ljust(self.width)[: self.width - 1], curses.A_REVERSE
+            )
         except curses.error:
             pass
 
@@ -440,45 +494,49 @@ class NCduTUI:
             item = items[list_index]
             is_selected = list_index == self.selected_index
 
-            attr = self.color_map.get(item['type'], curses.A_NORMAL)
+            attr = self.color_map.get(item["type"], curses.A_NORMAL)
             if is_selected:
                 attr = curses.A_REVERSE
 
-            size_str = format_size(item['size']).rjust(6)
-            row_count_str = format_row_count(item.get('row_count'))
-            name_str = item['name']
+            size_str = format_size(item["size"]).rjust(6)
+            row_count_str = format_row_count(item.get("row_count"))
+            name_str = item["name"]
 
             max_name_len = self.width - len(header_line)
 
             if is_root_view:
                 percent_str = "    "
                 if total_db_size > 0:
-                    percent = (item['size'] / total_db_size) * 100.0
+                    percent = (item["size"] / total_db_size) * 100.0
                     percent_str = f"{percent:.1f}%".rjust(7)
 
                 display_name = name_str[:max_name_len].ljust(max_name_len)
                 line = f"{size_str} {percent_str} {row_count_str} {display_name}"
             else:  # columns / multi-column indexes
-                stats_spacer = ' ' * (4 * COUNT_WIDTH + 4)  # Default spacer for non-column types
+                stats_spacer = " " * (
+                    4 * COUNT_WIDTH + 4
+                )  # Default spacer for non-column types
 
-                if item['type'] == 'column':
-                    present_str = format_row_count(item.get('present_count'), COUNT_WIDTH)
-                    null_str = format_row_count(item.get('null_count'), COUNT_WIDTH)
-                    zero_str = format_row_count(item.get('zero_count'), COUNT_WIDTH)
-                    empty_str = format_row_count(item.get('empty_count'), COUNT_WIDTH)
+                if item["type"] == "column":
+                    present_str = format_row_count(
+                        item.get("present_count"), COUNT_WIDTH
+                    )
+                    null_str = format_row_count(item.get("null_count"), COUNT_WIDTH)
+                    zero_str = format_row_count(item.get("zero_count"), COUNT_WIDTH)
+                    empty_str = format_row_count(item.get("empty_count"), COUNT_WIDTH)
 
                     stats_block = f"{present_str} {null_str} {zero_str} {empty_str}"
 
                     # Simplify name string for the list view if it has an index
-                    if item['single_index']:
+                    if item["single_index"]:
                         display_name = (f"{name_str} (+ Index)").ljust(max_name_len)
                     else:
                         display_name = name_str[:max_name_len].ljust(max_name_len)
 
                     percent_str = "    "
-                    row_count = item.get('row_count')
+                    row_count = item.get("row_count")
                     if row_count > 0:
-                        percent = (item['present_count'] / row_count) * 100.0
+                        percent = (item["present_count"] / row_count) * 100.0
                         percent_str = f"{percent:.1f}%".rjust(7)
 
                     line = f"{size_str} {percent_str} {stats_block} {display_name}"
@@ -493,8 +551,8 @@ class NCduTUI:
                 pass
 
     def _draw_drop_confirmation(self, selected_item, warnings=None):
-        entity_type = selected_item['type']
-        entity_name = selected_item['name']
+        entity_type = selected_item["type"]
+        entity_name = selected_item["name"]
 
         # Construct message, including warnings if present
         prompt_lines = [f"Permanently drop {entity_type} '{entity_name}'? (y/N)"]
@@ -505,7 +563,7 @@ class NCduTUI:
             prompt_lines.append("------------------------------------------")
             # Limit warning lines displayed in box for curses compatibility
             for w in warnings[:2]:
-                prompt_lines.append(f" - {w[:self.width - 6]}...")
+                prompt_lines.append(f" - {w[: self.width - 6]}...")
             if len(warnings) > 2:
                 prompt_lines.append(f" - ...and {len(warnings) - 2} more. ")
 
@@ -517,8 +575,15 @@ class NCduTUI:
         start_x = (self.width - box_width) // 2
 
         # Ensure box fits
-        if start_y < 0 or start_x < 0 or box_width > self.width or box_height > self.height:
-            self.message = "Confirmation box too large for screen. Please resize terminal."
+        if (
+            start_y < 0
+            or start_x < 0
+            or box_width > self.width
+            or box_height > self.height
+        ):
+            self.message = (
+                "Confirmation box too large for screen. Please resize terminal."
+            )
             return None
 
         self.screen.refresh()
@@ -537,16 +602,16 @@ class NCduTUI:
         return confirm_win.getch()
 
     def _prompt_and_execute_drop(self, selected_item):
-        entity_type = selected_item['type']
-        entity_name = selected_item['name']
+        entity_type = selected_item["type"]
+        entity_name = selected_item["name"]
 
         warnings = None
-        if entity_type == 'table':
+        if entity_type == "table":
             warnings = self.analyzer.get_table_warnings(entity_name)
 
         response_char = self._draw_drop_confirmation(selected_item, warnings)
 
-        if response_char is None or chr(response_char).lower() != 'y':
+        if response_char is None or chr(response_char).lower() != "y":
             self.message = "Drop cancelled."
             self.screen.clear()
             return
@@ -565,39 +630,43 @@ class NCduTUI:
         self.message = None
         self._should_exit = False
 
-        if self._current_view_mode == 'column_detail':
+        if self._current_view_mode == "column_detail":
             if key == curses.KEY_LEFT:
                 parent_node, index, _ = self.history.pop()
                 self.current_node = parent_node
                 self.selected_index = index
-                self._current_view_mode = 'standard'
-            elif key == ord('d') or key == ord('D'):
+                self._current_view_mode = "standard"
+            elif key == ord("d") or key == ord("D"):
                 self._prompt_and_execute_drop(self.current_node)
-            elif key == ord('q'):
+            elif key == ord("q"):
                 self._should_exit = True
             return
 
         # Handle input for standard list views
-        items = self.current_node.get('items', [])
+        items = self.current_node.get("items", [])
         num_items = len(items)
 
         if key == curses.KEY_UP:
             self.selected_index = max(0, self.selected_index - 1)
         elif key == curses.KEY_DOWN:
             self.selected_index = min(num_items - 1, self.selected_index + 1)
-        elif key in (curses.KEY_RIGHT, ord('\n'), ord('\r')):
+        elif key in (curses.KEY_RIGHT, ord("\n"), ord("\r")):
             if num_items > 0:
                 selected_item = items[self.selected_index]
 
-                if selected_item.get('type') == 'column':
+                if selected_item.get("type") == "column":
                     # Drill down into column to see size breakdown
-                    self.history.append((self.current_node, self.selected_index, 'standard'))
+                    self.history.append(
+                        (self.current_node, self.selected_index, "standard")
+                    )
                     self.current_node = selected_item
-                    self._current_view_mode = 'column_detail'
+                    self._current_view_mode = "column_detail"
                     self.selected_index = 0
-                elif selected_item.get('items'):
+                elif selected_item.get("items"):
                     # Normal drill down (Table, Index, etc.)
-                    self.history.append((self.current_node, self.selected_index, 'standard'))
+                    self.history.append(
+                        (self.current_node, self.selected_index, "standard")
+                    )
                     self.current_node = selected_item
                     self.selected_index = 0
         elif key == curses.KEY_LEFT:
@@ -605,15 +674,17 @@ class NCduTUI:
                 parent_node, index, _ = self.history.pop()
                 self.current_node = parent_node
                 self.selected_index = index
-        elif key == ord('q'):
+        elif key == ord("q"):
             self._should_exit = True
-        elif key == ord('d') or key == ord('D'):
+        elif key == ord("d") or key == ord("D"):  # noqa: SIM102
             if num_items > 0:
                 selected_item = items[self.selected_index]
-                if selected_item['type'] in ['table', 'index', 'column']:
+                if selected_item["type"] in ["table", "index", "column"]:
                     self._prompt_and_execute_drop(selected_item)
                 else:
-                    self.message = f"Cannot drop entity of type '{selected_item['type']}'."
+                    self.message = (
+                        f"Cannot drop entity of type '{selected_item['type']}'."
+                    )
 
     def run(self):
         while True:
@@ -622,7 +693,7 @@ class NCduTUI:
 
             self._draw_header()
 
-            if self._current_view_mode == 'column_detail':
+            if self._current_view_mode == "column_detail":
                 self._draw_column_detail_view()
             else:
                 self._draw_list()
@@ -637,11 +708,11 @@ class NCduTUI:
                 break
 
 
-def main(stdscr):
+def main(stdscr):  # pragma: no cover - curses entry point, exercised manually
     parser = argparse.ArgumentParser(
         description="SQLite NCdu-like Analyzer. Calculates and displays approximate table/index/column sizes in a TUI."
     )
-    parser.add_argument('db_path', help='Path to the SQLite database file.')
+    parser.add_argument("db_path", help="Path to the SQLite database file.")
 
     try:
         args = parser.parse_args(sys.argv[1:2] if len(sys.argv) > 1 else [])
@@ -650,7 +721,7 @@ def main(stdscr):
 
     try:
         analyzer = SQLiteAnalyzer(args.db_path)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - report any startup failure on screen
         stdscr.addstr(f"Error processing database: {e}")
         stdscr.getch()
         return
@@ -659,7 +730,7 @@ def main(stdscr):
     tui.run()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":  # pragma: no cover - CLI wrapper around curses
     if len(sys.argv) < 2:
         print("Error: Missing database path.")
         print("Usage: python sqlite_ncdu_analyzer.py <db_path>")
@@ -673,8 +744,6 @@ if __name__ == '__main__':
     try:
         curses.wrapper(main)
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             curses.endwin()
-        except:
-            pass
         raise
