@@ -553,6 +553,39 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
     assert actions[12].findtext("Str[@sr='arg1']") == "%DATE"
 
 
+def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Night Charge ExtraDim"
+    )
+    power = profile.find("State[@sr='con0']")
+    window = profile.find("Time[@sr='con1']")
+
+    assert power is not None
+    assert power.findtext("code") == "10"
+    assert power.find("Int[@sr='arg0']").get("val") == "0"
+    assert window is not None
+    assert (window.findtext("fh"), window.findtext("fm")) == ("22", "30")
+    assert (window.findtext("th"), window.findtext("tm")) == ("4", "0")
+    assert profile.findtext("mid0") == "21"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert profile.findtext("id") in project.findtext("pids", "").split(",")
+
+
+def test_extra_dim_tasks_stay_out_of_running_notification() -> None:
+    root = ET.parse(_TRACKED).getroot()
+
+    for name in ("ExtraDimOn", "ExtraDimOff"):
+        task = next(
+            task for task in root.findall("Task") if task.findtext("nme") == name
+        )
+        assert task.findtext("showinnot") == "false", name
+
+
 def test_notification_archive_skips_ignored_apps_and_spools_others() -> None:
     root = ET.parse(_TRACKED).getroot()
     profile = next(

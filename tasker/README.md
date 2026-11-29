@@ -257,6 +257,22 @@ second, and re-enables auto-brightness. Disabling it first lets Android
 recalibrate from the new lighting instead of immediately overriding the reset.
 A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
 
+## Night charge ExtraDim
+
+The tracked config contains:
+
+- Profile `Night Charge ExtraDim` (Power connected, 22:30-04:00)
+- Task `ExtraDimOn` (enables `reduce_bright_colors_activated`)
+
+The profile runs `ExtraDimOn` once when the phone starts charging inside the
+window. It also runs at 22:30 if the phone is already charging. Reconnecting
+inside the window reapplies the same setting. `Morning Restore` turns Extra Dim
+off again after 07:00.
+
+The profile is hidden from Tasker's Running Tasks notification. `ExtraDimOn`
+and `ExtraDimOff` are hidden there too, so the nightly dim and the morning
+cleanup do not flash a task entry.
+
 ## Battery protection
 
 The tracked config contains:
