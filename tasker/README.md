@@ -98,8 +98,9 @@ nightly imports, battery checks, and morning restore does not flash in Tasker's
 Running Tasks notification. The covered profiles are `Quiet Hours Start`,
 `Upload Steps`, `Night Charge Airplane`, `Nightly BasicSync`,
 `Morning Restore`, `Late Morning Brightness`, `Notification Import`,
-`Battery Protection`, and `Night Charge ExtraDim`. Bluetooth and media profiles
-stay visible.
+`Battery Protection`, `Night Charge ExtraDim`, and `Screen-off Drain` are
+covered. The `Screen-off Drain Arm` event profile is hidden too. Bluetooth and
+media profiles stay visible.
 
 ## Fast full restore with a UUID trigger
 
@@ -315,6 +316,69 @@ Trigger the check without waiting for the next five-minute tick:
 
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST
+```
+
+## Screen-off battery drain
+
+The tracked config contains:
+
+- Profile `Screen-off Drain` (every 15 minutes)
+- Profile `Screen-off Drain Arm` (Display Off event)
+- Profile `Screen-off Drain Test` (manual intent trigger)
+- Task `Screen-off Drain Poll` (runs the helper and posts a notification)
+- Task `Screen-off Drain Arm` (runs the poll on Display Off)
+- Task `Screen-off Drain Test` (dry run)
+
+HyperOS and Android already keep per-UID power estimates in batterystats.
+`dumpsys batterystats --usage` exposes them by state, including an
+`(on battery, screen off/doze)` line for each UID. The helper reads that line,
+which is the same estimate the battery settings page shows, instead of adding
+another CPU sampler.
+
+When the display turns off, the arm profile records a baseline. The 15-minute
+check waits until the screen has been off and the charger disconnected for at
+least 30 minutes, then compares the current estimates with the baseline.
+Third-party apps that added at least 5 mAh in that window are force-stopped,
+highest first, at most three per window. The baseline then moves forward, so
+the next window only sees new drain. `am force-stop` needs Shizuku and `rish`
+just like the airplane-mode action. If the Shizuku connection fails, the helper
+skips the slow `rish` retry for 30 minutes and posts at most one `error`
+notification per hour. Termux itself must be authorized in Shizuku. If `rish`
+reports that the connection was blocked, open Shizuku, re-authorize Termux, and
+disable battery optimization for both apps.
+
+Termux (including the Termux:API, Tasker, Boot, Widget, and X11 packages),
+Tasker, Shizuku, BasicSync, Tailscale, and the system clock are allowlisted by
+default. Any app with an active media or call player is also skipped, so music
+and podcasts keep playing. System apps are never considered because only `pm
+list packages -3` packages are mapped. A force-stopped messaging app stops
+receiving notifications until it is opened again; add it to the allowlist if
+that matters. Add any third-party alarm or reminder app too.
+
+The state file is
+`/data/data/com.termux/files/home/.local/state/tasker/screen-off-drain.json`.
+The Tasker action runs `.shortcuts/tasks/screen-off-drain.sh`, which defaults
+to the repo at `$HOME`. Set `SCREEN_OFF_DRAIN_REPO` if the checkout lives
+somewhere else.
+
+Inspect the current ranking and manage the allowlist from the phone:
+
+```sh
+python3 tasker/screen_off_drain.py ranking
+python3 tasker/screen_off_drain.py status
+python3 tasker/screen_off_drain.py allow com.example.app
+python3 tasker/screen_off_drain.py unallow com.example.app
+python3 tasker/screen_off_drain.py reset
+```
+
+Use `poll --dry-run --force` to see what would be stopped without stopping
+anything. Tune `--min-mah`, `--min-idle`, `--min-window`, and `--max-kills` on
+the `poll` action in `Screen-off Drain Poll`.
+
+Trigger the dry run without waiting for a screen-off window:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.SCREEN_OFF_DRAIN_TEST
 ```
 
 ## Notification archive

@@ -43,6 +43,10 @@ adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
 # Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
 # Shizuku over USB makes the tracked airplane-mode profile work without root.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
+    # Keep Shizuku reachable from Termux. Without the whitelist entry rish can
+    # wait for a timeout before reporting that the connection was blocked.
+    adb shell dumpsys deviceidle whitelist +moe.shizuku.privileged.api \
+        >/dev/null 2>&1 || true
     if adb shell ps -A | grep -q shizuku_server; then
         echo "Shizuku is already running"
     else

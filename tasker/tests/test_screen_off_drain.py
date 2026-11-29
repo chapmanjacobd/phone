@@ -1,0 +1,537 @@
+#!/usr/bin/env pytest
+# SPDX-License-Identifier: WTFPL
+
+"""Tests for the screen-off battery drain helper."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).parents[1] / "screen_off_drain.py"
+_LOADER = importlib.machinery.SourceFileLoader("screen_off_drain", str(_SCRIPT))
+_SPEC = importlib.util.spec_from_loader("screen_off_drain", _LOADER)
+assert _SPEC is not None
+sod = importlib.util.module_from_spec(_SPEC)
+sys.modules["screen_off_drain"] = sod
+_LOADER.exec_module(sod)
+
+
+def test_doctests() -> None:
+    import doctest
+
+    failures, _ = doctest.testmod(sod)
+    assert failures == 0
+
+
+def test_parse_power_and_charger_state() -> None:
+    power = """\
+  mWakefulness=Asleep
+  mLastWakeTime=652456321 (1 ms ago)
+  mLastSleepTime=650000000 (1830000 ms ago)
+"""
+    battery = """\
+Current Battery Service state:
+  AC powered: false
+  USB powered: false
+  Wireless powered: true
+  Dock powered: false
+  status: 3
+"""
+
+    assert sod.parse_wakefulness(power) == "Asleep"
+    assert sod.parse_screen_off_seconds(power) == 1830.0
+    assert sod.parse_charging(battery) is True
+    assert sod.parse_charging("  AC powered: false") is False
+
+
+def test_parse_screen_off_usage_ignores_subcategories() -> None:
+    text = """\
+  Estimated power use (mAh):
+    Global
+      (on battery, screen off/doze)
+        cpu: 767 apps: 767 duration: 5h
+    UID u0a450: 238 fg: 13.7 bg: 0.276
+      screen=130 cpu=88.9 (33m) wakelock=3.07 (20m)
+      (on battery, screen on) screen=130 cpu=17.8 (7m)
+      (on battery, screen off/doze) cpu=24.5 (10m) cpu:bg=0.276 (6s) audio=14.5 (24m) wakelock=2.77 (18m)
+    UID u0a201: 1237 fg: 3.16 bg: 2.69
+      cpu=1225 (13h)
+      (on battery, screen off/doze) cpu=120 (1h 21m) sensors=0.000059 wakelock=0.149 (7s)
+"""
+
+    assert sod.parse_usage(text) == {
+        10450: 41.77,
+        10201: 120.149,
+    }
+
+
+def test_parse_third_party_packages_and_media_players() -> None:
+    packages = """\
+package:com.example.music uid:10450
+package:com.example.drain uid:10451
+package:com.example.work uid:10452
+"""
+    players = """\
+  players:
+  AudioPlaybackConfiguration piid:13679 type:AudioTrack u/pid:10450/20540 state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN
+  AudioPlaybackConfiguration piid:13680 type:AudioTrack u/pid:10451/20541 state:paused attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN
+  AudioPlaybackConfiguration piid:13681 type:SoundPool u/pid:10452/20542 state:started attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION
+"""
+
+    assert sod.parse_packages(packages) == {
+        10450: "com.example.music",
+        10451: "com.example.drain",
+        10452: "com.example.work",
+    }
+    assert sod.active_media_uids(players) == {10450}
+
+
+def test_parse_sections_keeps_each_collector_block() -> None:
+    text = """\
+##POWER
+mWakefulness=Asleep
+##BATTERY
+AC powered: false
+##PKGS
+package:com.example uid:10450
+"""
+
+    assert sod.parse_sections(text) == {
+        "POWER": "mWakefulness=Asleep\n",
+        "BATTERY": "AC powered: false\n",
+        "PKGS": "package:com.example uid:10450\n",
+    }
+
+
+def test_shell_prefixes_prefer_rish_when_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sod.shutil, "which", lambda name: "/usr/bin/rish")
+    assert sod.shell_prefixes(None) == [["/usr/bin/rish", "-c"], ["sh", "-c"]]
+    assert sod.shell_prefixes("adb shell") == [["adb", "shell"]]
+
+    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sod.Path, "home", lambda: Path("/nonexistent"))
+    assert sod.shell_prefixes(None) == [["sh", "-c"]]
+
+
+def test_find_rish_falls_back_to_home_bin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sod.Path, "home", lambda: tmp_path)
+    (tmp_path / "bin").mkdir()
+    rish = tmp_path / "bin" / "rish"
+    rish.write_text("", encoding="utf-8")
+
+    assert sod.find_rish() == str(rish)
+
+
+def test_collect_fails_loudly_without_an_android_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
+
+    output, diagnostic = sod.collect(sod.state_script())
+
+    assert output == ""
+    assert "Shizuku" in diagnostic
+
+
+def test_rish_is_retried_only_after_the_retry_window() -> None:
+    state = sod.new_state()
+    state["rish_retry_at"] = 2_800.0
+
+    assert sod.rish_allowed(state, 1_000, None) is False
+    assert sod.rish_allowed(state, 2_800, None) is True
+    assert sod.rish_allowed(state, 1_000, "adb shell") is True
+
+
+def test_failed_rish_is_cached_for_the_next_polls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    seen_shells: list[str | None] = []
+
+    def fake_collect(args, *, need_usage):
+        seen_shells.append(args.shell)
+        return None, "connection blocked"
+
+    monkeypatch.setattr(sod, "collect_observation", fake_collect)
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 0
+    state = sod.load_state(state_path)
+    assert state["rish_retry_at"] == 2_800.0
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "2000"]) == 0
+    assert seen_shells == [None, "sh -c"]
+
+
+def test_a_successful_poll_clears_the_rish_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    state = sod.new_state()
+    state["rish_retry_at"] = 2_800.0
+    sod.save_state(state_path, state)
+    monkeypatch.setattr(
+        sod,
+        "collect_observation",
+        lambda args, *, need_usage: (
+            _observation(screen_off_seconds=None, charging=True),
+            "",
+        ),
+    )
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 0
+    assert sod.load_state(state_path)["rish_retry_at"] == 0.0
+
+
+def _observation(
+    *,
+    screen_off_seconds: float | None = 1800.0,
+    charging: bool = False,
+    usage: dict[int, float] | None = None,
+    packages: dict[int, str] | None = None,
+    media_uids: set[int] | None = None,
+) -> sod.Observation:
+    return sod.Observation(
+        screen_off_seconds=screen_off_seconds,
+        charging=charging,
+        usage=usage or {},
+        packages=packages or {},
+        media_uids=media_uids or set(),
+    )
+
+
+def _killed(state: dict[str, object], observation: sod.Observation, now: float):
+    calls: list[str] = []
+
+    def killer(package: str) -> tuple[bool, str]:
+        calls.append(package)
+        return True, ""
+
+    events = sod.decide(
+        state,
+        observation,
+        now=now,
+        config=sod.Configuration(),
+        killer=killer,
+    )
+    return events, calls
+
+
+def test_first_screen_off_poll_records_a_baseline() -> None:
+    state = sod.new_state()
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=600,
+            usage={10450: 2.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=10_000,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["idle_since"] == 9_400
+    assert state["baseline"] == {"com.example.app": 2.0}
+    assert state["last_check_at"] is None
+
+
+def test_charging_and_screen_on_clear_the_window() -> None:
+    state = sod.new_state()
+    state["idle_since"] = 9_400.0
+    state["baseline"] = {"com.example.app": 2.0}
+
+    events, calls = _killed(
+        state,
+        _observation(screen_off_seconds=600, charging=True),
+        now=10_000,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["idle_since"] is None
+    assert state["baseline"] == {}
+
+    state["idle_since"] = 9_400.0
+    state["baseline"] = {"com.example.app": 2.0}
+    events, calls = _killed(
+        state,
+        _observation(screen_off_seconds=None),
+        now=10_001,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["idle_since"] is None
+
+
+def test_waits_for_thirty_minutes_before_counting() -> None:
+    state = sod.new_state()
+    _killed(
+        state,
+        _observation(screen_off_seconds=0, usage={10450: 1.0}),
+        now=10_000,
+    )
+
+    events, calls = _killed(
+        state,
+        _observation(screen_off_seconds=600, usage={10450: 20.0}),
+        now=10_600,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["last_check_at"] is None
+
+
+def test_stops_the_top_third_party_drainer_after_the_window() -> None:
+    state = sod.new_state()
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={
+                10450: 100.0,
+                10451: 5.0,
+                10452: 1.0,
+                1000: 500.0,
+            },
+            packages={
+                10450: "com.example.drain",
+                10451: "com.example.normal",
+                10452: "com.example.media",
+            },
+        ),
+        now=10_000,
+    )
+
+    observation = _observation(
+        screen_off_seconds=1860,
+        usage={
+            10450: 112.5,
+            10451: 5.5,
+            10452: 30.0,
+            1000: 900.0,
+        },
+        packages={
+            10450: "com.example.drain",
+            10451: "com.example.normal",
+            10452: "com.example.media",
+        },
+        media_uids={10452},
+    )
+    events, calls = _killed(state, observation, now=11_860)
+
+    assert events == ["killed|com.example.drain|screen-off|12.5 mAh in 31m"]
+    assert calls == ["com.example.drain"]
+    assert state["baseline"] == {
+        "com.example.drain": 112.5,
+        "com.example.normal": 5.5,
+        "com.example.media": 30.0,
+    }
+    assert state["last_check_at"] == 11_860
+
+
+def test_allowlist_and_media_are_never_stopped() -> None:
+    state = sod.new_state()
+    state["allowlist"] = sorted(set(sod.DEFAULT_ALLOWLIST) | {"com.example.keep"})
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={10450: 100.0, 10451: 100.0},
+            packages={
+                10450: "com.example.keep",
+                10451: "com.example.playback",
+            },
+        ),
+        now=10_000,
+    )
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={10450: 150.0, 10451: 150.0},
+            packages={
+                10450: "com.example.keep",
+                10451: "com.example.playback",
+            },
+            media_uids={10451},
+        ),
+        now=11_860,
+    )
+
+    assert events == []
+    assert calls == []
+
+
+def test_real_default_allowlist_protects_terminals_tools_and_clock() -> None:
+    state = sod.new_state()
+    packages = {
+        10501: "com.termux",
+        10502: "com.termux.api",
+        10503: "com.termux.tasker",
+        10504: "com.termux.boot",
+        10505: "moe.shizuku.privileged.api",
+        10506: "net.dinglisch.android.taskerm",
+        10507: "com.chiller3.basicsync",
+        10508: "com.tailscale.ipn",
+        10509: "com.android.deskclock",
+    }
+    baseline = {uid: 1.0 for uid in packages}
+    _killed(
+        state,
+        _observation(screen_off_seconds=0, usage=baseline, packages=packages),
+        now=10_000,
+    )
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={uid: 101.0 for uid in packages},
+            packages=packages,
+        ),
+        now=11_860,
+    )
+
+    assert events == []
+    assert calls == []
+
+
+def test_below_threshold_and_unmapped_uids_are_ignored() -> None:
+    state = sod.new_state()
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={10450: 100.0, 1000: 100.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=10_000,
+    )
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={10450: 104.0, 1000: 500.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=11_860,
+    )
+
+    assert events == []
+    assert calls == []
+
+
+def test_a_missed_screen_on_resets_the_window_instead_of_killing() -> None:
+    state = sod.new_state()
+    state["idle_since"] = 0.0
+    state["baseline"] = {"com.example.app": 100.0}
+    state["last_check_at"] = 0.0
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=300,
+            usage={10450: 200.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=10_000,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["idle_since"] == 9_700
+    assert state["baseline"] == {"com.example.app": 200.0}
+    assert state["last_check_at"] is None
+
+
+def test_force_dry_run_reports_without_changing_state(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain-test-state.json"
+    input_path = tmp_path / "screen-off-drain-test-input.txt"
+    input_path.write_text(
+        """\
+##POWER
+mWakefulness=Asleep
+mLastSleepTime=1 (600000 ms ago)
+##BATTERY
+AC powered: false
+##USAGE
+    UID u0a450: 238
+      (on battery, screen off/doze) cpu=12.5 wakelock=0.5
+##PLAYERS
+##PKGS
+package:com.example.app uid:10450
+""",
+        encoding="utf-8",
+    )
+
+    result = sod.main(
+        [
+            "--state",
+            str(state_path),
+            "poll",
+            "--input",
+            str(input_path),
+            "--force",
+            "--dry-run",
+            "--min-mah",
+            "1",
+            "--now",
+            "10000",
+        ]
+    )
+
+    assert result == 0
+    assert "would-kill|com.example.app|screen-off|13.0 mAh in 30m" in (
+        capsys.readouterr().out
+    )
+    assert not state_path.exists()
+
+
+def test_built_in_allowlist_survives_an_older_state(tmp_path: Path) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    state = sod.new_state()
+    state["allowlist"] = ["com.example.app"]
+    sod.save_state(state_path, state)
+
+    loaded = sod.load_state(state_path)
+    assert "com.android.deskclock" in sod.allowlist(loaded)
+    assert sod.main(
+        ["--state", str(state_path), "unallow", "com.android.deskclock"]
+    ) == 1
+    assert "com.android.deskclock" in sod.allowlist(sod.load_state(state_path))
+
+
+def test_allow_and_reset_round_trip(tmp_path: Path) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    assert sod.main(["--state", str(state_path), "allow", "com.example.app"]) == 0
+
+    state = sod.load_state(state_path)
+    assert "com.example.app" in state["allowlist"]
+
+    assert sod.main(["--state", str(state_path), "reset"]) == 0
+    state = sod.load_state(state_path)
+    assert state["idle_since"] is None
+    assert state["baseline"] == {}
+
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["allowlist"] == ["com.example.app"]
+    assert "com.example.app" in sod.allowlist(state)
+    assert set(sod.DEFAULT_ALLOWLIST) <= sod.allowlist(state)
