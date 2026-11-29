@@ -163,6 +163,3 @@ zoxide init fish | source
 source $__fish_config_dir/functions/z.fish
 
 set fish_color_host_remote (~/bin/str_rgb.py $hostname)
-
-# opencode
-fish_add_path "$HOME/.opencode/bin"
