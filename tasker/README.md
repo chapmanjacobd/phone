@@ -257,6 +257,30 @@ second, and re-enables auto-brightness. Disabling it first lets Android
 recalibrate from the new lighting instead of immediately overriding the reset.
 A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
 
+## Battery protection
+
+The tracked config contains:
+
+- Profile `Battery Protection` (Power connected, every 5 minutes)
+- Task `Battery Protection Check` (sets the 80% cap or full charge)
+- Profile `Battery Protection Unplugged` (Power disconnected)
+- Task `Battery Protection Cap` (restores the 80% cap)
+- Profile `Battery Protection Test` (manual intent trigger)
+
+The phone's Battery protection mode is stored in the secure setting
+`security_pc_secure_protect_mode_key`: `0` is Charge fully, `1` is Intelligent
+charging, and `2` is Battery protection, which stops charging at 80%. The
+automation keeps the 80% cap while charging, then switches to Charge fully from
+06:00 to 07:00 so the battery tops up to 100% during the last hour before the
+morning routine. Disconnecting the charger restores the cap. Change the `%TIME`
+bounds in `Battery Protection Check` to match a different wake time.
+
+Trigger the check without waiting for the next five-minute tick:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST
+```
+
 ## Notification archive
 
 The tracked config contains:
