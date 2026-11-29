@@ -41,8 +41,6 @@ lb folder merge move --move-modified-before $settleAge $INT/Pictures/ $INT/sync/
 lb folder merge move --move-modified-before $settleAge $INT/DCIM/ $INT/sync/image/
 lb folder merge move --move-modified-before $settleAge $INT/Android/media/com.whatsapp/WhatsApp/Media/ $INT/sync/image/
 
-termux-media-scan -r $INT
-
 set imageRoot $INT/sync/image
 fd $fdImageExtensions --type f --changed-before $settleAgeFd --print0 . $imageRoot \
     | xargs -0 -r exiftool -d "$imageRoot/%Y-%m-%d" \
@@ -60,6 +58,12 @@ mkdir -p $INT/Pictures/
 mkdir -p $INT/Download/
 
 find $INT/ -empty -type d -delete 2>/dev/null
+
+# Scan only after files have reached their final paths. Scanning earlier leaves
+# MediaStore rows pointing at the deleted .jpg originals, which galleries show
+# as "unavailable media"; a recursive scan also removes those stale rows.
+termux-media-scan -r $INT
+
 cd ~/mc && git add .
 git commit -m wip
 git pull
