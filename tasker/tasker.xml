@@ -1145,7 +1145,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>1000</pri>
 		<Action sr="act0" ve="7">
 			<code>307</code>
-			<Int sr="arg0" val="13"/>
+			<Int sr="arg0" val="7"/>
 			<Int sr="arg1" val="0"/>
 			<Int sr="arg2" val="1"/>
 		</Action>
