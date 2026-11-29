@@ -249,6 +249,31 @@ recording's ~1.13 kHz pitch and one-second pulse spacing. The task saves
 the current level is lower; higher levels are left alone. It plays the sound,
 waits three seconds, then restores the saved level if it changed anything.
 
+## Nightly BasicSync
+
+The tracked config contains:
+
+- Profile `Nightly BasicSync` (03:00-03:02 while battery level is 51-100%)
+- Task `BasicSync Start` (starts Syncthing through BasicSync)
+- Profile `BasicSync Test` (manual intent trigger)
+
+BasicSync runs Syncthing on the phone. At 3am, when the battery is above 50%,
+the task sends `com.chiller3.basicsync.START`. That switches BasicSync to manual
+mode and starts Syncthing even when its own run conditions would not. It does
+not stop Syncthing afterward; switch BasicSync back to auto mode from its
+notification if you want its network and battery conditions to apply again.
+
+BasicSync's own schedule repeats on a cycle rather than starting at a fixed
+time of day, so the 3am trigger lives in Tasker. Enable `Allow remote control`
+under BasicSync's Advanced settings once per install. The app ignores the
+broadcast otherwise.
+
+Trigger the start without waiting for 3am:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.BASICSYNC_TEST
+```
+
 ## Setup integration
 
 - `.github/setup.sh` is the Termux-side installer. It renders the tracked XML

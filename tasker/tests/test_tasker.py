@@ -323,6 +323,36 @@ def test_scheduled_tasker_backup_is_removed() -> None:
     assert "Tasker Backup" not in names
 
 
+def test_nightly_basicsync_starts_when_battery_is_above_half() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Nightly BasicSync"
+    )
+    battery = profile.find("State[@sr='con0']")
+    time = profile.find("Time[@sr='con1']")
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "BasicSync Start"
+    )
+    action = task.find("Action")
+
+    assert battery is not None
+    assert battery.findtext("code") == "140"
+    assert battery.find("Int[@sr='arg0']").get("val") == "51"
+    assert battery.find("Int[@sr='arg1']").get("val") == "100"
+    assert time is not None
+    assert time.findtext("fh") == "3"
+    assert time.findtext("fm") == "0"
+    assert action is not None
+    assert action.findtext("code") == "877"
+    assert action.findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.START"
+    assert action.findtext("Str[@sr='arg7']") == "com.chiller3.basicsync"
+    assert action.find("Int[@sr='arg9']").get("val") == "0"
+
+
 def test_redact_reuses_action_token() -> None:
     action = "e90371b6-e665-41ff-b43b-a90e685de88a"
     sanitized, values = tc.redact(
