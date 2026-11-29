@@ -99,8 +99,8 @@ Running Tasks notification. The covered profiles are `Quiet Hours Start`,
 `Upload Steps`, `Night Charge Airplane`, `Nightly BasicSync`,
 `Morning Restore`, `Late Morning Brightness`, `Notification Import`,
 `Battery Protection`, `Night Charge ExtraDim`, and `Screen-off Drain` are
-covered. The `Screen-off Drain Arm` event profile is hidden too. Bluetooth and
-media profiles stay visible.
+covered. The `Screen-off Drain Arm` and `Screen Wake Guard` event profiles are
+hidden too. Bluetooth and media profiles stay visible.
 
 ## Fast full restore with a UUID trigger
 
@@ -340,7 +340,11 @@ check waits until the screen has been off and the charger disconnected for at
 least 30 minutes, then compares the current estimates with the baseline.
 Third-party apps that added at least 5 mAh in that window are force-stopped,
 highest first, at most three per window. The baseline then moves forward, so
-the next window only sees new drain. `am force-stop` needs Shizuku and `rish`
+the next window only sees new drain. Android can defer the 15-minute tick in
+deep doze; the helper uses the real screen-off duration from `dumpsys power`,
+so it acts at the next wake instead of restarting the 30-minute wait.
+
+`am force-stop` needs Shizuku and `rish`
 just like the airplane-mode action. If the Shizuku connection fails, the helper
 skips the slow `rish` retry for 30 minutes and posts at most one `error`
 notification per hour. Termux itself must be authorized in Shizuku. If `rish`
@@ -379,6 +383,76 @@ Trigger the dry run without waiting for a screen-off window:
 
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.SCREEN_OFF_DRAIN_TEST
+```
+
+## Screen wake guard
+
+The tracked config contains:
+
+- Profile `Screen Wake Guard` (Display On event)
+- Profile `Screen Wake Guard Test` (manual intent trigger)
+- Task `Screen Wake Guard` (reads the wake reason, locks machine wakes)
+- Task `Screen Wake Guard Test` (reports the classification)
+
+Android logs why it left doze in the system log buffer:
+
+```text
+PowerManagerService: Waking up from Dozing (uid=1000,
+  reason=WAKE_REASON_PLUGGED_IN,
+  details=android.server.power:PLUGGED:true)...
+```
+
+The profile is a Display On event. The task runs
+`.shortcuts/tasks/wake-guard.sh classify --local`, which reads the newest
+`PowerManagerService` line from the system log and maps the reason. Android
+blocks ordinary app UIDs from the system log buffer, even with `READ_LOGS`, so
+the read goes through `rish`. After a machine wake the task sends
+`KEYCODE_SLEEP` through `rish`.
+
+Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
+key. Plugged-in, lid, unfold, tilt, gesture, motion, unknown, display group,
+dream finish, HDMI, and dock are treated as machine wakes. Application wakes
+stay on because alarms and incoming calls use them, and notification wakes are
+already disabled (`wakeup_for_keyguard_notification=0`). Always-on Display is
+off (`doze_always_on=0`).
+
+For a machine wake the task runs `wake-guard.sh sleep`, which sends
+`KEYCODE_SLEEP` through Shizuku/rish. If rish is unavailable the screen stays
+on and the task reports the failure. Logcat read errors are rate-limited to one
+notification per hour.
+
+Tasker-initiated screen-offs are capped at five per minute. Any further
+machine wake inside that minute is left alone and logged, so an app that keeps
+waking the screen cannot turn the guard into a wake/sleep loop.
+
+Tasker's Device Administrator is intentionally not enabled. It changed the lock
+screen and broke fingerprint unlock on this phone, so the sleep step uses rish
+instead.
+
+`double_tap_to_wake` and `gesture_wakeup` are user gestures. The guard allows
+tap/lift reasons but blocks `WAKE_REASON_GESTURE`; turn those system settings
+off if you do not want the gestures at all.
+
+Every decision is appended to
+`/data/data/com.termux/files/home/.local/state/tasker/wake-reasons.jsonl`.
+The Tasker action defaults to the repo at `$HOME`; set `WAKE_GUARD_REPO` if the
+checkout lives somewhere else.
+
+Inspect and tune the guard from the phone:
+
+```sh
+python3 tasker/screen_wake_guard.py history 20
+python3 tasker/screen_wake_guard.py status
+python3 tasker/screen_wake_guard.py allow-reason WAKE_REASON_GESTURE
+python3 tasker/screen_wake_guard.py block-unknown false
+python3 tasker/screen_wake_guard.py enable false
+```
+
+The test intent runs the same local classifier with `--report` and shows the
+result. Trigger it after a wake:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.WAKE_GUARD_TEST
 ```
 
 ## Notification archive

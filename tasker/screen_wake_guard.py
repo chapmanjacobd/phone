@@ -1,0 +1,874 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: WTFPL
+
+"""Turn the screen back off when Android wakes it without the user.
+
+Android records why it left doze in the system log:
+
+    PowerManagerService: Waking up from Dozing (uid=1000,
+      reason=WAKE_REASON_PLUGGED_IN,
+      details=android.server.power:PLUGGED:true)...
+
+A power-button wake uses ``WAKE_REASON_POWER_BUTTON`` with
+``android.policy:POWER``. A camera button, fingerprint, lift, tilt, tap, or
+unfold uses its own reason. ``WAKE_REASON_APPLICATION`` is how apps, alarms,
+and shell commands wake the screen. The helper reads the newest line, allows
+the user reasons, allows an application wake only when the focused package is
+an alarm/call app, and sends KEYCODE_SLEEP for everything else.
+
+The helper runs from Tasker on the Display On event and prints at most one
+Tasker-friendly line::
+
+    blocked|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen off
+    would-block|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen on
+    error|android|logcat|logcat is unavailable (is Shizuku running?)
+
+It fails open. If the wake reason cannot be read, the screen stays on and an
+error is reported at most once per hour. Every decision is appended to
+``~/.local/state/tasker/wake-reasons.jsonl`` for auditing.
+
+Examples
+--------
+>>> wake = parse_wake(
+...     "PowerManagerService: Waking up from Dozing (uid=1000, "
+...     "reason=WAKE_REASON_POWER_BUTTON, details=android.policy:POWER)..."
+... )
+>>> wake.reason
+'WAKE_REASON_POWER_BUTTON'
+>>> classify(wake, GuardConfig())
+'user'
+>>> classify(Wake("WAKE_REASON_PLUGGED_IN", "PLUGGED:true"), GuardConfig())
+'machine'
+>>> classify(Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand"), GuardConfig())
+'application'
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+LOGGER = logging.getLogger("screen_wake_guard")
+
+STATE_VERSION = 1
+DEFAULT_STATE = Path.home() / ".local/state/tasker/wake-guard.json"
+DEFAULT_LOG = Path.home() / ".local/state/tasker/wake-reasons.jsonl"
+DEFAULT_LOOKBACK_SECONDS = 30
+DEFAULT_NOTICE_COOLDOWN_SECONDS = 60 * 60.0
+DEFAULT_ERROR_REPEAT_SECONDS = 60 * 60.0
+DEFAULT_MAX_SCREEN_OFFS = 5
+DEFAULT_SCREEN_OFF_WINDOW_SECONDS = 60.0
+DEFAULT_RATE_NOTICE_SECONDS = 5 * 60.0
+SLEEP_KEYCODE = 223
+
+# Reasons that require the user to touch or physically move the phone.
+USER_REASONS = (
+    "WAKE_REASON_BIOMETRIC",
+    "WAKE_REASON_CAMERA_LAUNCH",
+    "WAKE_REASON_LIFT",
+    "WAKE_REASON_POWER_BUTTON",
+    "WAKE_REASON_TAP",
+    "WAKE_REASON_WAKE_KEY",
+)
+MACHINE_REASONS = (
+    "WAKE_REASON_DISPLAY_GROUP_ADDED",
+    "WAKE_REASON_DISPLAY_GROUP_TURNED_ON",
+    "WAKE_REASON_DOCK",
+    "WAKE_REASON_DREAM_FINISHED",
+    "WAKE_REASON_GESTURE",
+    "WAKE_REASON_HDMI",
+    "WAKE_REASON_LID",
+    "WAKE_REASON_PLUGGED_IN",
+    "WAKE_REASON_TILT",
+    "WAKE_REASON_UNFOLD_DEVICE",
+    "WAKE_REASON_WAKE_MOTION",
+)
+# Alarms and incoming calls arrive as application wakes. Keep them on by
+# default; notification wakes are already disabled by the system setting.
+APPLICATION_REASON = "WAKE_REASON_APPLICATION"
+
+_WAKE_RE = re.compile(
+    r"reason=(WAKE_REASON_[A-Z_]+),\s*details=([^)\s]+)"
+)
+_WAKE_UI_RE = re.compile(r"WakeUpreason\s*=\s*(WAKE_REASON_[A-Z_]+)")
+_SECTION_RE = re.compile(r"^##(?P<name>[A-Z]+)$", re.MULTILINE)
+_SAFE_PACKAGE_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+
+
+@dataclass(frozen=True)
+class Wake:
+    """The newest wake reason found in the system log."""
+
+    reason: str
+    details: str
+
+
+@dataclass(frozen=True)
+class GuardConfig:
+    """Rules for deciding whether a wake was initiated by the user."""
+
+    allow_reasons: frozenset[str] = field(default_factory=lambda: frozenset(USER_REASONS))
+    block_unknown: bool = True
+    enabled: bool = True
+    max_screen_offs: int = DEFAULT_MAX_SCREEN_OFFS
+    screen_off_window: float = DEFAULT_SCREEN_OFF_WINDOW_SECONDS
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    """Split sectioned collector output into a name-to-text mapping.
+
+    Examples
+    --------
+    >>> parse_sections("##WAKE\\nline\\n##FOCUS\\nfocus\\n")
+    {'WAKE': 'line\\n', 'FOCUS': 'focus\\n'}
+    """
+    matches = list(_SECTION_RE.finditer(text))
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        sections[match.group("name")] = text[match.end() : end].lstrip("\n")
+    return sections
+
+
+def parse_wake(text: str) -> Wake | None:
+    """Return the newest wake reason from ``logcat`` or ``dumpsys`` text.
+
+    Examples
+    --------
+    >>> parse_wake(
+    ...     "PowerManagerService: Waking up from Dozing "
+    ...     "(reason=WAKE_REASON_PLUGGED_IN, details=android.server.power:PLUGGED:true)"
+    ... ) == Wake("WAKE_REASON_PLUGGED_IN", "android.server.power:PLUGGED:true")
+    True
+    >>> parse_wake("nothing") is None
+    True
+    """
+    lines = [
+        line
+        for line in text.splitlines()
+        if "Waking up from" in line or "WakeUpreason" in line
+    ]
+    for line in reversed(lines):
+        match = _WAKE_RE.search(line)
+        if match:
+            return Wake(match.group(1), match.group(2).strip())
+        match = _WAKE_UI_RE.search(line)
+        if match:
+            details = ""
+            detail = re.search(r"WakeUpdetail\s*=\s*([^,]+)", line)
+            if detail:
+                details = detail.group(1).strip()
+            return Wake(match.group(1), details)
+    return None
+
+
+def classify(wake: Wake | None, config: GuardConfig) -> str:
+    """Return ``user``, ``application``, ``machine``, or ``unreadable``.
+
+    Application wakes are kept on because alarms and incoming calls use them,
+    and notification wakes are disabled by the system setting.
+
+    Examples
+    --------
+    >>> classify(Wake("WAKE_REASON_POWER_BUTTON", "android.policy:POWER"), GuardConfig())
+    'user'
+    >>> classify(Wake("WAKE_REASON_PLUGGED_IN", "PLUGGED:true"), GuardConfig())
+    'machine'
+    >>> classify(Wake("WAKE_REASON_GESTURE", "android.policy:GESTURE"), GuardConfig())
+    'machine'
+    >>> classify(Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand"), GuardConfig())
+    'application'
+    """
+    if wake is None:
+        return "unreadable"
+    if wake.reason in config.allow_reasons:
+        return "user"
+    if wake.reason == APPLICATION_REASON:
+        return "application"
+    if wake.reason in MACHINE_REASONS:
+        return "machine"
+    return "machine" if config.block_unknown else "unknown"
+
+
+def new_state() -> dict[str, object]:
+    """Return an empty guard state document."""
+    return {
+        "version": STATE_VERSION,
+        "enabled": True,
+        "allow_reasons": [],
+        "block_unknown": True,
+        "screen_off_times": [],
+        "last_notice_at": 0.0,
+        "last_error_at": 0.0,
+        "last_rate_notice": 0.0,
+        "rish_retry_at": 0.0,
+    }
+
+
+def load_state(path: Path) -> dict[str, object]:
+    """Load the guard state, tolerating a missing or partial document."""
+    if not path.exists():
+        return new_state()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        LOGGER.warning("ignoring unreadable state %s: %s", path, error)
+        return new_state()
+    if not isinstance(data, dict):
+        return new_state()
+    state = new_state()
+    state.update(data)
+    if not isinstance(state.get("allow_reasons"), list):
+        state["allow_reasons"] = []
+    times = state.get("screen_off_times")
+    if isinstance(times, list):
+        state["screen_off_times"] = [
+            float(value) for value in times if isinstance(value, (int, float))
+        ]
+    else:
+        state["screen_off_times"] = []
+    return state
+
+
+def save_state(path: Path, state: dict[str, object]) -> None:
+    """Write guard state atomically with private permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        LOGGER.debug("could not restrict %s", path.parent)
+    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, delete=False
+    ) as handle:
+        handle.write(payload)
+        temporary = Path(handle.name)
+    temporary.chmod(0o600)
+    os.replace(temporary, path)
+
+
+def guard_config(state: dict[str, object]) -> GuardConfig:
+    """Build the effective guard configuration from the saved state."""
+    extra_reasons = state.get("allow_reasons")
+    extra_reasons = (
+        {str(value) for value in extra_reasons}
+        if isinstance(extra_reasons, list)
+        else set()
+    )
+    return GuardConfig(
+        allow_reasons=frozenset(USER_REASONS) | extra_reasons,
+        block_unknown=bool(state.get("block_unknown", True)),
+        enabled=bool(state.get("enabled", True)),
+    )
+
+
+def append_log(path: Path, record: dict[str, object]) -> None:
+    """Append one JSON record to the wake history."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        LOGGER.debug("could not restrict %s", path.parent)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+    path.chmod(0o600)
+
+
+def event_field(value: str) -> str:
+    """Keep one event on one line with no field separator."""
+    return " ".join(str(value).replace("|", "/").split())
+
+
+def format_reason(reason: str) -> str:
+    """Drop the ``WAKE_REASON_`` prefix for compact notifications.
+
+    Examples
+    --------
+    >>> format_reason("WAKE_REASON_PLUGGED_IN")
+    'PLUGGED_IN'
+    """
+    return reason.removeprefix("WAKE_REASON_")
+
+
+def find_rish() -> str | None:
+    """Return the rish executable, including Termux's $HOME/bin fallback."""
+    found = shutil.which("rish")
+    if found:
+        return found
+    candidate = Path.home() / "bin" / "rish"
+    return str(candidate) if candidate.is_file() else None
+
+
+def shell_prefixes(shell: str | None) -> list[list[str]]:
+    """Return shell prefixes to try, preferring rish when it is installed."""
+    if shell:
+        return [shlex.split(shell)]
+    prefixes: list[list[str]] = []
+    rish = find_rish()
+    if rish:
+        prefixes.append([rish, "-c"])
+    prefixes.append(["sh", "-c"])
+    return prefixes
+
+
+def run_script(
+    script: str, prefix: list[str], *, timeout: float = 15.0
+) -> subprocess.CompletedProcess[str]:
+    """Run *script* through a shell prefix."""
+    LOGGER.debug("running %s -c %s", " ".join(prefix), script)
+    return subprocess.run(
+        [*prefix, script],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def collect(
+    script: str,
+    *,
+    shell: str | None = None,
+    timeout: float = 15.0,
+) -> tuple[str, str]:
+    """Run a collector script, returning its stdout and any diagnostic text."""
+    diagnostics: list[str] = []
+    for prefix in shell_prefixes(shell):
+        try:
+            result = run_script(script, prefix, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            diagnostics.append(f"{' '.join(prefix)}: {error}")
+            continue
+        if result.stdout.strip():
+            if result.stderr.strip():
+                LOGGER.debug("%s stderr: %s", prefix, result.stderr.strip())
+            return result.stdout, ""
+        message = result.stderr.strip() or (
+            f"exit code {result.returncode}; no logcat data "
+            "(is Shizuku running?)"
+        )
+        diagnostics.append(f"{' '.join(prefix)}: {message}")
+    return "", "; ".join(diagnostics) or "no output from logcat"
+
+
+def collection_script(lookback_seconds: int) -> str:
+    """Return the shell script that reads the newest wake reason."""
+    lookback = max(1, int(lookback_seconds))
+    return (
+        "if ! command -v logcat >/dev/null 2>&1; then\n"
+        "  echo 'logcat is unavailable (is Shizuku running?)' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "echo '##WAKE'\n"
+        f"logcat -d -b system -b main -s PowerManagerService:V "
+        f"-t $(( $(date +%s) - {lookback} )).000 2>/dev/null "
+        "| grep 'Waking up from' | tail -3 || true"
+    )
+
+
+def sleep_screen(
+    *, shell: str | None = None, timeout: float = 10.0
+) -> tuple[bool, str]:
+    """Send KEYCODE_SLEEP through the Android shell."""
+    script = f"input keyevent {SLEEP_KEYCODE}"
+    for prefix in shell_prefixes(shell):
+        try:
+            result = run_script(script, prefix, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            LOGGER.warning("%s failed: %s", " ".join(prefix), error)
+            continue
+        if result.returncode == 0:
+            return True, ""
+        LOGGER.warning(
+            "sleep via %s failed: %s",
+            " ".join(prefix),
+            result.stderr.strip() or result.stdout.strip(),
+        )
+    return False, "input keyevent failed"
+
+
+def read_observation(
+    args: argparse.Namespace,
+) -> tuple[Wake | None, str]:
+    """Read the newest wake reason."""
+    if args.input:
+        text = Path(args.input).read_text(encoding="utf-8")
+        sections = parse_sections(text)
+        return parse_wake(sections.get("WAKE", text)), ""
+    text, diagnostic = collect(
+        collection_script(args.lookback),
+        shell=args.shell,
+        timeout=args.shell_timeout,
+    )
+    if not text.strip():
+        return None, diagnostic or "no logcat data"
+    sections = parse_sections(text)
+    return parse_wake(sections.get("WAKE", "")), ""
+
+
+def screen_off_allowed(
+    state: dict[str, object],
+    now: float,
+    *,
+    limit: int = DEFAULT_MAX_SCREEN_OFFS,
+    window: float = DEFAULT_SCREEN_OFF_WINDOW_SECONDS,
+) -> bool:
+    """Reserve one Tasker-initiated screen-off, or refuse when over the limit.
+
+    A loop between an app waking the screen and the guard sleeping it should
+    stop after ``limit`` attempts in ``window`` seconds. Allowed attempts are
+    recorded in the state file; a refused attempt does not add to the list.
+    """
+    times = state.get("screen_off_times")
+    values = (
+        [float(value) for value in times if isinstance(value, (int, float))]
+        if isinstance(times, list)
+        else []
+    )
+    cutoff = now - window
+    values = [value for value in values if value >= cutoff]
+    if len(values) >= limit:
+        state["screen_off_times"] = values
+        return False
+    values.append(now)
+    state["screen_off_times"] = values
+    return True
+
+
+def decide(
+    state: dict[str, object],
+    wake: Wake | None,
+    *,
+    now: float,
+    dry_run: bool,
+    report: bool,
+    notice_cooldown: float,
+    sleeper: Callable[[], tuple[bool, str]],
+    log_path: Path,
+    diagnostic: str = "",
+) -> list[str]:
+    """Classify one wake and sleep the screen when it was machine-initiated."""
+    config = guard_config(state)
+    if not config.enabled:
+        LOGGER.debug("guard disabled")
+        return []
+
+    kind = classify(wake, config)
+    reason = wake.reason if wake else "unknown"
+    details = wake.details if wake else ""
+    record: dict[str, object] = {
+        "at": now,
+        "reason": reason,
+        "details": details,
+        "kind": kind,
+        "action": "allowed",
+    }
+
+    if kind in ("user", "application", "unknown"):
+        append_log(log_path, record)
+        if report:
+            return [
+                f"allowed|{event_field(format_reason(reason))}|{event_field(details)}"
+            ]
+        return []
+
+    if kind == "unreadable":
+        last_error = state.get("last_error_at")
+        last_error = (
+            float(last_error) if isinstance(last_error, (int, float)) else 0.0
+        )
+        if last_error and now - last_error < DEFAULT_ERROR_REPEAT_SECONDS:
+            return []
+        state["last_error_at"] = now
+        return [
+            (
+                f"error|android|logcat|"
+                f"{event_field(diagnostic or 'wake reason unavailable')}"
+            )
+        ]
+
+    if dry_run:
+        record["action"] = "would-sleep"
+        append_log(log_path, record)
+        return [
+            (
+                f"would-block|{event_field(format_reason(reason))}|"
+                f"{event_field(details)}|screen on"
+            )
+        ]
+
+    if not screen_off_allowed(
+        state,
+        now,
+        limit=config.max_screen_offs,
+        window=config.screen_off_window,
+    ):
+        record["action"] = "rate-limited"
+        append_log(log_path, record)
+        last_rate = state.get("last_rate_notice")
+        last_rate = (
+            float(last_rate) if isinstance(last_rate, (int, float)) else 0.0
+        )
+        if last_rate and now - last_rate < DEFAULT_RATE_NOTICE_SECONDS:
+            return []
+        state["last_rate_notice"] = now
+        return [
+            (
+                f"error|android|rate|"
+                f"screen-off limit reached "
+                f"({config.max_screen_offs}/{config.screen_off_window:g}s)"
+            )
+        ]
+
+    ok, message = sleeper()
+    record["action"] = "slept" if ok else "sleep-failed"
+    if not ok:
+        record["error"] = message
+    append_log(log_path, record)
+    if not ok:
+        return [f"error|android|sleep|{event_field(message)}"]
+
+    last_notice = state.get("last_notice_at")
+    last_notice = (
+        float(last_notice) if isinstance(last_notice, (int, float)) else 0.0
+    )
+    if last_notice and now - last_notice < notice_cooldown:
+        return []
+    state["last_notice_at"] = now
+    return [
+        (
+            f"blocked|{event_field(format_reason(reason))}|"
+            f"{event_field(details)}|screen off"
+        )
+    ]
+
+
+def rish_allowed(state: dict[str, object], now: float, shell: str | None) -> bool:
+    """Return whether this check should try rish."""
+    if shell is not None:
+        return True
+    retry_at = state.get("rish_retry_at")
+    retry_at = float(retry_at) if isinstance(retry_at, (int, float)) else 0.0
+    return now >= retry_at
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Check the newest wake and act on it."""
+    state = load_state(args.state)
+    now = args.now if args.now is not None else time.time()
+    if args.shell is None and not rish_allowed(state, now, args.shell):
+        args.shell = "sh -c"
+    wake, diagnostic = read_observation(args)
+    if wake is None and args.input is None and args.shell is None:
+        state["rish_retry_at"] = now + DEFAULT_NOTICE_COOLDOWN_SECONDS
+    elif wake is not None:
+        state["rish_retry_at"] = 0.0
+
+    def sleeper() -> tuple[bool, str]:
+        return sleep_screen(shell=args.shell, timeout=args.shell_timeout)
+
+    events = decide(
+        state,
+        wake,
+        now=now,
+        dry_run=args.dry_run,
+        report=args.report,
+        notice_cooldown=args.notice_cooldown,
+        sleeper=sleeper,
+        log_path=args.log,
+        diagnostic=diagnostic,
+    )
+    if not args.dry_run:
+        save_state(args.state, state)
+    for event in events:
+        print(event)
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """Print the most recent wake records."""
+    if not args.log.exists():
+        return 0
+    lines = args.log.read_text(encoding="utf-8").splitlines()
+    for line in lines[-args.count :]:
+        print(line)
+    return 0
+
+
+def cmd_classify(args: argparse.Namespace) -> int:
+    """Classify a wake line from stdin or from the local logcat buffer."""
+    state = load_state(args.state)
+    now = args.now if args.now is not None else time.time()
+    if args.stdin:
+        text = sys.stdin.read()
+    elif args.local:
+        text, _ = collect(
+            collection_script(args.lookback),
+            shell=args.shell,
+            timeout=args.shell_timeout,
+        )
+    elif args.input:
+        text = Path(args.input).read_text(encoding="utf-8")
+    else:
+        text = ""
+    wake = parse_wake(text)
+    config = guard_config(state)
+    kind = classify(wake, config)
+    reason = wake.reason if wake else "unknown"
+    details = wake.details if wake else ""
+    record: dict[str, object] = {
+        "at": now,
+        "reason": reason,
+        "details": details,
+        "kind": kind,
+        "action": "allowed",
+    }
+    if kind == "machine":
+        if not screen_off_allowed(
+            state,
+            now,
+            limit=config.max_screen_offs,
+            window=config.screen_off_window,
+        ):
+            record["action"] = "rate-limited"
+            append_log(args.log, record)
+            last_rate = state.get("last_rate_notice")
+            last_rate = (
+                float(last_rate) if isinstance(last_rate, (int, float)) else 0.0
+            )
+            if last_rate and now - last_rate < DEFAULT_RATE_NOTICE_SECONDS:
+                save_state(args.state, state)
+                return 0
+            state["last_rate_notice"] = now
+            save_state(args.state, state)
+            print(
+                f"error|android|rate|screen-off limit reached "
+                f"({config.max_screen_offs}/{config.screen_off_window:g}s)"
+            )
+            return 0
+        record["action"] = "block"
+        append_log(args.log, record)
+        save_state(args.state, state)
+        print(
+            f"block|{event_field(format_reason(reason))}|{event_field(details)}"
+        )
+        return 0
+    if kind == "unreadable":
+        last_error = state.get("last_error_at")
+        last_error = (
+            float(last_error) if isinstance(last_error, (int, float)) else 0.0
+        )
+        if last_error and now - last_error < DEFAULT_ERROR_REPEAT_SECONDS:
+            if args.local:
+                save_state(args.state, state)
+            return 0
+        state["last_error_at"] = now
+        save_state(args.state, state)
+        print("error|android|logcat|wake reason unavailable")
+        return 0
+    append_log(args.log, record)
+    if args.report:
+        print(
+            f"allow|{kind}|{event_field(format_reason(reason))}|"
+            f"{event_field(details)}"
+        )
+    if args.local:
+        save_state(args.state, state)
+    return 0
+
+
+def cmd_sleep(args: argparse.Namespace) -> int:
+    """Sleep the screen through rish, as a fallback when System Lock fails."""
+    ok, message = sleep_screen(shell=args.shell, timeout=args.shell_timeout)
+    if ok:
+        print("slept")
+        return 0
+    print(f"error|android|sleep|{event_field(message)}")
+    return 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """Print the effective guard configuration and counters."""
+    state = load_state(args.state)
+    config = guard_config(state)
+    summary = {
+        "enabled": config.enabled,
+        "block_unknown": config.block_unknown,
+        "allow_reasons": sorted(config.allow_reasons),
+        "last_notice_at": state["last_notice_at"],
+        "last_error_at": state["last_error_at"],
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_allow_reason(args: argparse.Namespace) -> int:
+    """Allow an additional WAKE_REASON."""
+    state = load_state(args.state)
+    stored = state.get("allow_reasons")
+    values = {str(value) for value in stored} if isinstance(stored, list) else set()
+    values.add(args.reason)
+    state["allow_reasons"] = sorted(values)
+    save_state(args.state, state)
+    print(f"allowed {args.reason}")
+    return 0
+
+
+def cmd_block_unknown(args: argparse.Namespace) -> int:
+    """Choose whether unknown wake reasons are treated as machine wakes."""
+    state = load_state(args.state)
+    state["block_unknown"] = args.enabled
+    save_state(args.state, state)
+    print(f"block_unknown={args.enabled}")
+    return 0
+
+
+def cmd_enable(args: argparse.Namespace) -> int:
+    """Enable or disable the guard."""
+    state = load_state(args.state)
+    state["enabled"] = args.enabled
+    save_state(args.state, state)
+    print(f"enabled={args.enabled}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Return the command-line parser."""
+    parser = argparse.ArgumentParser(
+        description="Sleep the screen when Android wakes it without the user."
+    )
+    parser.add_argument(
+        "--state",
+        type=Path,
+        default=DEFAULT_STATE,
+        help="state file (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--log",
+        type=Path,
+        default=DEFAULT_LOG,
+        help="JSONL wake history (default: %(default)s)",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="increase log verbosity (-v info, -vv debug)",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    check = subparsers.add_parser("check", help="classify the newest wake")
+    check.add_argument(
+        "--lookback",
+        type=int,
+        default=DEFAULT_LOOKBACK_SECONDS,
+        help="seconds of system log to search (default: %(default)s)",
+    )
+    check.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
+    check.add_argument("--shell-timeout", type=float, default=15.0)
+    check.add_argument(
+        "--notice-cooldown",
+        type=float,
+        default=DEFAULT_NOTICE_COOLDOWN_SECONDS,
+        help="seconds between blocked notifications (default: %(default)s)",
+    )
+    check.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report the classification without sleeping the screen",
+    )
+    check.add_argument(
+        "--report",
+        action="store_true",
+        help="also print allowed user wakes (for testing)",
+    )
+    check.add_argument("--input", type=Path, help=argparse.SUPPRESS)
+    check.add_argument("--now", type=float, help=argparse.SUPPRESS)
+    check.set_defaults(func=cmd_check)
+
+    history = subparsers.add_parser("history", help="show recent wake records")
+    history.add_argument("count", nargs="?", type=int, default=20)
+    history.set_defaults(func=cmd_history)
+
+    classify_cmd = subparsers.add_parser(
+        "classify", help="classify a wake line from stdin"
+    )
+    classify_cmd.add_argument(
+        "--stdin",
+        action="store_true",
+        help="read the logcat line from standard input",
+    )
+    classify_cmd.add_argument(
+        "--local",
+        action="store_true",
+        help="read the system log with Termux's own READ_LOGS grant",
+    )
+    classify_cmd.add_argument(
+        "--lookback",
+        type=int,
+        default=DEFAULT_LOOKBACK_SECONDS,
+        help="seconds of system log to search (default: %(default)s)",
+    )
+    classify_cmd.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
+    classify_cmd.add_argument("--shell-timeout", type=float, default=15.0)
+    classify_cmd.add_argument("--input", type=Path, help=argparse.SUPPRESS)
+    classify_cmd.add_argument("--report", action="store_true")
+    classify_cmd.add_argument("--now", type=float, help=argparse.SUPPRESS)
+    classify_cmd.set_defaults(func=cmd_classify)
+
+    sleep_cmd = subparsers.add_parser(
+        "sleep", help="sleep the screen through rish"
+    )
+    sleep_cmd.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
+    sleep_cmd.add_argument("--shell-timeout", type=float, default=10.0)
+    sleep_cmd.set_defaults(func=cmd_sleep)
+
+    status = subparsers.add_parser("status", help="show effective guard rules")
+    status.set_defaults(func=cmd_status)
+
+    allow_reason = subparsers.add_parser(
+        "allow-reason", help="treat a wake reason as user-initiated"
+    )
+    allow_reason.add_argument("reason")
+    allow_reason.set_defaults(func=cmd_allow_reason)
+
+    block_unknown = subparsers.add_parser(
+        "block-unknown", help="treat unknown wake reasons as machine wakes"
+    )
+    block_unknown.add_argument("enabled", type=lambda value: value == "true")
+    block_unknown.set_defaults(func=cmd_block_unknown)
+
+    enable = subparsers.add_parser("enable", help="turn the guard on or off")
+    enable.add_argument("enabled", type=lambda value: value == "true")
+    enable.set_defaults(func=cmd_enable)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    level = logging.WARNING
+    if args.verbose == 1:
+        level = logging.INFO
+    elif args.verbose >= 2:
+        level = logging.DEBUG
+    logging.basicConfig(level=level, format="%(levelname)s %(message)s")
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

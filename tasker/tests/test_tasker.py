@@ -356,6 +356,90 @@ def test_screen_off_drain_helper_is_tracked() -> None:
     assert helper.stat().st_mode & 0o111
 
 
+def test_screen_wake_guard_profiles_and_tasks() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    guard = profiles["Screen Wake Guard"]
+    assert guard.findtext("Event/code") == "208"
+    assert guard.findtext("flags") == "11"
+    assert guard.findtext("mid0") == "85"
+
+    test_profile = profiles["Screen Wake Guard Test"]
+    assert (
+        test_profile.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.WAKE_GUARD_TEST"
+    )
+
+    task = tasks["Screen Wake Guard"]
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "1256900802",
+        "547",
+        "547",
+        "37",
+        "1256900802",
+        "38",
+        "37",
+        "523",
+        "38",
+    ]
+
+    classify = actions[0]
+    vals = classify.find("Bundle/Vals")
+    assert vals is not None
+    assert vals.findtext("com.termux.execute.arguments") == "classify --local"
+    assert vals.findtext("com.termux.tasker.extra.STDIN") in ("", None)
+    assert vals.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+        "/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh"
+    )
+    assert vals.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
+
+    assert actions[1].findtext("Str[@sr='arg0']") == "%wake_decision"
+    assert actions[1].findtext("Str[@sr='arg1']") == "%stdout"
+    assert actions[2].findtext("Str[@sr='arg0']") == "%WAKE_GUARD_LAST"
+    assert actions[3].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[3].findtext("ConditionList/Condition/rhs") == "^block"
+
+    sleep_vals = actions[4].find("Bundle/Vals")
+    assert sleep_vals is not None
+    assert sleep_vals.findtext("com.termux.execute.arguments") == "sleep"
+
+    assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    notify = actions[7]
+    assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
+    assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
+
+    test_task = tasks["Screen Wake Guard Test"]
+    test_actions = _actions_in_order(test_task)
+    assert [action.findtext("code") for action in test_actions] == [
+        "1256900802",
+        "37",
+        "523",
+        "38",
+    ]
+    test_vals = test_actions[0].find("Bundle/Vals")
+    assert test_vals is not None
+    assert test_vals.findtext("com.termux.execute.arguments") == (
+        "classify --local --report"
+    )
+    assert test_actions[1].findtext("ConditionList/Condition/lhs") == "%stdout"
+    assert test_actions[2].findtext("Str[@sr='arg1']") == "%stdout"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"85", "86"} <= set(project.findtext("pids", "").split(","))
+    assert {"85", "86"} <= set(project.findtext("tids", "").split(","))
+
+
+def test_screen_wake_guard_helper_is_tracked() -> None:
+    helper = _REPO / ".shortcuts" / "tasks" / "wake-guard.sh"
+    assert helper.is_file()
+    assert helper.stat().st_mode & 0o111
+
+
 def test_tracked_config_uses_secret_action_tokens() -> None:
     text = _TRACKED.read_text(encoding="utf-8")
 
