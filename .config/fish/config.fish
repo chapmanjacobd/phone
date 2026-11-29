@@ -57,6 +57,14 @@ end
 
 source ~/.config/fish/functions/ls.fish
 
+# fzf.fish falls back to --layout=reverse, putting the prompt at the top.
+# Supplying FZF_DEFAULT_OPTS replaces that fallback, so repeat the same options
+# with the bottom-up layout used on my desktop. Without this, Ctrl-R and the
+# other fzf bindings open with the prompt at the top.
+if not set -q FZF_DEFAULT_OPTS; and not set -q FZF_DEFAULT_OPTS_FILE
+    set --global --export FZF_DEFAULT_OPTS '--cycle --layout=default --border --height=90% --preview-window=wrap --marker="*"'
+end
+
 # Wrap long lines in the Ctrl-F fzf preview.
 set --global fzf_directory_opts --preview-window=wrap
 set --global fzf_preview_file_cmd 'bat --style=numbers --color=always --wrap=character'
