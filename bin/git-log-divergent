@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Show the commits that are only on HEAD and only on its upstream, ignoring
-# commits whose patch is already on the other side, and say whether merging
-# the upstream into HEAD would conflict.
+# Show the commits that are only on HEAD and only on <target>, ignoring commits
+# whose patch is already on the other side, and say whether merging <target>
+# into HEAD would conflict.
+#
+# Usage: git log-divergent [<target>] [--graph]
+#
+# <target> defaults to HEAD's upstream, then the origin default branch.
 set -euo pipefail
 
 die () {
@@ -9,18 +13,56 @@ die () {
 	exit 1
 }
 
-upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) ||
-	die "HEAD has no upstream branch; set one with: git branch --set-upstream-to=origin/<branch>"
+default_target () {
+	local ref
+	for ref in origin/HEAD origin/main origin/master main master; do
+		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
+		if [ "$ref" = origin/HEAD ]; then
+			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
+		else
+			printf '%s\n' "$ref"
+		fi
+		return 0
+	done
+	return 1
+}
+
+graph=0
+target=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	-g | --graph) graph=1 ;;
+	-*) die "unknown option: $1" ;;
+	*)
+		[ -z "$target" ] || die "unexpected argument: $1"
+		target=$1
+		;;
+	esac
+	shift
+done
 
 branch=$(git rev-parse --abbrev-ref HEAD)
 
-base=$(git merge-base HEAD "$upstream" 2>/dev/null) ||
-	die "$branch and $upstream have no common ancestor"
+if [ -z "$target" ]; then
+	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
+		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
+	else
+		target=$(default_target) ||
+			die "no upstream for $branch and no default branch to compare against"
+		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
+	fi
+else
+	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
+		die "cannot resolve '$target' to a commit"
+fi
 
-read -r behind ahead < <(git rev-list --left-right --count "$upstream...HEAD")
-read -r behind_unique ahead_unique < <(git rev-list --left-right --cherry-pick --count "$upstream...HEAD")
+base=$(git merge-base HEAD "$target" 2>/dev/null) ||
+	die "$branch and $target have no common ancestor"
 
-printf '%s vs %s: %d ahead, %d behind\n' "$branch" "$upstream" "$ahead_unique" "$behind_unique"
+read -r behind ahead < <(git rev-list --left-right --count "$target...HEAD")
+read -r behind_unique ahead_unique < <(git rev-list --left-right --cherry-pick --count "$target...HEAD")
+
+printf '%s vs %s: %d ahead, %d behind\n' "$branch" "$target" "$ahead_unique" "$behind_unique"
 if [ "$ahead" -ne "$ahead_unique" ] || [ "$behind" -ne "$behind_unique" ]; then
 	printf '  (%d ahead, %d behind counting commits whose patch is already on the other side)\n' "$ahead" "$behind"
 fi
@@ -42,11 +84,16 @@ list_side () {
 	printf '\n%s (%d):\n' "$label" "$count"
 	git -P log --cherry-pick "$side" --no-decorate \
 		--format='  %C(bold yellow)%h%C(reset) %s %C(dim)(%an, %ar)%C(reset)' \
-		'@{u}...HEAD'
+		"$target...HEAD"
 }
 
-list_side "Only on $upstream" "$behind_unique" --left-only
-list_side "Only on $branch" "$ahead_unique" --right-only
+if [ "$graph" -eq 1 ]; then
+	printf '\n'
+	git -P log --oneline --graph --decorate --left-right --cherry-pick --boundary "$target...HEAD"
+else
+	list_side "Only on $target" "$behind_unique" --left-only
+	list_side "Only on $branch" "$ahead_unique" --right-only
+fi
 
 check_merge () {
 	if ! git merge-tree -h 2>&1 | grep -q -- '--write-tree'; then
@@ -55,14 +102,14 @@ check_merge () {
 	fi
 
 	local output rc
-	if output=$(git merge-tree --write-tree --name-only --no-messages HEAD "$upstream" 2>&1); then
+	if output=$(git merge-tree --write-tree --name-only --no-messages HEAD "$target" 2>&1); then
 		rc=0
 	else
 		rc=$?
 	fi
 
 	if [ "$rc" -eq 0 ]; then
-		printf '\nMerge: %s into %s is clean, no conflicts\n' "$upstream" "$branch"
+		printf '\nMerge: %s into %s is clean, no conflicts\n' "$target" "$branch"
 		return 0
 	fi
 
@@ -76,7 +123,7 @@ check_merge () {
 	conflicts=$(printf '%s\n' "$output" | tail -n +2)
 	count=$(printf '%s\n' "$conflicts" | awk 'NF {n++} END {print n + 0}')
 
-	printf '\nMerge: %s into %s conflicts in %d file(s)\n' "$upstream" "$branch" "$count"
+	printf '\nMerge: %s into %s conflicts in %d file(s)\n' "$target" "$branch" "$count"
 	printf '%s\n' "$conflicts" | sed 's/^/  /'
 }
 
