@@ -31,7 +31,6 @@ import shutil
 import subprocess
 import sys
 
-
 # ---------------------------------------------------------------- file access
 
 
@@ -107,7 +106,11 @@ def parse_conflicts(lines):
         ours = []
         base = None
         theirs = []
-        while j < n and not base_re.match(bare(lines[j])) and not sep_re.match(bare(lines[j])):
+        while (
+            j < n
+            and not base_re.match(bare(lines[j]))
+            and not sep_re.match(bare(lines[j]))
+        ):
             ours.append(lines[j])
             j += 1
         if j < n and base_re.match(bare(lines[j])):
@@ -135,6 +138,8 @@ def parse_conflicts(lines):
 
 def suggestion(conf):
     """git-mediate's trivial cases: name the side that is a no-op."""
+    if not conf.ours and not conf.theirs:
+        return "n", "both sides removed the lines"
     if conf.ours == conf.theirs:
         return "o", "both sides are identical"
     if conf.base is not None:
@@ -143,12 +148,16 @@ def suggestion(conf):
         if conf.theirs == conf.base:
             return "o", "only ours changed"
     if not conf.base and conf.ours and conf.theirs:
-        if len(conf.ours) < len(conf.theirs) and conf.theirs[: len(conf.ours)] == conf.ours:
+        if (
+            len(conf.ours) < len(conf.theirs)
+            and conf.theirs[: len(conf.ours)] == conf.ours
+        ):
             return "t", "theirs only adds lines to ours"
-        if len(conf.theirs) < len(conf.ours) and conf.ours[: len(conf.theirs)] == conf.theirs:
+        if (
+            len(conf.theirs) < len(conf.ours)
+            and conf.ours[: len(conf.theirs)] == conf.theirs
+        ):
             return "o", "ours only adds lines to theirs"
-    if not conf.ours and not conf.theirs:
-        return "n", "both sides removed the lines"
     if not conf.ours and conf.base:
         return "t", "only ours removed the lines"
     if not conf.theirs and conf.base:
@@ -251,7 +260,10 @@ def show(conf, display_path, index, total, full, diff_view, style):
     bodies = [b for b in (conf.ours, conf.base, conf.theirs) if b]
     pre = suf = 0
     if len(bodies) >= 2:
-        while all(len(b) > pre for b in bodies) and len({bare(b[pre]) for b in bodies}) == 1:
+        while (
+            all(len(b) > pre for b in bodies)
+            and len({bare(b[pre]) for b in bodies}) == 1
+        ):
             pre += 1
         while (
             all(len(b) > pre + suf for b in bodies)
@@ -263,7 +275,11 @@ def show(conf, display_path, index, total, full, diff_view, style):
         print(style.dim(f"… {hidden} line(s) identical in every version (v to show)"))
 
     def body(lines, style_fn):
-        shown = lines if not hidden else lines[pre : len(lines) - suf if suf else len(lines)]
+        shown = (
+            lines
+            if not hidden
+            else lines[pre : len(lines) - suf if suf else len(lines)]
+        )
         for line in shown:
             print(style_fn("│ ") + bare(line))
 
@@ -282,12 +298,17 @@ def show_diffs(conf, style):
     for name, side_lines in (("ours", conf.ours), ("theirs", conf.theirs)):
         print(style.bold(f"--- base → {name} ---"))
         diff = difflib.unified_diff(
-            base, [bare(x) for x in side_lines], fromfile="base", tofile=name, lineterm="", n=2
+            base,
+            [bare(x) for x in side_lines],
+            fromfile="base",
+            tofile=name,
+            lineterm="",
+            n=2,
         )
         any_lines = False
         for line in diff:
             any_lines = True
-            if line.startswith("+++") or line.startswith("---"):
+            if line.startswith(("+++", "---")):
                 print(style.bold(line))
             elif line.startswith("@@"):
                 print(style.hunk(line))
@@ -311,6 +332,7 @@ def git(args, cwd):
         capture_output=True,
         text=True,
         errors="surrogateescape",
+        check=False,
     )
 
 
@@ -343,7 +365,16 @@ def edit_file(path, line_no):
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     cmd = shlex.split(editor)
     if os.path.basename(cmd[0]) in {
-        "nano", "vim", "nvim", "vi", "emacs", "micro", "hx", "helix", "kak", "kakoune",
+        "nano",
+        "vim",
+        "nvim",
+        "vi",
+        "emacs",
+        "micro",
+        "hx",
+        "helix",
+        "kak",
+        "kakoune",
     }:
         cmd.append(f"+{line_no}")
     cmd.append(path)
@@ -509,10 +540,18 @@ def main(argv):
         epilog=KEYS,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("paths", nargs="*", help="files to resolve (default: all unmerged)")
-    parser.add_argument("--no-stage", action="store_true", help="do not git add resolved files")
-    parser.add_argument("--diff", action="store_true", help="start in diff-from-base view")
-    parser.add_argument("--full", action="store_true", help="start with full conflict bodies")
+    parser.add_argument(
+        "paths", nargs="*", help="files to resolve (default: all unmerged)"
+    )
+    parser.add_argument(
+        "--no-stage", action="store_true", help="do not git add resolved files"
+    )
+    parser.add_argument(
+        "--diff", action="store_true", help="start in diff-from-base view"
+    )
+    parser.add_argument(
+        "--full", action="store_true", help="start with full conflict bodies"
+    )
     parser.add_argument("--no-color", action="store_true", help="disable colors")
     opts = parser.parse_args(argv)
 
@@ -531,7 +570,9 @@ def main(argv):
             print("No unmerged files.")
             return 0
 
-    style = Style(not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
+    style = Style(
+        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
     settings = Options(not opts.no_stage, opts.full, opts.diff)
 
     resolved = staged = skipped = 0

@@ -19,7 +19,8 @@ HELP = f"""{USAGE}
 Interactively choose which hunks of <commit> (default: HEAD) to keep.
 The commit message is preserved. Unselected hunks are left as unstaged
 changes, and a file whose hunks are all unselected is reverted to its
-parent version (deleted if the commit added it).
+parent version (deleted if the commit added it). Selecting no hunks at
+all leaves the commit unchanged.
 
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
@@ -545,6 +546,21 @@ def main(argv):
             ["hash-object", "-t", "blob", "--stdin"], env=real_env, input=b""
         ).strip()
         drop_empty_additions(empty_additions, temp_env, empty_blob)
+
+        unchanged = (
+            ["diff-index", "--cached", "--quiet", parent]
+            if path is None
+            else ["diff-index", "--cached", "--quiet", parent, "--", path]
+        )
+        unselected = _git(unchanged, env=temp_env, capture=True, check=False)
+        if unselected.returncode == 0:
+            if rebasing:
+                abort_rebase(real_env)
+                rebasing = False
+            print(f"{PROG}: no changes; commit unchanged", file=sys.stderr)
+            return 0
+        if unselected.returncode > 1:
+            raise AmeditError("could not inspect the selected changes")
 
         selection = _git(
             ["diff-index", "--cached", "--quiet", target],
