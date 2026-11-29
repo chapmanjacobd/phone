@@ -389,3 +389,88 @@ def test_tasker_fish_commands_exist() -> None:
             missing.append(f"{task}: {command}")
 
     assert not missing, "Tasker references missing fish commands: " + ", ".join(missing)
+
+
+def test_bt_volume_memory_uses_connection_event() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "BT Volume Memory"
+    )
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "BT Volume Change"
+    )
+
+    event = profile.find("Event[@sr='con0']")
+    assert event is not None
+    assert event.findtext("code") == "2080"
+    assert profile.findtext("mid0") == "70"
+
+    actions = task.findall("Action")
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "547",
+        "547",
+        "1256900802",
+        "307",
+        "43",
+        "1256900802",
+        "1256900802",
+        "307",
+        "547",
+        "38",
+    ]
+    condition = actions[0].find("ConditionList/Condition")
+    assert condition is not None
+    assert condition.findtext("lhs") == "%bt_connected"
+    assert condition.findtext("op") == "0"
+    assert condition.findtext("rhs") == "true"
+
+    commands = [
+        action.find("Bundle/Vals/com.termux.execute.arguments").text
+        for action in actions
+        if action.findtext("code") == "1256900802"
+    ]
+    assert commands == [
+        "-c 'bt.volume get %bt_address'",
+        "-c 'bt.volume set %bt_address %VOLM'",
+        "-c 'bt.volume speaker'",
+    ]
+
+
+def test_music_tasks_no_longer_set_media_volume() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    for name in ("Music", "OtherMusic", "CarMusic", "MusicOff"):
+        task = next(
+            task for task in root.findall("Task") if task.findtext("nme") == name
+        )
+        assert [
+            action.findtext("code")
+            for action in task.findall("Action")
+            if action.findtext("code") == "307"
+        ] == [], name
+
+
+def test_delivery_volume_is_untouched_while_bluetooth_is_connected() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Package Delivery Alert"
+    )
+    conditions = [
+        condition
+        for condition in task.findall("Action/ConditionList/Condition")
+        if condition.findtext("lhs") == "%BtConnected"
+    ]
+
+    assert len(conditions) == 2
+    assert all(condition.findtext("op") == "1" for condition in conditions)
+    assert all(condition.findtext("rhs") == "1" for condition in conditions)
+    volume_actions = [
+        action for action in task.findall("Action") if action.findtext("code") == "307"
+    ]
+    assert len(volume_actions) == 2

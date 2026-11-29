@@ -204,10 +204,43 @@ which points at
 `/storage/emulated/0/Notifications/truck-reversing-beep.ogg` on this phone. The
 generated sound is tracked at `tasker/sounds/truck-reversing-beep.ogg` and
 `.github/setup-tasker.sh` pushes and rescans it. It follows the reference
-recording's ~1.13 kHz pitch and one-second pulse spacing. The task saves
-`%VOLM` and raises media volume to 12 (40% of the device's 30 steps) only when
-the current level is lower; higher levels are left alone. It plays the sound,
-waits three seconds, then restores the saved level if it changed anything.
+recording's ~1.13 kHz pitch and one-second pulse spacing. When no Bluetooth
+device is connected, the task saves `%VOLM` and raises media volume to 12 (40%
+of the device's 30 steps) only when the current level is lower; higher levels
+are left alone. It plays the sound, waits three seconds, then restores the saved
+level if it changed anything. While Bluetooth is connected, it plays at the
+device's remembered volume and leaves media volume untouched.
+
+## Per-device media volume
+
+The tracked config contains:
+
+- Profile `BT Volume Memory` (BT Connection event)
+- Task `BT Volume Change` (restores volume on connect, saves it on disconnect)
+
+The task uses the `bt.volume` fish helper to remember the last media volume for
+each Bluetooth MAC address in
+`~/.local/state/tasker/bt-volume.json`. On connect it restores that device's
+level. On disconnect it saves the current level and returns the phone speaker
+to its daytime default of 12.
+
+Between 23:00 and 07:00 the helper caps both remembered and speaker volume at 5
+so a device that reconnects during Quiet Hours does not override the quiet
+level. The stored value itself is not changed; the daytime level comes back
+after the cap ends.
+
+Seed or inspect a device without waiting for a connection:
+
+```sh
+bt.volume set AA:BB:CC:DD:EE:FF 26
+bt.volume get AA:BB:CC:DD:EE:FF
+bt.volume list
+```
+
+`Music`, `OtherMusic`, `CarMusic`, and `MusicOff` no longer set media volume;
+the connection profile owns it. `WatchMovie` and `Quiet Hours` keep their
+content-specific levels. The package-delivery alert still raises the speaker
+level for the beep, but leaves media volume alone while Bluetooth is connected.
 
 ## Nightly BasicSync
 
