@@ -474,3 +474,60 @@ def test_delivery_volume_is_untouched_while_bluetooth_is_connected() -> None:
         action for action in task.findall("Action") if action.findtext("code") == "307"
     ]
     assert len(volume_actions) == 2
+
+
+def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Morning Restore"
+    )
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Morning Restore"
+    )
+
+    event = profile.find("Event[@sr='con0']")
+    window = profile.find("Time[@sr='con1']")
+    assert event is not None
+    assert event.findtext("code") == "1000"
+    assert window is not None
+    assert (window.findtext("fh"), window.findtext("fm")) == ("7", "0")
+    assert (window.findtext("th"), window.findtext("tm")) == ("23", "59")
+    assert profile.findtext("mid0") == "72"
+
+    actions = task.findall("Action")
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "37",
+        "1256900802",
+        "307",
+        "43",
+        "307",
+        "38",
+        "235",
+        "810",
+        "130",
+        "547",
+        "38",
+    ]
+    date_condition = actions[0].find("ConditionList/Condition")
+    assert date_condition is not None
+    assert date_condition.findtext("lhs") == "%MORNING_DATE"
+    assert date_condition.findtext("op") == "1"
+    assert date_condition.findtext("rhs") == "%DATE"
+
+    brightness = actions[8]
+    assert brightness.find("Int[@sr='arg0']").get("val") == "1"
+    assert brightness.find("Int[@sr='arg1']").get("val") == "1"
+    assert brightness.find("Int[@sr='arg2']").get("val") == "1"
+
+    custom = actions[7]
+    assert custom.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
+    assert custom.findtext("Str[@sr='arg2']") == "0"
+
+    assert actions[9].findtext("Str[@sr='arg0']") == "ExtraDimOff"
+    assert actions[10].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
+    assert actions[10].findtext("Str[@sr='arg1']") == "%DATE"

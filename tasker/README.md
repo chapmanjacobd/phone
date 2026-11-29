@@ -242,6 +242,23 @@ the connection profile owns it. `WatchMovie` and `Quiet Hours` keep their
 content-specific levels. The package-delivery alert still raises the speaker
 level for the beep, but leaves media volume alone while Bluetooth is connected.
 
+## Morning restore
+
+The tracked config contains:
+
+- Profile `Morning Restore` (Display Unlocked, 07:00-23:59)
+- Task `Morning Restore` (runs once per date)
+
+On the first unlock after 07:00 the task restores media volume to the connected
+Bluetooth device's remembered level, or to 12 when the phone speaker is in use.
+It then disables auto-brightness, sets the display brightness to 1 with
+Tasker's low-level safeguard disabled, and turns Extra Dim off. A date guard in
+`%MORNING_DATE` keeps later unlocks that day from repeating it.
+
+Disabling auto-brightness is deliberate: Android otherwise overrides the
+requested level. Re-enable it from quick settings if you want it back during the
+day.
+
 ## Nightly BasicSync
 
 The tracked config contains:
