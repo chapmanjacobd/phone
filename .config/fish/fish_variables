@@ -3,6 +3,7 @@
 SETUVAR --export ADB_SERVER_SOCKET:localfilesystem\x3a/data/data/com\x2etermux/files/\x2eadb_socket
 SETUVAR --export ANDROID_NO_USE_FWMARK_CLIENT:1
 SETUVAR --export EDITOR:nano
+SETUVAR --export FZF_DEFAULT_OPTS:\x2d\x2dheight\x2040\x25\x20\x2d\x2dbind\x3dctrl\x2dleft\x3abackward\x2dword\x2cctrl\x2dright\x3aforward\x2dword
 SETUVAR --export --path LOCATE_PATH:/data/data/com\x2etermux/files/usr/var/mlocate/shared\x2edb\x1e/data/data/com\x2etermux/files/usr/var/mlocate/external\x2edb
 SETUVAR --export MPV_SOCKET:/data/data/com\x2etermux/files/tmp/mpv_socket
 SETUVAR --export __fish_git_prompt_showuntrackedfiles:1
