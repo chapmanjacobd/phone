@@ -1,0 +1,1392 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: WTFPL
+
+"""Squash ``fixup!`` commits into their targets, routing misplaced hunks.
+
+``git rebase --autosquash`` already folds fixups into the commits named by
+their subjects.  It fails noisily when one fixup contains hunks that belong to
+a different target, because the fixup is moved before that other target's
+context exists.  This command audits each hunk, proposes the group that owns
+it, and then builds a corrected history before running the rebase.
+
+The three modes are::
+
+    git squash-fixups                    # print the ownership report
+    git squash-fixups --apply --yes      # rewrite with the proposed routing
+    git squash-fixups --interactive      # edit hunk owners, then rewrite
+
+The first positional argument is the base commit.  It defaults to
+``@{upstream}``.  Only linear history is supported, and only ``fixup!``
+subjects are recognised (not ``squash!``).
+
+``--interactive`` opens a hunk plan in the editor git would use
+(``GIT_EDITOR``, ``core.editor``, ``VISUAL``, or ``EDITOR``).  Each hunk has
+a line ``hN gM``; change the group token to reassign that hunk.  Delete all
+hunk lines to abort.
+
+A hunk's owner is chosen in this order:
+
+1. The path is touched by exactly one group.
+2. For Markdown files, the nearest heading above the hunk is blamed.
+3. The pre-image lines of the hunk are blamed.
+4. Otherwise the stated target keeps the hunk.
+
+Unrelated commits are replayed before the squashed groups.  The command
+verifies that the rewritten tree matches the original tree, and re-signs
+commits whose original counterpart was signed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROG = "git squash-fixups"
+LOG = logging.getLogger("git-squash-fixups")
+FIXUP_PREFIX = "fixup! "
+BACKUP_PREFIX = "backup/squash-fixups"
+TMP_PREFIX = "tmp/squash-fixups"
+SHORT_SHA_LEN = 7
+AUTHOR_DATE_RE = re.compile(r"-?\d+ [+-]\d{4}")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+EXEC_SIGN = "exec git commit --amend -S --no-edit --no-verify"
+HELP_DESCRIPTION = """\
+Squash fixup! commits into their targets and route misplaced hunks.
+"""
+
+
+class SquashError(RuntimeError):
+    """Raised when a safe rewrite cannot be completed."""
+
+
+@dataclass(frozen=True)
+class Commit:
+    """The parts of a commit that the rewrite needs."""
+
+    sha: str
+    tree: str
+    parents: tuple[str, ...]
+    author_name: str
+    author_email: str
+    author_date: str
+    committer_name: str
+    committer_email: str
+    committer_date: str
+    message: str
+    signed: bool
+
+    @property
+    def short(self) -> str:
+        """Return the abbreviated SHA."""
+        return self.sha[:SHORT_SHA_LEN]
+
+    @property
+    def subject(self) -> str:
+        """Return the first line of the commit message."""
+        return self.message.splitlines()[0] if self.message else ""
+
+    @property
+    def is_fixup(self) -> bool:
+        """Return whether the subject asks autosquash to fold this commit."""
+        return self.subject.startswith(FIXUP_PREFIX)
+
+    @property
+    def fixup_subject(self) -> str:
+        """Return the subject this fixup names, without the prefix."""
+        return self.subject[len(FIXUP_PREFIX) :]
+
+
+@dataclass
+class Hunk:
+    """One text hunk from a fixup commit."""
+
+    commit: Commit
+    path: str
+    file_header: str
+    header: str
+    body: str
+    old_start: int
+    old_len: int
+    new_start: int
+    new_len: int
+    stated_group: str = ""
+    proposed_group: str = ""
+    owner_group: str = ""
+    reason: str = ""
+    index: int = 0
+
+    @property
+    def patch(self) -> str:
+        """Return a standalone patch for this hunk."""
+        return strip_index(self.file_header) + self.header + self.body
+
+    @property
+    def display_header(self) -> str:
+        """Return the hunk header without the trailing newline."""
+        return self.header.rstrip("\n")
+
+    @property
+    def change_old_line(self) -> int:
+        """Return the old-file line where this hunk's first change sits."""
+        old_line = self.old_start
+        for line in self.body.splitlines():
+            if line.startswith(" "):
+                old_line += 1
+            elif line.startswith("-"):
+                return old_line
+            elif line.startswith("+"):
+                return max(old_line - 1, 1)
+        return max(old_line, 1)
+
+
+@dataclass
+class FilePatch:
+    """A file's diff inside one fixup commit."""
+
+    path: str
+    header: str
+    hunks: list[Hunk] = field(default_factory=list)
+    binary: bool = False
+    mode_only: bool = False
+    new_file: bool = False
+    deleted_file: bool = False
+
+    @property
+    def restricted(self) -> bool:
+        """Return whether the file cannot be split hunk by hunk."""
+        return self.binary or self.mode_only or self.new_file or self.deleted_file
+
+
+@dataclass
+class Group:
+    """A target commit and the fixups that belong to it."""
+
+    target: Commit
+    fixups: list[Commit] = field(default_factory=list)
+    paths: set[str] = field(default_factory=set)
+    index: int = 0
+
+    @property
+    def label(self) -> str:
+        """Return the one-based label shown to the user."""
+        return f"g{self.index}"
+
+    @property
+    def signed(self) -> bool:
+        """Return whether the target or any fixup carried a signature."""
+        return self.target.signed or any(fixup.signed for fixup in self.fixups)
+
+
+@dataclass
+class Plan:
+    """The complete rewrite plan."""
+
+    base: Commit
+    head: Commit
+    commits: list[Commit]
+    groups: dict[str, Group]
+    group_order: list[str]
+    hunks: list[Hunk]
+    unrelated: list[Commit]
+    sha_to_group: dict[str, str | None]
+    restricted: set[str]
+
+    @property
+    def commit_by_sha(self) -> dict[str, Commit]:
+        """Return commits keyed by SHA."""
+        return {commit.sha: commit for commit in self.commits}
+
+    def group_label(self, sha: str) -> str:
+        """Return the label for a group SHA."""
+        group = self.groups.get(sha)
+        return group.label if group else sha[:SHORT_SHA_LEN]
+
+    def hunk_label(self, hunk: Hunk) -> str:
+        """Return the label for a hunk."""
+        return f"h{hunk.index}"
+
+    @property
+    def misrouted(self) -> list[Hunk]:
+        """Return hunks whose proposed owner differs from their stated target."""
+        return [hunk for hunk in self.hunks if hunk.owner_group != hunk.stated_group]
+
+
+@dataclass(frozen=True)
+class TempCommit:
+    """A commit in the corrected temporary history."""
+
+    sha: str
+    kind: str
+    group: str | None
+    original_index: int
+    original_sha: str
+    split_index: int = 0
+
+
+def git(
+    args: Sequence[str],
+    *,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git command and capture its output."""
+    command = ["git", *args]
+    LOG.debug("$ %s", shlex.join(command))
+    result = subprocess.run(
+        command,
+        input=input_text,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        detail = result.stderr.strip() or f"{shlex.join(command)} failed"
+        raise SquashError(detail)
+    return result
+
+
+def resolve(revision: str) -> str:
+    """Resolve a revision to a full commit SHA."""
+    result = git(
+        ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SquashError(f"not a commit: {revision}")
+    return result.stdout.strip()
+
+
+def tree_of(revision: str) -> str:
+    """Return the tree SHA recorded by *revision*."""
+    return git(["rev-parse", f"{revision}^{{tree}}"]).stdout.strip()
+
+
+def parse_identity(line: str, role: str) -> tuple[str, str, str]:
+    """Split an author or committer line into name, email, and date."""
+    if "> " not in line:
+        raise SquashError(f"cannot parse {role} line: {line!r}")
+
+    name_email, date = line.rsplit("> ", 1)
+    if " <" not in name_email:
+        raise SquashError(f"cannot parse {role} name and email: {name_email!r}")
+    name, email = name_email.rsplit(" <", 1)
+    if not AUTHOR_DATE_RE.fullmatch(date):
+        raise SquashError(f"cannot parse {role} date: {date!r}")
+    return name, email, date
+
+
+def parse_raw_commit(raw: str, sha: str = "") -> Commit:
+    """Parse output from ``git cat-file commit``."""
+    header, separator, message = raw.partition("\n\n")
+    if not separator:
+        raise SquashError("commit object has no message separator")
+
+    tree = ""
+    parents: list[str] = []
+    author_line = ""
+    committer_line = ""
+    signed = False
+    for line in header.splitlines():
+        if line.startswith("tree "):
+            tree = line[5:]
+        elif line.startswith("parent "):
+            parents.append(line[7:])
+        elif line.startswith("author "):
+            author_line = line[7:]
+        elif line.startswith("committer "):
+            committer_line = line[10:]
+        elif line.startswith("gpgsig"):
+            signed = True
+
+    if not tree or not author_line or not committer_line:
+        raise SquashError("commit object is missing its tree, author, or committer")
+
+    author_name, author_email, author_date = parse_identity(author_line, "author")
+    committer_name, committer_email, committer_date = parse_identity(
+        committer_line, "committer"
+    )
+
+    return Commit(
+        sha=sha,
+        tree=tree,
+        parents=tuple(parents),
+        author_name=author_name,
+        author_email=author_email,
+        author_date=author_date,
+        committer_name=committer_name,
+        committer_email=committer_email,
+        committer_date=committer_date,
+        message=message,
+        signed=signed,
+    )
+
+
+def commit_metadata(revision: str) -> Commit:
+    """Read the tree, parents, author, committer, and message of a commit."""
+    sha = resolve(revision)
+    raw = git(["cat-file", "commit", sha]).stdout
+    return parse_raw_commit(raw, sha)
+
+
+def is_ancestor(ancestor: str, descendant: str) -> bool:
+    """Return whether *ancestor* is in the history of *descendant*."""
+    result = git(["merge-base", "--is-ancestor", ancestor, descendant], check=False)
+    return result.returncode == 0
+
+
+def ref_exists(ref: str) -> bool:
+    """Return whether a fully qualified ref exists."""
+    result = git(["show-ref", "--verify", "--quiet", ref], check=False)
+    return result.returncode == 0
+
+
+def unique_branch_name(base: str, *, now: float | None = None) -> str:
+    """Return an unused branch name starting with *base*."""
+    if not ref_exists(f"refs/heads/{base}"):
+        return base
+
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    candidate = f"{base}-{stamp}"
+    suffix = 2
+    while ref_exists(f"refs/heads/{candidate}"):
+        candidate = f"{base}-{stamp}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def ensure_repo() -> None:
+    """Fail unless the current directory is inside a Git worktree."""
+    result = git(["rev-parse", "--is-inside-work-tree"], check=False)
+    if result.returncode != 0 or result.stdout.strip() != "true":
+        raise SquashError("not inside a Git worktree")
+
+
+def ensure_clean() -> None:
+    """Fail if tracked files have staged or unstaged changes."""
+    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
+    if status.strip():
+        raise SquashError(
+            "worktree has staged or unstaged changes; commit or stash them first"
+        )
+
+    git_dir = Path(git(["rev-parse", "--git-dir"]).stdout.strip())
+    for marker in (
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ):
+        if (git_dir / marker).exists():
+            raise SquashError(f"{marker} is in progress; finish it first")
+
+
+def split_nul(output: str) -> list[str]:
+    """Split NUL-delimited git path output."""
+    return [item for item in output.split("\0") if item]
+
+
+def diff_paths(parent: str, commit: str) -> list[str]:
+    """Return the paths changed by *commit* relative to *parent*."""
+    output = git(
+        [
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            "-z",
+            parent,
+            commit,
+        ]
+    ).stdout
+    return split_nul(output)
+
+
+def tree_paths(tree: str) -> list[str]:
+    """Return every path in *tree*."""
+    output = git(["ls-tree", "-r", "-z", "--name-only", tree]).stdout
+    return split_nul(output)
+
+
+def commit_paths(commit: Commit) -> set[str]:
+    """Return the paths touched by *commit*."""
+    parent = commit.parents[0] if commit.parents else None
+    if parent is None:
+        return set(tree_paths(commit.tree))
+    return set(diff_paths(parent, commit.sha))
+
+
+def file_lines(revision: str, path: str) -> list[str] | None:
+    """Return the lines of *path* at *revision*, or None if it is absent."""
+    result = git(["show", f"{revision}:{path}"], check=False)
+    if result.returncode != 0:
+        return None
+    return result.stdout.splitlines()
+
+
+def strip_index(header: str) -> str:
+    """Drop the blob-hash line, which goes stale after a partial apply."""
+    return "".join(
+        line
+        for line in header.splitlines(keepends=True)
+        if not line.startswith("index ")
+    )
+
+
+def parse_file_patch(commit: Commit, path: str, parent: str) -> FilePatch:
+    """Parse one file's diff from a fixup commit."""
+    text = git(
+        [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--unified=3",
+            parent,
+            commit.sha,
+            "--",
+            path,
+        ]
+    ).stdout
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        return FilePatch(path=path, header="")
+
+    binary = any(
+        "Binary files " in line or "GIT binary patch" in line for line in lines
+    )
+    if binary:
+        return FilePatch(path=path, header=text, binary=True)
+
+    new_file = any(line.startswith("new file mode ") for line in lines)
+    deleted_file = any(line.startswith("deleted file mode ") for line in lines)
+    starts = [index for index, line in enumerate(lines) if line.startswith("@@")]
+    if not starts:
+        return FilePatch(
+            path=path,
+            header=text,
+            mode_only=True,
+            new_file=new_file,
+            deleted_file=deleted_file,
+        )
+
+    header = "".join(lines[: starts[0]])
+    hunks: list[Hunk] = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        block = lines[start:end]
+        match = HUNK_RE.match(block[0].rstrip("\n"))
+        if match is None:
+            raise SquashError(f"cannot parse hunk header in {path}: {block[0]!r}")
+        hunks.append(
+            Hunk(
+                commit=commit,
+                path=path,
+                file_header=header,
+                header=block[0],
+                body="".join(block[1:]),
+                old_start=int(match.group(1)),
+                old_len=int(match.group(2) or "1"),
+                new_start=int(match.group(3)),
+                new_len=int(match.group(4) or "1"),
+            )
+        )
+    return FilePatch(
+        path=path,
+        header=header,
+        hunks=hunks,
+        new_file=new_file,
+        deleted_file=deleted_file,
+    )
+
+
+def blame_groups(
+    parent: str,
+    path: str,
+    start: int,
+    end: int,
+    sha_to_group: dict[str, str | None],
+) -> list[str]:
+    """Return the groups that own the parent lines *start*..*end*."""
+    result = git(
+        ["blame", "--porcelain", "-L", f"{start},{end}", parent, "--", path],
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+
+    owners: list[str] = []
+    for line in result.stdout.splitlines():
+        if not line or line.startswith("\t"):
+            continue
+        fields = line.split(" ", 3)
+        if len(fields) < 3:
+            continue
+        sha = fields[0].lstrip("^")
+        if len(sha) != 40 or not all(char in "0123456789abcdef" for char in sha):
+            continue
+        group = sha_to_group.get(sha)
+        if group is not None:
+            owners.append(group)
+    return owners
+
+
+def nearest_heading_line(lines: list[str], old_start: int) -> int | None:
+    """Return the one-based line number of the nearest heading above a hunk."""
+    limit = min(max(old_start, 1), len(lines))
+    for line_number in range(limit, 0, -1):
+        if lines[line_number - 1].lstrip().startswith("#"):
+            return line_number
+    return None
+
+
+def old_lines_for_blame(
+    lines: list[str] | None, old_start: int, old_len: int
+) -> list[int]:
+    """Return pre-image line numbers to blame for a hunk."""
+    if not lines:
+        return []
+    if old_len > 0:
+        return list(range(old_start, old_start + old_len))
+    candidates = [old_start - 1, old_start]
+    return [line for line in candidates if 1 <= line <= len(lines)]
+
+
+def propose_owner(
+    hunk: Hunk,
+    stated_group: str,
+    groups: dict[str, Group],
+    sha_to_group: dict[str, str | None],
+    parent: str,
+) -> tuple[str, str]:
+    """Choose the group that most likely owns *hunk*."""
+    path_groups = {sha for sha, group in groups.items() if hunk.path in group.paths}
+    if len(path_groups) == 1:
+        owner = next(iter(path_groups))
+        return owner, f"path only touched by {groups[owner].label}"
+
+    lines = file_lines(parent, hunk.path)
+    if hunk.path.lower().endswith((".md", ".markdown")) and lines:
+        heading = nearest_heading_line(lines, hunk.change_old_line)
+        if heading is not None:
+            owners = blame_groups(parent, hunk.path, heading, heading, sha_to_group)
+            if owners:
+                owner = Counter(owners).most_common(1)[0][0]
+                return owner, f"nearest heading owned by {groups[owner].label}"
+
+    line_numbers = old_lines_for_blame(lines, hunk.old_start, hunk.old_len)
+    owners: Counter[str] = Counter()
+    for line_number in line_numbers:
+        owners.update(
+            blame_groups(parent, hunk.path, line_number, line_number, sha_to_group)
+        )
+    if owners:
+        owner, count = owners.most_common(1)[0]
+        noun = "line" if count == 1 else "lines"
+        return owner, f"blame: {count} {noun} from {groups[owner].label}"
+
+    return stated_group, "no ownership signal; kept with stated target"
+
+
+def build_plan(base_revision: str) -> Plan:
+    """Read the range and decide where every fixup hunk belongs."""
+    ensure_repo()
+    base = commit_metadata(base_revision)
+    head = commit_metadata("HEAD")
+    if not is_ancestor(base.sha, head.sha):
+        raise SquashError(f"base {base.short} is not an ancestor of HEAD")
+
+    shas = git(
+        ["rev-list", "--first-parent", "--reverse", f"{base.sha}..{head.sha}"]
+    ).stdout.split()
+    all_shas = git(["rev-list", "--reverse", f"{base.sha}..{head.sha}"]).stdout.split()
+    if shas != all_shas:
+        raise SquashError("history is not linear; merge commits are not supported")
+
+    commits = [commit_metadata(sha) for sha in shas]
+    for commit in commits:
+        if len(commit.parents) > 1:
+            raise SquashError(f"commit {commit.short} is a merge commit; not supported")
+
+    by_subject: dict[str, list[Commit]] = {}
+    for commit in commits:
+        if not commit.is_fixup:
+            by_subject.setdefault(commit.subject, []).append(commit)
+
+    groups: dict[str, Group] = {}
+    fixup_target: dict[str, str] = {}
+    for commit in commits:
+        if not commit.is_fixup:
+            continue
+        candidates = by_subject.get(commit.fixup_subject, [])
+        if not candidates:
+            raise SquashError(
+                f"{commit.short} targets {commit.fixup_subject!r}, which is not "
+                f"in {base.short}..{head.short}; pass a lower BASE"
+            )
+        if len(candidates) > 1:
+            raise SquashError(
+                f"{commit.short} targets an ambiguous subject "
+                f"({len(candidates)} commits): {commit.fixup_subject!r}"
+            )
+        target = candidates[0]
+        fixup_target[commit.sha] = target.sha
+        groups.setdefault(target.sha, Group(target=target)).fixups.append(commit)
+
+    group_order = [commit.sha for commit in commits if commit.sha in groups]
+    for index, sha in enumerate(group_order, start=1):
+        groups[sha].index = index
+        groups[sha].paths = commit_paths(groups[sha].target)
+        for fixup in groups[sha].fixups:
+            groups[sha].paths |= commit_paths(fixup)
+
+    sha_to_group: dict[str, str | None] = {}
+    for commit in commits:
+        if commit.sha in fixup_target:
+            sha_to_group[commit.sha] = fixup_target[commit.sha]
+        elif commit.sha in groups:
+            sha_to_group[commit.sha] = commit.sha
+        else:
+            sha_to_group[commit.sha] = None
+
+    hunks: list[Hunk] = []
+    restricted: set[str] = set()
+    for commit in commits:
+        if not commit.is_fixup:
+            continue
+        stated_group = fixup_target[commit.sha]
+        parent = commit.parents[0] if commit.parents else None
+        if parent is None:
+            raise SquashError(f"fixup {commit.short} is a root commit")
+
+        commit_hunks: list[Hunk] = []
+        commit_restricted = False
+        for path in diff_paths(parent, commit.sha):
+            file_patch = parse_file_patch(commit, path, parent)
+            if file_patch.restricted:
+                commit_restricted = True
+            for hunk in file_patch.hunks:
+                owner, reason = propose_owner(
+                    hunk, stated_group, groups, sha_to_group, parent
+                )
+                hunk.stated_group = stated_group
+                hunk.proposed_group = owner
+                hunk.owner_group = owner
+                hunk.reason = reason
+                commit_hunks.append(hunk)
+            if file_patch.restricted and file_patch.hunks:
+                owner = file_patch.hunks[0].owner_group
+                reason = "whole new/deleted/binary file kept together"
+                for hunk in file_patch.hunks:
+                    hunk.proposed_group = owner
+                    hunk.owner_group = owner
+                    hunk.reason = reason
+        if commit_restricted and any(
+            hunk.owner_group != stated_group for hunk in commit_hunks
+        ):
+            restricted.add(commit.sha)
+        hunks.extend(commit_hunks)
+
+    for index, hunk in enumerate(hunks, start=1):
+        hunk.index = index
+
+    unrelated = [
+        commit for commit in commits if not commit.is_fixup and commit.sha not in groups
+    ]
+    return Plan(
+        base=base,
+        head=head,
+        commits=commits,
+        groups=groups,
+        group_order=group_order,
+        hunks=hunks,
+        unrelated=unrelated,
+        sha_to_group=sha_to_group,
+        restricted=restricted,
+    )
+
+
+def hunk_summary(hunk: Hunk) -> str:
+    """Return the changed lines of a hunk, abbreviated for the table."""
+    changed = [
+        line
+        for line in hunk.body.splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    ]
+    text = " / ".join(line.strip() for line in changed[:2])
+    if len(changed) > 2:
+        text += " / ..."
+    if len(text) > 72:
+        text = text[:69] + "..."
+    return text
+
+
+def print_plan(plan: Plan, *, show_hunks: bool = True, all_hunks: bool = False) -> None:
+    """Print the groups, fixups, and hunk ownership table."""
+    print(f"Base {plan.base.short} {plan.base.subject}")
+    print(f"Head {plan.head.short} {plan.head.subject}")
+    if not plan.groups:
+        print()
+        print("No fixup! commits in the range.")
+        return
+
+    print()
+    print(f"Groups ({len(plan.groups)}):")
+    for sha in plan.group_order:
+        group = plan.groups[sha]
+        print(f"  {group.label}  {group.target.short}  {group.target.subject}")
+        for fixup in group.fixups:
+            print(f"       {fixup.short}  {fixup.subject}")
+
+    if not show_hunks:
+        return
+
+    hunks = plan.hunks if all_hunks else plan.misrouted
+    if hunks:
+        label = "Hunks" if all_hunks else "Misplaced hunks"
+        print()
+        print(f"{label} ({len(hunks)}):")
+        for hunk in hunks:
+            stated = plan.group_label(hunk.stated_group)
+            owner = plan.group_label(hunk.owner_group)
+            flag = "MOVE" if hunk.owner_group != hunk.stated_group else "ok"
+            print(f"  {plan.hunk_label(hunk)}  {hunk.commit.short}  {hunk.path}")
+            print(f"      {hunk.display_header}")
+            print(f"      stated {stated}  owner {owner}  {flag}  ({hunk.reason})")
+            summary = hunk_summary(hunk)
+            if summary:
+                print(f"      {summary}")
+
+    misrouted = len(plan.misrouted)
+    if not all_hunks and len(plan.hunks) > misrouted:
+        print()
+        print(
+            f"{len(plan.hunks) - misrouted} hunk(s) already owned correctly; use -v to list them."
+        )
+    print()
+    print(
+        f"{len(plan.groups)} group(s), {len(plan.hunks)} hunk(s), "
+        f"{misrouted} misplaced."
+    )
+    if plan.restricted:
+        names = ", ".join(short for short in sorted(plan.restricted))
+        print(
+            "warning: new/deleted/binary files in "
+            f"{names}; splitting those fixups is not supported."
+        )
+
+
+def render_todo(plan: Plan) -> str:
+    """Render the editable hunk assignment file."""
+    lines: list[str] = []
+    lines.append("# git-squash-fixups hunk plan")
+    lines.append("#")
+    lines.append("# Groups:")
+    for sha in plan.group_order:
+        group = plan.groups[sha]
+        lines.append(f"#   {group.label}  {group.target.short}  {group.target.subject}")
+    lines.append("#")
+    lines.append("# Each hunk line is:  <hunk> <group>")
+    lines.append("# Change <group> to reassign the hunk.")
+    lines.append(
+        "# Delete all hunk lines to abort. Lines beginning with # are ignored."
+    )
+    current_commit = ""
+    for hunk in plan.hunks:
+        if hunk.commit.sha != current_commit:
+            current_commit = hunk.commit.sha
+            lines.append("#")
+            lines.append(f"# {hunk.commit.short}  {hunk.commit.subject}")
+        stated = plan.group_label(hunk.stated_group)
+        owner = plan.group_label(hunk.owner_group)
+        proposed = plan.group_label(hunk.proposed_group)
+        flag = "MOVE" if hunk.owner_group != hunk.stated_group else "ok"
+        lines.append(f"# {plan.hunk_label(hunk)}  {hunk.path}  {hunk.display_header}")
+        lines.append(
+            f"#     stated {stated}  proposed {proposed}  current {owner}  {flag}"
+        )
+        summary = hunk_summary(hunk)
+        if summary:
+            lines.append(f"#     {summary}")
+        if hunk.owner_group != hunk.stated_group:
+            for line in (hunk.header + hunk.body).splitlines():
+                lines.append(f"#   {line}")
+        lines.append(f"{plan.hunk_label(hunk)} {owner}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def parse_todo(text: str, plan: Plan) -> dict[str, str]:
+    """Parse hunk-to-group assignments from the edited file."""
+    hunk_by_label = {plan.hunk_label(hunk): hunk for hunk in plan.hunks}
+    group_by_label = {group.label: group for group in plan.groups.values()}
+    assignments: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split()
+        if len(parts) != 2:
+            raise SquashError(f"line {number}: expected '<hunk> <group>', got {line!r}")
+        hunk_label, group_label = parts
+        if hunk_label not in hunk_by_label:
+            raise SquashError(f"line {number}: unknown hunk {hunk_label!r}")
+        group = group_by_label.get(group_label)
+        if group is None:
+            raise SquashError(f"line {number}: unknown group {group_label!r}")
+        if hunk_label in assignments:
+            raise SquashError(f"line {number}: duplicate hunk {hunk_label!r}")
+        assignments[hunk_label] = group.target.sha
+
+    if not assignments:
+        return {}
+    missing = [label for label in hunk_by_label if label not in assignments]
+    if missing:
+        raise SquashError("todo is missing hunks: " + ", ".join(missing))
+    return assignments
+
+
+def open_editor(path: Path) -> None:
+    """Open *path* in the editor git would use."""
+    editor = git(["var", "GIT_EDITOR"], check=False).stdout.strip()
+    if not editor:
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    command = f"{editor} {shlex.quote(str(path))}"
+    LOG.debug("$ %s", command)
+    result = subprocess.run(command, shell=True, check=False)
+    if result.returncode != 0:
+        raise SquashError(
+            f"editor exited with status {result.returncode}; nothing changed"
+        )
+
+
+def edit_assignments(plan: Plan) -> bool:
+    """Open the hunk assignment file and apply the edited owners."""
+    if not plan.hunks:
+        return True
+    handle, name = tempfile.mkstemp(
+        prefix="squash-fixups-plan-", suffix=".txt", text=True
+    )
+    path = Path(name)
+    with os.fdopen(handle, "w") as stream:
+        stream.write(render_todo(plan))
+    try:
+        while True:
+            open_editor(path)
+            text = path.read_text()
+            try:
+                assignments = parse_todo(text, plan)
+            except SquashError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                if not sys.stdin.isatty():
+                    raise
+                answer = input("Re-edit? [Y/n] ")
+                if answer.strip().lower() in {"n", "no"}:
+                    raise
+                continue
+            if not assignments:
+                return False
+            for hunk in plan.hunks:
+                group_sha = assignments[plan.hunk_label(hunk)]
+                if group_sha != hunk.owner_group:
+                    hunk.reason = "assigned in the todo editor"
+                hunk.owner_group = group_sha
+            return True
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def warn_assignments(plan: Plan) -> None:
+    """Warn about hunks assigned to a group that never touched their path."""
+    for hunk in plan.hunks:
+        group = plan.groups.get(hunk.owner_group)
+        if group is not None and hunk.path not in group.paths:
+            print(
+                f"warning: {plan.hunk_label(hunk)} is assigned to {group.label}, "
+                f"which does not touch {hunk.path}; the rebase may conflict",
+                file=sys.stderr,
+            )
+
+
+def apply_hunk_to_index(hunk: Hunk, env: dict[str, str]) -> None:
+    """Apply one hunk to the temporary index."""
+    result = git(
+        ["apply", "--cached", "--whitespace=nowarn", "-"],
+        input_text=hunk.patch,
+        env=env,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SquashError(
+            f"could not apply h{hunk.index} ({hunk.path}):\n{result.stderr.strip()}"
+        )
+
+
+def create_temp_commit(
+    metadata: Commit,
+    tree: str,
+    parent: str | None,
+    *,
+    message: str | None = None,
+) -> str:
+    """Create a temporary commit with the metadata of *metadata*."""
+    args = ["commit-tree", tree]
+    if parent is not None:
+        args.extend(["-p", parent])
+    args.extend(["-F", "-"])
+
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = metadata.author_name
+    env["GIT_AUTHOR_EMAIL"] = metadata.author_email
+    env["GIT_AUTHOR_DATE"] = metadata.author_date
+    env["GIT_COMMITTER_NAME"] = metadata.committer_name
+    env["GIT_COMMITTER_EMAIL"] = metadata.committer_email
+    env["GIT_COMMITTER_DATE"] = metadata.committer_date
+
+    result = git(
+        args,
+        input_text=message if message is not None else metadata.message,
+        env=env,
+    )
+    sha = result.stdout.strip()
+    if not sha:
+        raise SquashError("git commit-tree produced no commit")
+    return sha
+
+
+def build_temp_history(plan: Plan) -> tuple[str, list[TempCommit]]:
+    """Create a copy of the range with misplaced hunks split into fixups."""
+    handle, name = tempfile.mkstemp(prefix="squash-fixups-index-")
+    os.close(handle)
+    index_path = Path(name)
+    env = os.environ.copy()
+    env["GIT_INDEX_FILE"] = str(index_path)
+
+    hunks_by_commit: dict[str, list[Hunk]] = defaultdict(list)
+    for hunk in plan.hunks:
+        hunks_by_commit[hunk.commit.sha].append(hunk)
+
+    temp_commits: list[TempCommit] = []
+    previous = plan.base.sha
+    try:
+        for original_index, commit in enumerate(plan.commits):
+            commit_hunks = hunks_by_commit.get(commit.sha, [])
+            needs_split = any(
+                hunk.owner_group != hunk.stated_group for hunk in commit_hunks
+            )
+            if needs_split:
+                if commit.sha in plan.restricted:
+                    raise SquashError(
+                        f"fixup {commit.short} has a new/deleted/binary file and "
+                        "needs hunk reassignment; not supported"
+                    )
+                git(["read-tree", tree_of(previous)], env=env)
+                pending_owner: str | None = None
+                split_index = 0
+                for hunk in commit_hunks:
+                    if pending_owner is not None and hunk.owner_group != pending_owner:
+                        tree = git(["write-tree"], env=env).stdout.strip()
+                        message = (
+                            f"{FIXUP_PREFIX}"
+                            f"{plan.groups[pending_owner].target.subject}\n"
+                        )
+                        sha = create_temp_commit(
+                            commit, tree, previous, message=message
+                        )
+                        temp_commits.append(
+                            TempCommit(
+                                sha=sha,
+                                kind="fixup",
+                                group=pending_owner,
+                                original_index=original_index,
+                                original_sha=commit.sha,
+                                split_index=split_index,
+                            )
+                        )
+                        split_index += 1
+                        previous = sha
+                        pending_owner = None
+                    apply_hunk_to_index(hunk, env)
+                    if pending_owner is None:
+                        pending_owner = hunk.owner_group
+
+                if pending_owner is not None:
+                    tree = git(["write-tree"], env=env).stdout.strip()
+                    if tree != commit.tree:
+                        raise SquashError(
+                            f"rebuilt tree for {commit.short} does not match "
+                            "the original; cannot split this fixup safely"
+                        )
+                    message = (
+                        f"{FIXUP_PREFIX}{plan.groups[pending_owner].target.subject}\n"
+                    )
+                    sha = create_temp_commit(commit, tree, previous, message=message)
+                    temp_commits.append(
+                        TempCommit(
+                            sha=sha,
+                            kind="fixup",
+                            group=pending_owner,
+                            original_index=original_index,
+                            original_sha=commit.sha,
+                            split_index=split_index,
+                        )
+                    )
+                    previous = sha
+            else:
+                sha = create_temp_commit(commit, commit.tree, previous)
+                if commit.sha in plan.groups:
+                    kind = "target"
+                    group = commit.sha
+                elif commit.is_fixup:
+                    kind = "fixup"
+                    group = plan.sha_to_group[commit.sha]
+                else:
+                    kind = "unrelated"
+                    group = None
+                temp_commits.append(
+                    TempCommit(
+                        sha=sha,
+                        kind=kind,
+                        group=group,
+                        original_index=original_index,
+                        original_sha=commit.sha,
+                    )
+                )
+                previous = sha
+        return previous, temp_commits
+    finally:
+        index_path.unlink(missing_ok=True)
+
+
+def should_sign(commit: Commit, mode: str) -> bool:
+    """Return whether a rewritten commit should be signed."""
+    if mode == "all":
+        return True
+    if mode == "none":
+        return False
+    return commit.signed
+
+
+def should_sign_group(group: Group, mode: str) -> bool:
+    """Return whether a squashed group should be signed."""
+    if mode == "all":
+        return True
+    if mode == "none":
+        return False
+    return group.signed
+
+
+def build_todo(plan: Plan, temp_commits: list[TempCommit], sign_mode: str) -> str:
+    """Build the rebase todo for the corrected history."""
+    original = plan.commit_by_sha
+    unrelated = [item for item in temp_commits if item.kind == "unrelated"]
+    targets = {item.group: item for item in temp_commits if item.kind == "target"}
+    fixups: dict[str, list[TempCommit]] = defaultdict(list)
+    for item in temp_commits:
+        if item.kind == "fixup" and item.group is not None:
+            fixups[item.group].append(item)
+
+    lines: list[str] = []
+    for item in unrelated:
+        lines.append(f"pick {item.sha}")
+        if should_sign(original[item.original_sha], sign_mode):
+            lines.append(EXEC_SIGN)
+
+    for group_sha in plan.group_order:
+        target = targets.get(group_sha)
+        if target is None:
+            raise SquashError(f"internal error: missing target for {group_sha}")
+        lines.append(f"pick {target.sha}")
+        group_fixups = sorted(
+            fixups[group_sha], key=lambda item: (item.original_index, item.split_index)
+        )
+        for item in group_fixups:
+            lines.append(f"fixup {item.sha}")
+        if should_sign_group(plan.groups[group_sha], sign_mode):
+            lines.append(EXEC_SIGN)
+    return "\n".join(lines) + "\n"
+
+
+def run_rebase(plan: Plan, temp_commits: list[TempCommit], sign_mode: str) -> str:
+    """Rebase the temporary branch with the generated todo."""
+    todo = build_todo(plan, temp_commits, sign_mode)
+    handle, name = tempfile.mkstemp(prefix="squash-fixups-todo-", text=True)
+    todo_path = Path(name)
+    with os.fdopen(handle, "w") as stream:
+        stream.write(todo)
+
+    env = os.environ.copy()
+    env["GIT_SEQUENCE_EDITOR"] = f"cp {shlex.quote(str(todo_path))}"
+    env["GIT_EDITOR"] = "true"
+    LOG.debug("rebase todo:\n%s", todo)
+    try:
+        result = git(
+            [
+                "rebase",
+                "--interactive",
+                "--no-gpg-sign",
+                "--no-autostash",
+                plan.base.sha,
+            ],
+            env=env,
+            check=False,
+        )
+        if result.returncode != 0:
+            git(["rebase", "--abort"], check=False)
+            detail = (result.stderr or result.stdout).strip()
+            raise SquashError(
+                "rebase failed; the hunk routing probably needs an interactive "
+                f"adjustment:\n{detail}"
+            )
+        return resolve("HEAD")
+    finally:
+        todo_path.unlink(missing_ok=True)
+
+
+def checkout_original(original_ref: str, original_head: str) -> None:
+    """Check out the branch or detached HEAD that was current before the rewrite."""
+    if original_ref:
+        branch = original_ref.removeprefix("refs/heads/")
+        git(["checkout", "-q", branch])
+    else:
+        git(["checkout", "-q", "--detach", original_head])
+
+
+def apply_plan(plan: Plan, *, backup: bool, sign_mode: str) -> tuple[str, str]:
+    """Rewrite the current branch according to *plan*.
+
+    Returns the new HEAD and the backup branch name (empty without a backup).
+    """
+    ensure_clean()
+    ensure_repo()
+    original_head = resolve("HEAD")
+    if original_head != plan.head.sha:
+        raise SquashError("HEAD moved while the plan was being prepared")
+
+    original_ref = git(["symbolic-ref", "-q", "HEAD"], check=False).stdout.strip()
+    temp_head, temp_commits = build_temp_history(plan)
+    temp_branch = unique_branch_name(f"{TMP_PREFIX}-{plan.head.short}")
+    git(["branch", temp_branch, temp_head])
+
+    backup_name = ""
+    if backup:
+        backup_name = unique_branch_name(f"{BACKUP_PREFIX}-{plan.head.short}")
+        git(["branch", backup_name, original_head])
+
+    try:
+        git(["checkout", "-q", temp_branch])
+        new_head = run_rebase(plan, temp_commits, sign_mode)
+
+        if tree_of(new_head) != plan.head.tree:
+            raise SquashError(
+                "rewritten tree does not match the original HEAD tree; "
+                "not moving the branch"
+            )
+        subjects = git(
+            ["log", "--format=%s", f"{plan.base.sha}..{new_head}"]
+        ).stdout.splitlines()
+        remaining = [
+            subject for subject in subjects if subject.startswith(FIXUP_PREFIX)
+        ]
+        if remaining:
+            raise SquashError(
+                "fixup commits remain after the rewrite: " + ", ".join(remaining)
+            )
+
+        checkout_original(original_ref, original_head)
+        git(["reset", "-q", "--hard", new_head])
+        return new_head, backup_name
+    finally:
+        if ref_exists(f"refs/heads/{temp_branch}"):
+            current = git(
+                ["symbolic-ref", "-q", "--short", "HEAD"], check=False
+            ).stdout.strip()
+            if current == temp_branch:
+                checkout_original(original_ref, original_head)
+            git(["branch", "-D", temp_branch], check=False)
+
+
+def default_base() -> str:
+    """Return the upstream commit when no base was given."""
+    result = git(
+        ["rev-parse", "--verify", "--end-of-options", "@{upstream}^{commit}"],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SquashError("no BASE given and the current branch has no upstream")
+    return result.stdout.strip()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=HELP_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "The default base is @{upstream}. A backup branch is created unless\n"
+            "--no-backup. Undo with: git reset --hard <backup-branch>"
+        ),
+    )
+    parser.add_argument(
+        "base",
+        nargs="?",
+        default=None,
+        help="oldest commit to rewrite (default: @{upstream})",
+    )
+    parser.add_argument(
+        "--apply",
+        "-a",
+        action="store_true",
+        help="rewrite history after printing the plan",
+    )
+    parser.add_argument(
+        "--dry-run",
+        "-n",
+        action="store_true",
+        help="print the plan without rewriting (the default)",
+    )
+    parser.add_argument(
+        "--interactive",
+        "-i",
+        action="store_true",
+        help="open the hunk assignment file in your editor before rewriting",
+    )
+    parser.add_argument(
+        "--sign",
+        nargs="?",
+        const="all",
+        default="auto",
+        choices=["auto", "all", "none"],
+        help=(
+            "sign rewritten commits: auto re-signs commits that were signed, "
+            "all signs every rewritten commit, none disables signing "
+            "(default: auto; bare --sign means all)"
+        ),
+    )
+    parser.add_argument(
+        "--no-sign",
+        action="store_const",
+        const="none",
+        dest="sign",
+        help="do not sign rewritten commits",
+    )
+    parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="do not prompt for confirmation",
+    )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="do not create a backup branch",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="count",
+        default=0,
+        help="log more detail; repeat for git commands",
+    )
+    return parser
+
+
+def configure_logging(verbosity: int) -> None:
+    """Apply the requested logging level."""
+    if verbosity >= 2:
+        level = logging.DEBUG
+    elif verbosity == 1:
+        level = logging.INFO
+    else:
+        level = logging.WARNING
+    logging.basicConfig(level=level, format="%(message)s", force=True)
+
+
+def confirm() -> bool:
+    """Ask before rewriting history."""
+    if not sys.stdin.isatty():
+        raise SquashError(
+            "refusing to rewrite history without --yes when stdin is not a terminal"
+        )
+    try:
+        answer = input("Proceed? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command-line interface."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    configure_logging(args.verbose)
+
+    if args.apply and args.dry_run:
+        parser.error("--apply and --dry-run are mutually exclusive")
+
+    try:
+        base = args.base or default_base()
+        plan = build_plan(base)
+        print_plan(plan, all_hunks=args.verbose >= 1)
+
+        if not plan.hunks:
+            return 0
+
+        if args.interactive:
+            if not sys.stdin.isatty():
+                raise SquashError("--interactive requires a terminal")
+            print()
+            if not edit_assignments(plan):
+                print("Aborted; nothing changed.")
+                return 0
+            warn_assignments(plan)
+            print()
+            print_plan(plan, all_hunks=args.verbose >= 1)
+            if args.dry_run:
+                print("Dry run; no changes made.")
+                return 0
+        elif args.dry_run or not args.apply:
+            print("Dry run; no changes made. Pass --apply or -i to rewrite.")
+            return 0
+
+        if not args.interactive and not args.yes and not confirm():
+            print("Aborted; nothing changed.")
+            return 0
+
+        old_head = plan.head.sha
+        new_head, backup_name = apply_plan(
+            plan, backup=not args.no_backup, sign_mode=args.sign
+        )
+        print()
+        print(f"Rewrote {old_head[:SHORT_SHA_LEN]} -> {new_head[:SHORT_SHA_LEN]}")
+        if backup_name:
+            print(f"Backup: {backup_name}")
+            print(f"Undo: git reset --hard {backup_name}")
+        else:
+            print(f"Undo: git reset --hard {old_head}")
+        return 0
+    except (SquashError, OSError) as exc:
+        sys.stdout.flush()
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
