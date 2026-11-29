@@ -133,46 +133,6 @@ afterward. Pass `--no-stay-awake` to skip that. The copied restore file is
 deleted after the restore; pass `--keep-backup` to leave it on shared storage
 for debugging.
 
-## Fast Appium restore
-
-For host-side development loops, `restore_appium.py` drives the same restore
-through Appium's UiAutomator2 driver over adb. It renders the tracked config on
-the host, pushes it to the phone, starts its own Appium server, and selects UI
-elements by text instead of coordinates.
-
-```sh
-npm install -g appium appium-uiautomator2-driver
-appium driver install uiautomator2
-
-uv run tasker/restore_appium.py
-uv run tasker/restore_appium.py path/to/backup.xml
-```
-
-The first session installs the UiAutomator2 server APKs on the phone. Unlock
-the phone and accept the install prompt; MIUI may block it with
-`INSTALL_FAILED_USER_RESTRICTED`. After that, warm restores take a few seconds.
-This path also sets `svc power stayon true` while it runs and restores the
-previous value afterward. Pass `--no-stay-awake` to skip that. Use
-`--appium-url http://127.0.0.1:4723` to reuse a running server and `--udid`
-when more than one adb device is connected.
-
-### Appium helper security
-
-`io.appium.settings` is powerful: it requests SMS, background location,
-Bluetooth, microphone, and settings permissions, and it exports receivers
-without a permission guard. It also starts a foreground service and
-notification listener while active. The script stops the helper processes and
-disables the helper's notification listener and input methods after each run,
-so a reboot will not restart it. To remove all three Appium APKs after a
-development loop, use `--cleanup uninstall`; the next run reinstalls them.
-`--cleanup none` leaves them running. To remove the helpers without restoring
-anything, run `uv run tasker/restore_appium.py --uninstall`. Both forms
-uninstall over adb and report any package that could not be removed.
-
-The UiAutomator2 server APKs are idle when no session is active. Wireless ADB
-is the larger exposure: it grants full shell access, so turn it off when you are
-not developing.
-
 ## Airplane mode automation
 
 The tracked config contains:
