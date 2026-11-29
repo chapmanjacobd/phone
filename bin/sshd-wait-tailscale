@@ -4,6 +4,9 @@
 # does not exist at boot until Tailscale has created its tun interface.
 # After 5 minutes, try anyway; runsv restarts this script if it still fails.
 prefix=/data/data/com.termux/files/usr
+# sshd passes its environment on to login sessions. Keep Termux's bin on PATH
+# even when the service is started from a shell that only has Android's PATH.
+export PATH=$prefix/bin:$PATH
 tailnet_ip=100.114.32.4
 i=0
 while [ "$i" -lt 300 ]; do
