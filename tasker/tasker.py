@@ -501,20 +501,46 @@ def _adb_confirm_import() -> None:
 
 
 def remove_remote(phone: str, remote: str, *, transport: str) -> None:
-    """Delete a temporary file from the phone."""
+    """Delete a temporary file from the phone.
+
+    Tasker creates the shared-storage handoff files, and Android 16 scoped
+    storage can stop Termux from unlinking them. Fall back to ADB for the
+    shared path when SSH deletion is denied. Termux-private paths still have to
+    go through SSH.
+    """
     check_private_remote(remote, transport)
     if transport == "adb":
         _run(["adb", "shell", "rm", "-f", remote])
-    else:
+        return
+    try:
         _run(["ssh", phone, f"rm -f {shlex.quote(remote)}"])
+    except SystemExit:
+        if not remote.startswith("/storage/emulated/0/"):
+            raise
+        print(
+            f"warning: ssh could not remove {remote}; retrying with adb",
+            file=sys.stderr,
+        )
+        _run(["adb", "shell", "rm", "-f", remote])
 
 
 def broadcast(phone: str, action: str, *, transport: str) -> None:
     """Send a Tasker intent action to the phone."""
     if transport == "adb":
-        _run(["adb", "shell", "am", "broadcast", "-a", action])
+        _run(["adb", "shell", "am", "broadcast", "--user", "0", "-a", action])
     else:
-        _run(["ssh", phone, "am", "broadcast", "-a", action])
+        _run(
+            [
+                "ssh",
+                phone,
+                "am",
+                "broadcast",
+                "--user",
+                "0",
+                "-a",
+                action,
+            ]
+        )
 
 
 def import_xml(phone: str, remote: str, *, transport: str) -> None:
