@@ -15,8 +15,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
+
+hypothesis = pytest.importorskip("hypothesis")
+given = hypothesis.given
+settings = hypothesis.settings
+st = pytest.importorskip("hypothesis.strategies")
 
 _SCRIPT = Path(__file__).with_name("git-absorb")
 _LOADER = importlib.machinery.SourceFileLoader("git_absorb", str(_SCRIPT))
