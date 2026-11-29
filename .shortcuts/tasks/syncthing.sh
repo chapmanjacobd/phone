@@ -17,24 +17,38 @@ end
 
 set INT /sdcard
 
+# Leave camera bursts, screenshots, and downloads alone for two days so they
+# finish writing and replicate before they are moved or transcoded.
+set settleAge '2 days'
+set settleAgeFd 2d
+
+set imageExtensions jpg jpeg png webp heic heif avif gif tif tiff jxl
+set fdImageExtensions
+for ext in $imageExtensions
+    set -a fdImageExtensions -e $ext
+end
+
 rm -rf $INT/Pictures/.thumbnails/
 rm -rf $INT/Pictures/Instagram/
 rm -rf $INT/Movies/Instagram/
 rm -rf $INT/Movies/.thumbnails/
 rm -rf $INT/Music/.thumbnails/
 
-lb folder merge move $INT/Pictures/ $INT/sync/image/
-lb folder merge move $INT/DCIM/ $INT/sync/image/
-lb folder merge move $INT/Android/media/com.whatsapp/WhatsApp/Media/ $INT/sync/image/
+# Ensure the merge destination exists; otherwise merge-move short-circuits by
+# renaming the whole source folder, which would bypass the age filter.
+mkdir -p $INT/sync/image
+lb folder merge move --move-modified-before $settleAge $INT/Pictures/ $INT/sync/image/
+lb folder merge move --move-modified-before $settleAge $INT/DCIM/ $INT/sync/image/
+lb folder merge move --move-modified-before $settleAge $INT/Android/media/com.whatsapp/WhatsApp/Media/ $INT/sync/image/
 
 termux-media-scan -r $INT
 
 set imageRoot $INT/sync/image
-exiftool -r -d "$imageRoot/%Y-%m-%d" \
-    -ext jpg -ext jpeg -ext png -ext webp -ext heic -ext heif -ext avif -ext gif -ext tif -ext tiff -ext jxl \
-    '-Directory<FileModifyDate' '-Directory<CreateDate' '-Directory<DateTimeOriginal' \
-    $imageRoot
-lb shrink image -y $imageRoot
+fd $fdImageExtensions --type f --changed-before $settleAgeFd --print0 . $imageRoot \
+    | xargs -0 -r exiftool -d "$imageRoot/%Y-%m-%d" \
+        '-Directory<FileModifyDate' '-Directory<CreateDate' '-Directory<DateTimeOriginal'
+fd $fdImageExtensions --type f --changed-before $settleAgeFd --print0 . $imageRoot \
+    | xargs -0 -r lb shrink image -y
 
 lb folder merge move $INT/AudioRecorder/ $INT/sync/audio/recordings/
 lb folder merge move $INT/Music/Sound\ records/ $INT/sync/audio/recordings/
