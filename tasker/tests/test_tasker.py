@@ -391,6 +391,14 @@ def test_tasker_fish_commands_exist() -> None:
     assert not missing, "Tasker references missing fish commands: " + ", ".join(missing)
 
 
+def _actions_in_order(task: ET.Element) -> list[ET.Element]:
+    """Return Tasker actions in numeric order rather than export order."""
+    return sorted(
+        task.findall("Action"),
+        key=lambda action: int(action.get("sr", "act0").removeprefix("act")),
+    )
+
+
 def test_bt_volume_memory_uses_connection_event() -> None:
     root = ET.parse(_TRACKED).getroot()
     profile = next(
@@ -407,9 +415,12 @@ def test_bt_volume_memory_uses_connection_event() -> None:
     event = profile.find("Event[@sr='con0']")
     assert event is not None
     assert event.findtext("code") == "2080"
+    assert event.find("Bundle[@sr='arg0']") is not None
+    assert event.find("Str[@sr='arg1']") is not None
+    assert event.find("Str[@sr='arg2']") is not None
     assert profile.findtext("mid0") == "70"
 
-    actions = task.findall("Action")
+    actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
         "37",
         "547",
@@ -498,7 +509,7 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
     assert (window.findtext("th"), window.findtext("tm")) == ("23", "59")
     assert profile.findtext("mid0") == "72"
 
-    actions = task.findall("Action")
+    actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
         "37",
         "37",

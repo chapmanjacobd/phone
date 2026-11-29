@@ -785,6 +785,39 @@
 			<Str sr="arg4" ve="3"/>
 		</Event>
 	</Profile>
+	<Profile sr="prof71" ve="2">
+		<cdate>1795924567318</cdate>
+		<edate>1795924567318</edate>
+		<flags>10</flags>
+		<id>71</id>
+		<mid0>70</mid0>
+		<nme>BT Volume Memory</nme>
+		<Event sr="con0" ve="2">
+			<code>2080</code>
+			<Bundle sr="arg0">
+				<Vals sr="val"/>
+			</Bundle>
+			<Str sr="arg1" ve="3"/>
+			<Str sr="arg2" ve="3"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof72" ve="2">
+		<cdate>1795924611105</cdate>
+		<edate>1795924611105</edate>
+		<flags>10</flags>
+		<id>72</id>
+		<mid0>72</mid0>
+		<nme>Morning Restore</nme>
+		<Event sr="con0" ve="2">
+			<code>1000</code>
+		</Event>
+		<Time sr="con1">
+			<fh>7</fh>
+			<fm>0</fm>
+			<th>23</th>
+			<tm>59</tm>
+		</Time>
+	</Profile>
 	<Profile sr="prof8" ve="2">
 		<cdate>1665101576521</cdate>
 		<edate>1793827408672</edate>
@@ -825,36 +858,6 @@
 			<Int sr="arg2" val="0"/>
 			<Int sr="arg3" val="0"/>
 		</State>
-	</Profile>
-	<Profile sr="prof71" ve="2">
-		<cdate>1795924567318</cdate>
-		<edate>1795924567318</edate>
-		<flags>10</flags>
-		<id>71</id>
-		<mid0>70</mid0>
-		<nme>BT Volume Memory</nme>
-		<Event sr="con0" ve="2">
-			<code>2080</code>
-			<Str sr="arg0" ve="3"/>
-			<Str sr="arg1" ve="3"/>
-		</Event>
-	</Profile>
-	<Profile sr="prof72" ve="2">
-		<cdate>1795924611105</cdate>
-		<edate>1795924611105</edate>
-		<flags>10</flags>
-		<id>72</id>
-		<mid0>72</mid0>
-		<nme>Morning Restore</nme>
-		<Event sr="con0" ve="2">
-			<code>1000</code>
-		</Event>
-		<Time sr="con1">
-			<fh>7</fh>
-			<fm>0</fm>
-			<th>23</th>
-			<tm>59</tm>
-		</Time>
 	</Profile>
 	<Project sr="proj0" ve="2">
 		<cdate>1665100902950</cdate>
@@ -2261,6 +2264,9 @@ Termina</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg5" val="3"/>
 			<Int sr="arg6" val="0"/>
 		</Action>
+		<Action sr="act10" ve="7">
+			<code>38</code>
+		</Action>
 		<Action sr="act2" ve="7">
 			<code>547</code>
 			<Str sr="arg0" ve="3">%BtConnected</Str>
@@ -2456,9 +2462,6 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg5" val="3"/>
 			<Int sr="arg6" val="0"/>
 		</Action>
-		<Action sr="act10" ve="7">
-			<code>38</code>
-		</Action>
 	</Task>
 	<Task sr="task72">
 		<cdate>1795924611105</cdate>
@@ -2486,6 +2489,19 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 					<rhs>1</rhs>
 				</Condition>
 			</ConditionList>
+		</Action>
+		<Action sr="act10" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%MORNING_DATE</Str>
+			<Str sr="arg1" ve="3">%DATE</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act11" ve="7">
+			<code>38</code>
 		</Action>
 		<Action sr="act2" ve="7">
 			<code>1256900802</code>
@@ -2587,19 +2603,6 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Str sr="arg7" ve="3"/>
 			<Int sr="arg8" val="0"/>
 			<Int sr="arg9" val="0"/>
-		</Action>
-		<Action sr="act10" ve="7">
-			<code>547</code>
-			<Str sr="arg0" ve="3">%MORNING_DATE</Str>
-			<Str sr="arg1" ve="3">%DATE</Str>
-			<Int sr="arg2" val="0"/>
-			<Int sr="arg3" val="0"/>
-			<Int sr="arg4" val="0"/>
-			<Int sr="arg5" val="3"/>
-			<Int sr="arg6" val="0"/>
-		</Action>
-		<Action sr="act11" ve="7">
-			<code>38</code>
 		</Action>
 	</Task>
 </TaskerData>
