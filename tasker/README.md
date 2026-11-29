@@ -257,6 +257,68 @@ second, and re-enables auto-brightness. Disabling it first lets Android
 recalibrate from the new lighting instead of immediately overriding the reset.
 A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
 
+## Notification archive
+
+The tracked config contains:
+
+- Profile `Notification Archive` (Notification event)
+- Task `Notification Archive From Event` (copies the notification fields)
+- Task `Notification Archive` (filters and appends a spool line)
+- Profile `Notification Import` (03:10-03:12)
+- Task `Notification Import` (runs `notif import`)
+- Manual `Intent Received` triggers:
+  - `com.chapmanjacobd.phone.NOTIF_ARCHIVE_TEST`
+  - `com.chapmanjacobd.phone.NOTIF_IMPORT`
+
+Tasker appends non-ignored notifications to
+`/storage/emulated/0/Documents/.tasker-notifications.tsv` as timestamp, package, title,
+and text. The archive task strips tabs and newlines before writing so each
+notification stays on one line. `notif import` moves the spool into
+`~/.local/state/tasker/notifications.db`, a SQLite FTS5 database, and deletes
+the spool. The spool lives on shared storage until the import runs, so the
+ignore list is the privacy boundary.
+
+The ignore list is the regex in the `Notification Archive` task's first `If`
+condition. It seeds Gmail, Google/AOSP/Samsung Messages, WhatsApp, Signal,
+Telegram, Messenger, Instagram, Discord, Slack, Tinder, Bumble, Hinge, Grindr,
+common banking and wallet packages, Outlook/Proton Mail, and Tasker itself. Add
+or remove package names there.
+
+Search the archive:
+
+```sh
+notif search package
+notif tail 20
+notif stats 30
+notif clear 90
+notif import
+```
+
+Trigger the archive and import without waiting:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.NOTIF_ARCHIVE_TEST
+adb shell am broadcast -a com.chapmanjacobd.phone.NOTIF_IMPORT
+```
+
+## Error log
+
+`errlog` appends structured errors to
+`~/.local/state/tasker/errors.jsonl` and searches them:
+
+```sh
+errlog add tasker "something failed"
+printf 'multi-line message\n' | errlog add --stdin tasker
+errlog tail 20
+errlog search failed
+errlog stats
+errlog clear
+```
+
+The `Log Error` Tasker task runs `errlog add --stdin tasker` with `%par1` as
+stdin. Tasks that opt into `Continue Task After Error` can end with
+`Perform Task Log Error` and pass `%errmsg` in `%par1`.
+
 ## Nightly BasicSync
 
 The tracked config contains:

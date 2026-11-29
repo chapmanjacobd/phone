@@ -551,3 +551,94 @@ def test_morning_restore_runs_on_first_unlock_after_seven() -> None:
 
     assert actions[12].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
     assert actions[12].findtext("Str[@sr='arg1']") == "%DATE"
+
+
+def test_notification_archive_skips_ignored_apps_and_spools_others() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Notification Archive"
+    )
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Notification Archive"
+    )
+
+    event = profile.find("Event[@sr='con0']")
+    assert event is not None
+    assert event.findtext("code") == "461"
+    assert profile.findtext("mid0") == "73"
+
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "137",
+        "38",
+        "598",
+        "598",
+        "410",
+    ]
+    condition = actions[0].find("ConditionList/Condition")
+    assert condition is not None
+    assert condition.findtext("lhs") == "%notif_app"
+    assert condition.findtext("op") == "4"
+    ignored = condition.findtext("rhs")
+    assert r"com\.google\.android\.gm" in ignored
+    assert r"com\.whatsapp" in ignored
+    assert r"com\.chase\.sig\.android" in ignored
+
+    write = actions[5]
+    assert write.findtext("Str[@sr='arg0']") == (
+        "/storage/emulated/0/Documents/.tasker-notifications.tsv"
+    )
+    assert write.findtext("Str[@sr='arg1']") == (
+        "%TIMES\t%notif_app\t%notif_title\t%notif_text"
+    )
+    assert write.find("Int[@sr='arg2']").get("val") == "1"
+    assert write.find("Int[@sr='arg3']").get("val") == "1"
+
+
+def test_notification_import_runs_at_three_ten() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profile = next(
+        profile
+        for profile in root.findall("Profile")
+        if profile.findtext("nme") == "Notification Import"
+    )
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Notification Import"
+    )
+
+    window = profile.find("Time[@sr='con0']")
+    assert window is not None
+    assert (window.findtext("fh"), window.findtext("fm")) == ("3", "10")
+    assert (window.findtext("th"), window.findtext("tm")) == ("3", "12")
+    assert profile.findtext("mid0") == "75"
+
+    action = task.find("Action")
+    assert action is not None
+    assert action.findtext("code") == "1256900802"
+    assert action.findtext("Bundle/Vals/com.termux.execute.arguments") == (
+        "-c 'notif import'"
+    )
+
+
+def test_log_error_feeds_task_message_to_errlog() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    task = next(
+        task for task in root.findall("Task") if task.findtext("nme") == "Log Error"
+    )
+    action = task.find("Action")
+
+    assert action is not None
+    assert action.findtext("code") == "1256900802"
+    values = action.find("Bundle/Vals")
+    assert values is not None
+    assert values.findtext("com.termux.execute.arguments") == (
+        "-c 'errlog add --stdin tasker'"
+    )
+    assert values.findtext("com.termux.tasker.extra.STDIN") == "%par1"
