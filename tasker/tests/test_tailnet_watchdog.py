@@ -5,20 +5,12 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
+from _support import load_script
 
-_SCRIPT = Path(__file__).parents[1] / "tailnet_watchdog.py"
-_LOADER = importlib.machinery.SourceFileLoader("tailnet_watchdog", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("tailnet_watchdog", _LOADER)
-assert _SPEC is not None
-tnw = importlib.util.module_from_spec(_SPEC)
-sys.modules["tailnet_watchdog"] = tnw
-_LOADER.exec_module(tnw)
+tnw = load_script("tailnet_watchdog", "tailnet_watchdog.py")
 
 
 def test_doctests() -> None:

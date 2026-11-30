@@ -5,20 +5,12 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
+from _support import load_script
 
-_SCRIPT = Path(__file__).parents[1] / "restore.py"
-_LOADER = importlib.machinery.SourceFileLoader("tasker_restore", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("tasker_restore", _LOADER)
-assert _SPEC is not None
-rs = importlib.util.module_from_spec(_SPEC)
-sys.modules["tasker_restore"] = rs
-_LOADER.exec_module(rs)
+rs = load_script("tasker_restore", "restore.py")
 
 
 def test_doctests() -> None:

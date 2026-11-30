@@ -5,22 +5,15 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import json
-import sys
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from _support import load_script, tasker_common
 
-_SCRIPT = Path(__file__).parents[1] / "screen_wake_guard.py"
-_LOADER = importlib.machinery.SourceFileLoader("screen_wake_guard", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("screen_wake_guard", _LOADER)
-assert _SPEC is not None
-swg = importlib.util.module_from_spec(_SPEC)
-sys.modules["screen_wake_guard"] = swg
-_LOADER.exec_module(swg)
+swg = load_script("screen_wake_guard", "screen_wake_guard.py")
 
 
 def test_doctests() -> None:
@@ -31,9 +24,12 @@ def test_doctests() -> None:
 
 
 def test_shell_prefixes_prefer_the_local_shell(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(swg.shutil, "which", lambda name: "/usr/bin/rish")
+    monkeypatch.setattr(tasker_common.shutil, "which", lambda name: "/usr/bin/rish")
 
-    assert swg.shell_prefixes(None) == [["sh", "-c"], ["/usr/bin/rish", "-c"]]
+    assert tasker_common.shell_prefixes(None) == [
+        ["sh", "-c"],
+        ["/usr/bin/rish", "-c"],
+    ]
 
 
 def test_collection_script_uses_the_android_logcat() -> None:
@@ -62,11 +58,11 @@ def test_collect_accepts_an_empty_successful_read(
 
     def fake_run(
         script: str, prefix: list[str], *, timeout: float = 15.0
-    ) -> swg.subprocess.CompletedProcess[str]:
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(prefix)
-        return swg.subprocess.CompletedProcess([*prefix, script], 0, "", "")
+        return subprocess.CompletedProcess([*prefix, script], 0, "", "")
 
-    monkeypatch.setattr(swg, "run_script", fake_run)
+    monkeypatch.setattr(tasker_common, "run_script", fake_run)
 
     assert swg.collect("script", shell="sh -c") == ("", "")
     assert calls == [["sh", "-c"]]

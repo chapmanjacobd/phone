@@ -45,12 +45,13 @@ from __future__ import annotations
 import argparse
 import logging
 import shlex
-import shutil
 import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from tasker_common import configure_logging, find_rish
 
 LOGGER = logging.getLogger("reboot_if_due")
 
@@ -151,15 +152,6 @@ def format_uptime(seconds: float) -> str:
     if hours:
         return f"{hours}h {minutes}m"
     return f"{minutes}m"
-
-
-def find_rish() -> str | None:
-    """Return the rish executable, including Termux's ``$HOME/bin`` fallback."""
-    found = shutil.which("rish")
-    if found:
-        return found
-    candidate = Path.home() / "bin" / "rish"
-    return str(candidate) if candidate.is_file() else None
 
 
 def shizuku_available(timeout: float = 5.0) -> bool:
@@ -302,12 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check" and args.days < 1:
         parser.error("--days must be at least 1")
 
-    level = logging.WARNING
-    if args.verbose == 1:
-        level = logging.INFO
-    elif args.verbose >= 2:
-        level = logging.DEBUG
-    logging.basicConfig(level=level, format="%(levelname)s %(message)s")
+    configure_logging(args)
     return int(args.func(args))
 
 

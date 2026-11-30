@@ -56,19 +56,22 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+
+import tasker_common
+from tasker_common import (
+    configure_logging,
+    event_field,
+    read_state,
+    save_state,
+)
 
 LOGGER = logging.getLogger("screen_wake_guard")
 
@@ -260,17 +263,7 @@ def new_state() -> dict[str, object]:
 
 def load_state(path: Path) -> dict[str, object]:
     """Load the guard state, tolerating a missing or partial document."""
-    if not path.exists():
-        return new_state()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        LOGGER.warning("ignoring unreadable state %s: %s", path, error)
-        return new_state()
-    if not isinstance(data, dict):
-        return new_state()
-    state = new_state()
-    state.update(data)
+    state = read_state(path, new_state(), logger=LOGGER)
     if not isinstance(state.get("allow_reasons"), list):
         state["allow_reasons"] = []
     times = state.get("screen_off_times")
@@ -281,23 +274,6 @@ def load_state(path: Path) -> dict[str, object]:
     else:
         state["screen_off_times"] = []
     return state
-
-
-def save_state(path: Path, state: dict[str, object]) -> None:
-    """Write guard state atomically with private permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        LOGGER.debug("could not restrict %s", path.parent)
-    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        handle.write(payload)
-        temporary = Path(handle.name)
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
 
 
 def guard_config(state: dict[str, object]) -> GuardConfig:
@@ -426,11 +402,6 @@ def format_week_tally(week: WeekTally, *, limit: int) -> list[str]:
     return lines
 
 
-def event_field(value: str) -> str:
-    """Keep one event on one line with no field separator."""
-    return " ".join(str(value).replace("|", "/").split())
-
-
 def format_reason(reason: str) -> str:
     """Drop the ``WAKE_REASON_`` prefix for compact notifications.
 
@@ -442,46 +413,6 @@ def format_reason(reason: str) -> str:
     return reason.removeprefix("WAKE_REASON_")
 
 
-def find_rish() -> str | None:
-    """Return the rish executable, including Termux's $HOME/bin fallback."""
-    found = shutil.which("rish")
-    if found:
-        return found
-    candidate = Path.home() / "bin" / "rish"
-    return str(candidate) if candidate.is_file() else None
-
-
-def shell_prefixes(shell: str | None) -> list[list[str]]:
-    """Return shell prefixes to try, preferring the local Termux shell."""
-    if shell:
-        return [shlex.split(shell)]
-    prefixes: list[list[str]] = [["sh", "-c"]]
-    rish = find_rish()
-    if rish:
-        prefixes.append([rish, "-c"])
-    return prefixes
-
-
-def run_script(
-    script: str, prefix: list[str], *, timeout: float = 15.0
-) -> subprocess.CompletedProcess[str]:
-    """Run *script* through a shell prefix, merging stdout and stderr.
-
-    Shizuku's rish forwards remote output to either the local stdout or stderr
-    depending on how the remote shell schedules each command. Both streams are
-    part of the collector output here.
-    """
-    LOGGER.debug("running %s -c %s", " ".join(prefix), script)
-    return subprocess.run(
-        [*prefix, script],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-
-
 def collect(
     script: str,
     *,
@@ -490,39 +421,17 @@ def collect(
     marker: str = "",
     error_marker: str = "",
 ) -> tuple[str, str]:
-    """Run a collector script, returning its output and any diagnostic text.
-
-    *marker* is the section header the script prints first. Output without it
-    is a failed read, not an empty log. *error_marker* lets the script report a
-    read failure even when it still printed the section header.
-    """
-    diagnostics: list[str] = []
-    for prefix in shell_prefixes(shell):
-        try:
-            result = run_script(script, prefix, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            diagnostics.append(f"{' '.join(prefix)}: {error}")
-            continue
-        output = result.stdout
-        if error_marker and error_marker in output:
-            diagnostics.append(f"{' '.join(prefix)}: {output.strip()}")
-            continue
-        if marker and marker not in output:
-            message = output.strip() or (
-                f"exit code {result.returncode}; no logcat data "
-                "(is Termux READ_LOGS granted?)"
-            )
-            diagnostics.append(f"{' '.join(prefix)}: {message}")
-            continue
-        if output.strip():
-            return output, ""
-        if result.returncode == 0:
-            return "", ""
-        diagnostics.append(
-            f"{' '.join(prefix)}: exit code {result.returncode}; "
-            "no logcat data (is Termux READ_LOGS granted?)"
-        )
-    return "", "; ".join(diagnostics) or "no output from logcat"
+    """Run a collector script and treat an empty successful read as valid."""
+    return tasker_common.collect(
+        script,
+        shell=shell,
+        timeout=timeout,
+        marker=marker,
+        error_marker=error_marker,
+        missing_hint="no logcat data (is Termux READ_LOGS granted?)",
+        no_output_hint="no output from logcat",
+        empty_success=True,
+    )
 
 
 def collection_script(lookback_seconds: int) -> str:
@@ -908,12 +817,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    level = logging.WARNING
-    if args.verbose == 1:
-        level = logging.INFO
-    elif args.verbose >= 2:
-        level = logging.DEBUG
-    logging.basicConfig(level=level, format="%(levelname)s %(message)s")
+    configure_logging(args)
     return int(args.func(args))
 
 

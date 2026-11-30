@@ -46,6 +46,8 @@ import sys
 import time
 from pathlib import Path
 
+from tasker_common import configure_logging
+
 LOGGER = logging.getLogger("tailnet_watchdog")
 
 TAILNET_IP_FILE = Path(__file__).with_name("tailnet-ip")
@@ -299,12 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    level = logging.WARNING
-    if args.verbose == 1:
-        level = logging.INFO
-    elif args.verbose >= 2:
-        level = logging.DEBUG
-    logging.basicConfig(level=level, format="%(levelname)s %(message)s")
+    configure_logging(args)
     return int(args.func(args))
 
 

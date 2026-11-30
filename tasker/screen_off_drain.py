@@ -52,17 +52,23 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+import tasker_common
+from tasker_common import (
+    configure_logging,
+    event_field,
+    read_state,
+    run_script,
+    save_state,
+)
 
 LOGGER = logging.getLogger("screen_off_drain")
 
@@ -341,17 +347,7 @@ def new_state() -> dict[str, object]:
 
 def load_state(path: Path) -> dict[str, object]:
     """Load the state file, tolerating a missing, partial, or older document."""
-    if not path.exists():
-        return new_state()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        LOGGER.warning("ignoring unreadable state %s: %s", path, error)
-        return new_state()
-    if not isinstance(data, dict):
-        return new_state()
-    state = new_state()
-    state.update(data)
+    state = read_state(path, new_state(), logger=LOGGER)
     state["version"] = STATE_VERSION
     if not isinstance(state.get("allowlist"), list):
         state["allowlist"] = []
@@ -364,23 +360,6 @@ def load_state(path: Path) -> dict[str, object]:
         if isinstance(mah, (int, float))
     }
     return state
-
-
-def save_state(path: Path, state: dict[str, object]) -> None:
-    """Write state atomically with private permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        LOGGER.debug("could not restrict %s", path.parent)
-    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        handle.write(payload)
-        temporary = Path(handle.name)
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
 
 
 def allowlist(state: dict[str, object]) -> set[str]:
@@ -438,11 +417,6 @@ def format_duration(seconds: float) -> str:
         return f"{minutes}m"
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h{minutes:02d}m"
-
-
-def event_field(value: str) -> str:
-    """Keep one event on one line with no field separator."""
-    return " ".join(str(value).replace("|", "/").split())
 
 
 def error_event(state: dict[str, object], now: float, message: str) -> str | None:
@@ -681,45 +655,9 @@ def usage_script() -> str:
     )
 
 
-def find_rish() -> str | None:
-    """Return the rish executable, including Termux's $HOME/bin fallback."""
-    found = shutil.which("rish")
-    if found:
-        return found
-    candidate = Path.home() / "bin" / "rish"
-    return str(candidate) if candidate.is_file() else None
-
-
 def shell_prefixes(shell: str | None) -> list[list[str]]:
     """Return shell prefixes to try, preferring rish when it is installed."""
-    if shell:
-        return [shlex.split(shell)]
-    prefixes: list[list[str]] = []
-    rish = find_rish()
-    if rish:
-        prefixes.append([rish, "-c"])
-    prefixes.append(["sh", "-c"])
-    return prefixes
-
-
-def run_script(
-    script: str, prefix: list[str], *, timeout: float = 20.0
-) -> subprocess.CompletedProcess[str]:
-    """Run *script* through a shell prefix, merging stdout and stderr.
-
-    Shizuku's rish forwards remote output to either the local stdout or stderr
-    depending on how the remote shell schedules each command. Both streams are
-    part of the collector output here.
-    """
-    LOGGER.debug("running %s -c %s", " ".join(prefix), script)
-    return subprocess.run(
-        [*prefix, script],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    return tasker_common.shell_prefixes(shell, rish_first=True)
 
 
 def collect(
@@ -729,33 +667,10 @@ def collect(
     timeout: float = 20.0,
     marker: str = "",
 ) -> tuple[str, str]:
-    """Run a collector script, returning its output and any diagnostic text.
-
-    *marker* is the section header the script prints first. Output without it
-    is a failed read (such as a missing Shizuku connection), not data.
-    """
-    diagnostics: list[str] = []
-    for prefix in shell_prefixes(shell):
-        try:
-            result = run_script(script, prefix, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            diagnostics.append(f"{' '.join(prefix)}: {error}")
-            continue
-        output = result.stdout
-        if marker and marker not in output:
-            message = output.strip() or (
-                f"exit code {result.returncode}; no Android shell data "
-                "(is Shizuku running?)"
-            )
-            diagnostics.append(f"{' '.join(prefix)}: {message}")
-            continue
-        if output.strip():
-            return output, ""
-        diagnostics.append(
-            f"{' '.join(prefix)}: exit code {result.returncode}; "
-            "no Android shell data (is Shizuku running?)"
-        )
-    return "", "; ".join(diagnostics) or "no output from dumpsys"
+    """Run a collector script, preferring rish and requiring *marker*."""
+    return tasker_common.collect(
+        script, shell=shell, timeout=timeout, marker=marker, rish_first=True
+    )
 
 
 def force_stop(
@@ -1109,12 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    level = logging.WARNING
-    if args.verbose == 1:
-        level = logging.INFO
-    elif args.verbose >= 2:
-        level = logging.DEBUG
-    logging.basicConfig(level=level, format="%(levelname)s %(message)s")
+    configure_logging(args)
     return int(args.func(args))
 
 

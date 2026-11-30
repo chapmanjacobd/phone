@@ -5,21 +5,13 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
-import sys
 from datetime import datetime
 from pathlib import Path
 
 import pytest
+from _support import load_script
 
-_SCRIPT = Path(__file__).parents[1] / "reboot_if_due.py"
-_LOADER = importlib.machinery.SourceFileLoader("reboot_if_due", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("reboot_if_due", _LOADER)
-assert _SPEC is not None
-rid = importlib.util.module_from_spec(_SPEC)
-sys.modules["reboot_if_due"] = rid
-_LOADER.exec_module(rid)
+rid = load_script("reboot_if_due", "reboot_if_due.py")
 
 
 def test_doctests() -> None:

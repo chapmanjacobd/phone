@@ -6,21 +6,13 @@
 from __future__ import annotations
 
 import argparse
-import importlib.machinery
-import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import pytest
+from _support import load_script, tasker_common
 
-_SCRIPT = Path(__file__).parents[1] / "screen_off_drain.py"
-_LOADER = importlib.machinery.SourceFileLoader("screen_off_drain", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("screen_off_drain", _LOADER)
-assert _SPEC is not None
-sod = importlib.util.module_from_spec(_SPEC)
-sys.modules["screen_off_drain"] = sod
-_LOADER.exec_module(sod)
+sod = load_script("screen_off_drain", "screen_off_drain.py")
 
 
 def test_doctests() -> None:
@@ -115,31 +107,31 @@ package:com.example uid:10450
 def test_shell_prefixes_prefer_rish_when_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sod.shutil, "which", lambda name: "/usr/bin/rish")
+    monkeypatch.setattr(tasker_common.shutil, "which", lambda name: "/usr/bin/rish")
     assert sod.shell_prefixes(None) == [["/usr/bin/rish", "-c"], ["sh", "-c"]]
     assert sod.shell_prefixes("adb shell") == [["adb", "shell"]]
 
-    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
-    monkeypatch.setattr(sod.Path, "home", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(tasker_common.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tasker_common.Path, "home", lambda: Path("/nonexistent"))
     assert sod.shell_prefixes(None) == [["sh", "-c"]]
 
 
 def test_find_rish_falls_back_to_home_bin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
-    monkeypatch.setattr(sod.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(tasker_common.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tasker_common.Path, "home", lambda: tmp_path)
     (tmp_path / "bin").mkdir()
     rish = tmp_path / "bin" / "rish"
     rish.write_text("", encoding="utf-8")
 
-    assert sod.find_rish() == str(rish)
+    assert tasker_common.find_rish() == str(rish)
 
 
 def test_collect_fails_loudly_without_an_android_shell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tasker_common.shutil, "which", lambda name: None)
 
     output, diagnostic = sod.collect(sod.state_script(), marker="##POWER")
 
