@@ -10,7 +10,6 @@ import importlib.machinery
 import importlib.util
 import re
 import shlex
-import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -1167,6 +1166,8 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ),
         ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
         ("Screen-off Drain", ("Screen-off Drain Poll",)),
+        ("Reboot Every 3 Days", ("Reboot If Due",)),
+        ("Tailnet Watchdog", ("Tailnet Watchdog Check",)),
     ],
 )
 def test_time_scheduled_items_stay_out_of_running_notification(
@@ -1278,3 +1279,198 @@ def test_log_error_feeds_task_message_to_errlog() -> None:
         "-c 'errlog add --stdin tasker'"
     )
     assert values.findtext("com.termux.tasker.extra.STDIN") == "%par1"
+
+
+def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    profile = profiles["Reboot Every 3 Days"]
+    window = profile.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(
+        window.findtext(part) for part in ("fh", "fm", "th", "tm")
+    ) == ("5", "0", "5", "2")
+    assert profile.findtext("flags") == "11"
+    assert profile.findtext("mid0") == "91"
+
+    task = tasks["Reboot If Due"]
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "1256900802",
+        "37",
+        "877",
+        "38",
+        "37",
+        "523",
+        "38",
+    ]
+
+    helper = actions[0].find("Bundle/Vals")
+    assert helper is not None
+    assert helper.findtext("com.termux.execute.arguments") == "check --uptime %UPS"
+    assert helper.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+        "/data/data/com.termux/files/home/.shortcuts/tasks/reboot-if-due.sh"
+    )
+    assert helper.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
+
+    shizuku_missing = actions[1].find("ConditionList/Condition")
+    assert shizuku_missing is not None
+    assert shizuku_missing.findtext("lhs") == "%result"
+    assert shizuku_missing.findtext("op") == "0"
+    assert shizuku_missing.findtext("rhs") == "2"
+
+    updater = actions[2]
+    assert updater.findtext("Str[@sr='arg0']") == "android.intent.action.MAIN"
+    assert updater.findtext("Str[@sr='arg7']") == "com.google.android.gms"
+    assert updater.findtext("Str[@sr='arg8']") == (
+        "com.google.android.gms.update.SystemUpdateActivity"
+    )
+    assert updater.find("Int[@sr='arg9']").get("val") == "1"
+
+    failure = actions[4].find("ConditionList/Condition")
+    assert failure is not None
+    assert failure.findtext("lhs") == "%stdout"
+    assert failure.findtext("op") == "4"
+    assert failure.findtext("rhs") == "^error"
+    assert actions[5].findtext("Str[@sr='arg0']") == "Reboot if due"
+    assert actions[5].findtext("Str[@sr='arg1']") == "%stdout"
+
+    test_profile = profiles["Reboot If Due Test"]
+    assert (
+        test_profile.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST"
+    )
+    test_task = tasks["Reboot If Due Test"]
+    test_vals = test_task.find("Action/Bundle/Vals")
+    assert test_vals is not None
+    assert test_vals.findtext("com.termux.execute.arguments") == (
+        "check --dry-run --uptime %UPS"
+    )
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"93", "94"} <= set(project.findtext("pids", "").split(","))
+    assert {"91", "92"} <= set(project.findtext("tids", "").split(","))
+
+
+def test_tailscale_is_started_on_boot_without_opening_the_app_forever() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    profile = profiles["Tailscale On Boot"]
+    assert profile.findtext("Event/code") == "411"
+    assert profile.findtext("flags") == "11"
+    assert profile.findtext("mid0") == "93"
+
+    task = tasks["Tailscale On Boot"]
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "30",
+        "877",
+        "30",
+        "877",
+        "30",
+        "877",
+        "30",
+        "25",
+    ]
+    assert [
+        action.find("Int[@sr='arg1']").get("val")
+        for action in actions
+        if action.findtext("code") == "30"
+    ] == ["20", "15", "10", "5"]
+
+    connects = [
+        action
+        for action in actions
+        if action.findtext("code") == "877"
+        and action.findtext("Str[@sr='arg0']") == "com.tailscale.ipn.CONNECT_VPN"
+    ]
+    assert len(connects) == 2
+    for connect in connects:
+        assert connect.findtext("Str[@sr='arg7']") == "com.tailscale.ipn"
+        assert connect.findtext("Str[@sr='arg8']") == "com.tailscale.ipn.IPNReceiver"
+        assert connect.find("Int[@sr='arg9']").get("val") == "0"
+
+    launch = next(
+        action
+        for action in actions
+        if action.findtext("code") == "877"
+        and action.findtext("Str[@sr='arg0']") == "android.intent.action.MAIN"
+    )
+    assert launch.findtext("Str[@sr='arg7']") == "com.tailscale.ipn"
+    assert launch.findtext("Str[@sr='arg8']") == "com.tailscale.ipn.MainActivity"
+    assert launch.find("Int[@sr='arg9']").get("val") == "1"
+
+    test_profile = profiles["Tailscale On Boot Test"]
+    assert (
+        test_profile.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.TAILSCALE_TEST"
+    )
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"95", "96"} <= set(project.findtext("pids", "").split(","))
+    assert "93" in project.findtext("tids", "").split(",")
+
+
+def test_tailnet_watchdog_runs_every_five_minutes_and_notifies_on_errors() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    profile = profiles["Tailnet Watchdog"]
+    window = profile.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(
+        window.findtext(part) for part in ("fh", "fm", "rep", "repval", "th", "tm")
+    ) == ("0", "0", "2", "5", "23", "59")
+    assert profile.findtext("flags") == "11"
+    assert profile.findtext("mid0") == "94"
+
+    task = tasks["Tailnet Watchdog Check"]
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "1256900802",
+        "37",
+        "523",
+        "38",
+    ]
+
+    helper = actions[0].find("Bundle/Vals")
+    assert helper is not None
+    assert helper.findtext("com.termux.execute.arguments") == "check"
+    assert helper.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+        "/data/data/com.termux/files/home/.shortcuts/tasks/tailnet-watchdog.sh"
+    )
+    assert helper.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
+    assert actions[0].find("Int[@sr='arg3']").get("val") == "90"
+
+    error = actions[1].find("ConditionList/Condition")
+    assert error is not None
+    assert error.findtext("lhs") == "%stdout"
+    assert error.findtext("op") == "4"
+    assert error.findtext("rhs") == "error"
+    assert actions[2].findtext("Str[@sr='arg0']") == "Tailnet watchdog"
+    assert actions[2].findtext("Str[@sr='arg1']") == "%stdout"
+
+    test_profile = profiles["Tailnet Watchdog Test"]
+    assert (
+        test_profile.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.TAILNET_WATCHDOG_TEST"
+    )
+    test_task = tasks["Tailnet Watchdog Test"]
+    test_vals = test_task.find("Action/Bundle/Vals")
+    assert test_vals is not None
+    assert test_vals.findtext("com.termux.execute.arguments") == "check --dry-run"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"97", "98"} <= set(project.findtext("pids", "").split(","))
+    assert {"94", "95"} <= set(project.findtext("tids", "").split(","))

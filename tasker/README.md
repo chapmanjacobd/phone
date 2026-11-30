@@ -108,8 +108,9 @@ uv run --with pytest --with hypothesis pytest -q tasker/tests
 Tasker automations are hidden from the Running Tasks notification by default:
 profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
-morning restore, package delivery, ADB stay awake, Sunrise Google Home, and
-the screen-off drain and wake guard work.
+morning restore, package delivery, ADB stay awake, Sunrise Google Home,
+Tailscale on boot, the tailnet watchdog, the every-3-days reboot, and the
+screen-off drain and wake guard work.
 
 The only visible tasks are the Bluetooth music playback actions:
 `CarMusic`, `OtherMusic`, `lt pause`, `MusicOff`, `Next Music`, and
@@ -667,6 +668,127 @@ Trigger the start without waiting for 3am:
 
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.BASICSYNC_TEST
+```
+
+## Tailscale on boot
+
+The tracked config contains:
+
+- Profile `Tailscale On Boot` (Device Boot)
+- Profile `Tailscale On Boot Test` (manual intent trigger)
+- Task `Tailscale On Boot`
+
+Tailscale's own start-on-boot setting is not always enough on HyperOS: the app
+can stay disconnected until it has been in the foreground for a few seconds.
+The task therefore waits 20 seconds after boot, sends Tailscale's
+`com.tailscale.ipn.CONNECT_VPN` broadcast, waits 15 seconds, opens
+`com.tailscale.ipn.MainActivity` for 10 seconds, sends the broadcast again,
+waits 5 seconds, and goes home. The brief foreground visit gives the VPN
+service the start it needs without leaving the app covering the launcher.
+
+No Shizuku or `rish` is involved. Tailscale's exported `IPNReceiver` accepts the
+broadcast directly. The profile and task are hidden from the Running Tasks
+notification.
+
+Test the sequence without rebooting:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.TAILSCALE_TEST
+```
+
+If SSH is running over Tailscale, disconnect Tailscale before triggering the
+test to check the reconnect path from a stopped tunnel.
+
+## Tailnet watchdog
+
+The tracked config contains:
+
+- Profile `Tailnet Watchdog` (every 5 minutes)
+- Profile `Tailnet Watchdog Test` (manual intent trigger)
+- Task `Tailnet Watchdog Check`
+- Task `Tailnet Watchdog Test`
+
+`sshd` listens only on the Tailscale address (`99-lockdown.conf`), so losing
+that address also breaks SSH. When Tailscale comes back, `sshd` can be left
+holding a dead listener; killing it manually and letting runsv start it again
+fixes that. The watchdog does both checks in one pass:
+
+- If `ifconfig` no longer shows `100.114.32.4`, it sends
+  `com.tailscale.ipn.CONNECT_VPN` to Tailscale's exported `IPNReceiver`.
+- If the address is present but port 8022 refuses a TCP connection, it finds
+  the `sshd` daemon by its executable name and sends `SIGTERM`. runsv restarts
+  it through `bin/sshd-wait-tailscale`. `sshd-session` children are left alone,
+  so existing sessions survive.
+
+The helper prints `ok`, `reconnect`, `restart`, or `error` lines. Tasker posts
+a `Tailnet watchdog` notification only when an error line appears. The profile
+and tasks are hidden from the Running Tasks notification.
+
+Check it manually without changing anything:
+
+```sh
+python3 tasker/tailnet_watchdog.py check --dry-run
+```
+
+Run one pass for real:
+
+```sh
+python3 tasker/tailnet_watchdog.py check
+```
+
+Trigger the dry run through Tasker:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.TAILNET_WATCHDOG_TEST
+```
+
+The watchdog will reconnect Tailscale even if it was turned off on purpose.
+Disable the `Tailnet Watchdog` profile when you want to stay disconnected. The
+5-minute interval is the `repval` in the profile's Time context.
+
+## Every-3-days reboot
+
+The tracked config contains:
+
+- Profile `Reboot Every 3 Days` (05:00-05:02)
+- Profile `Reboot If Due Test` (manual intent trigger)
+- Task `Reboot If Due`
+- Task `Reboot If Due Test`
+
+Tasker's Time context cannot repeat every few days, only every few minutes or
+hours. The profile therefore checks once a day at 05:00. The task passes
+Tasker's `%UPS` uptime to `tasker/reboot_if_due.py`, which compares the boot
+date with today's date and only reboots after three calendar days. A reboot at
+05:00 on day 3 resets the uptime, so the next check is on day 6. Using calendar
+dates rather than a 72-hour minimum avoids skipping a day when the reboot takes
+a few seconds to finish.
+
+The reboot goes through Shizuku's `rish -c reboot`. On an unrooted phone that
+is the only non-root path with Android's reboot permission. If Shizuku is not
+running, the helper exits with status 2 instead of claiming a reboot, and the
+task opens the Google Play system update screen
+(`com.google.android.gms.update.SystemUpdateActivity`) so the user can restart.
+A failed reboot posts a `Reboot if due` notification. With root, pass a
+different shell:
+
+```sh
+python3 tasker/reboot_if_due.py check --shell 'su -c'
+```
+
+Check the schedule and the uptime calculation without rebooting:
+
+```sh
+python3 tasker/reboot_if_due.py check --dry-run
+python3 tasker/reboot_if_due.py check --uptime 259200 --dry-run
+```
+
+Android denies Termux access to `/proc/uptime`, so manual runs use
+`CLOCK_BOOTTIME`; Tasker passes its own `%UPS` value instead.
+
+Trigger the same dry run through Tasker:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
 ```
 
 ## Setup integration
