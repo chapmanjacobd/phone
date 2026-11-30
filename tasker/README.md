@@ -97,6 +97,12 @@ imports the project with `push`, and with the trigger it replaces the whole
 configuration with `apply`. The probe reads Tasker's registered broadcast
 filters from `dumpsys`, so it does not need Tasker's external access setting.
 
+The backup and restore triggers, and the `am broadcast` test commands below,
+do need Tasker's **Preferences → Misc → Allow External Access** setting. When
+it is off, Tasker shows an “External Access Denied” notification instead of
+running the profile. This is the Tasker app's own setting, not a permission on
+the Tasker Settings helper APK.
+
 `diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
 wait after triggering a Tasker action (default 5 seconds). `apply` waits at
