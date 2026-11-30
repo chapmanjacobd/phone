@@ -824,6 +824,27 @@ def cleanup_restore(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
+    """Return 0 when Tasker has the restore trigger, 1 otherwise.
+
+    Tasker's Intent Received profiles show up as dynamic broadcast filters in
+    ``dumpsys activity broadcasts``. A fresh Tasker install has none until the
+    tracked project has been imported once. Match only the receiver filter
+    line: the action also appears in broadcast history, which can outlive the
+    Tasker configuration.
+    """
+    action = secret_value(load_secrets(args.secrets), RESTORE_ACTION_TOKEN)
+    dump = _adb(
+        args.phone,
+        args.adb_serial,
+        "shell",
+        "dumpsys",
+        "activity",
+        "broadcasts",
+    )
+    return 0 if f'Action: "{action}"' in dump else 1
+
+
 def cmd_apply(args: argparse.Namespace) -> int:
     """Upload a full backup and ask Tasker to import it via the UUID trigger."""
     values = load_secrets(args.secrets)
@@ -1016,6 +1037,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     diff = sub.add_parser("diff", help="compare phone config with tracked config")
     diff.set_defaults(func=cmd_diff)
+
+    restore_trigger = sub.add_parser(
+        "has-restore-trigger",
+        help="check whether Tasker has the restore trigger installed",
+    )
+    restore_trigger.set_defaults(func=cmd_has_restore_trigger)
 
     apply_cmd = sub.add_parser(
         "apply",

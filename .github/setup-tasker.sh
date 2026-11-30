@@ -156,12 +156,18 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     fi
 fi
 
-# `apply` replaces the full configuration through the UUID restore trigger, so
-# it works on a fresh install and on an already configured phone. It reads the
-# Termux-private backup and therefore needs SSH. Without SSH, import the whole
-# project over adb instead.
-if ssh -o BatchMode=yes -o ConnectTimeout=2 phone true 2>/dev/null; then
-    python3 tasker/tasker.py --transport ssh --adb-serial "$adb_serial" apply
+# The restore trigger is part of the tracked config, so a fresh Tasker install
+# cannot receive `apply` until the project has been imported once. Check for
+# the trigger's registered broadcast receiver: when it is present, `apply`
+# replaces the whole configuration. Otherwise import the project, which also
+# works over adb because it only uses shared storage.
+if python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" has-restore-trigger; then
+    if ssh -o BatchMode=yes -o ConnectTimeout=2 phone true 2>/dev/null; then
+        python3 tasker/tasker.py --transport ssh --adb-serial "$adb_serial" apply
+    else
+        echo "Tasker has the restore trigger but ssh to phone is unavailable; apply needs SSH" >&2
+        exit 1
+    fi
 else
     python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" push
 fi

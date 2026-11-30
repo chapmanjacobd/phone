@@ -382,6 +382,39 @@ def test_apply_uploads_broadcasts_and_verifies(
     }
 
 
+def test_has_restore_trigger_finds_the_receiver_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = "e90371b6-e665-41ff-b43b-a90e685de88a"
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {"{{TASKER_RESTORE_ACTION}}": action})
+    args = argparse.Namespace(secrets=secrets, phone="phone", adb_serial="USB123")
+    monkeypatch.setattr(
+        tc,
+        "_adb",
+        lambda *_args: f'    Filter #0: BroadcastFilter{{2f7f8b0}}\n'
+        f'      Action: "{action}"\n',
+    )
+
+    assert tc.cmd_has_restore_trigger(args) == 0
+
+
+def test_has_restore_trigger_ignores_broadcast_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = "e90371b6-e665-41ff-b43b-a90e685de88a"
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {"{{TASKER_RESTORE_ACTION}}": action})
+    args = argparse.Namespace(secrets=secrets, phone="phone", adb_serial="USB123")
+    monkeypatch.setattr(
+        tc,
+        "_adb",
+        lambda *_args: f'  BroadcastRecord{{630e11f}}\n    action={action}\n',
+    )
+
+    assert tc.cmd_has_restore_trigger(args) == 1
+
+
 def test_adb_rejects_termux_private_path() -> None:
     with pytest.raises(SystemExit, match="use --transport ssh"):
         tc.check_private_remote(

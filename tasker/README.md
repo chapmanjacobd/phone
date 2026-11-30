@@ -87,6 +87,11 @@ therefore renders a project export (`.prj.xml`) and imports that. `apply` uses
 the on-device `Restore Tasker Config` task instead, which is the fast path for
 replacing the full configuration.
 
+A fresh Tasker install does not have that task or its UUID trigger yet, so
+`setup-tasker.sh` runs `has-restore-trigger` first: without the trigger it
+imports the project with `push`, and with the trigger it replaces the whole
+configuration with `apply`.
+
 `diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
 wait after triggering a Tasker action (default 5 seconds).
