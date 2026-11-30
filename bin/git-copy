@@ -42,7 +42,7 @@ Options:
   -n, --dry-run    list the commits and files without copying them
   -v, --verbose    with --dry-run, list the files each commit changes
       --keep-empty keep commits whose changes are empty or already applied
-      --existing-only
+  -e, --exists, --existing-only
                    ignore added files and renames; only apply changes to
                    paths the destination already has
       --diff-filter=FILTER
@@ -78,7 +78,7 @@ while (($#)); do
         -n|--dry-run) dry_run=1 ;;
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
-        --existing-only) existing_only=1 ;;
+        -e|--exists|--existing-only) existing_only=1 ;;
         --diff-filter=*) diff_filter=${1#*=} ;;
         --diff-filter)
             (($# >= 2)) || die '--diff-filter needs a value'

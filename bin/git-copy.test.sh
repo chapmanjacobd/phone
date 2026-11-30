@@ -176,7 +176,7 @@ check_status 1 git copy "$c1" "$root/no-ancestor" -- bin
 # --existing-only applies changes to files the destination already has and
 # ignores the paths a commit adds.
 new_dst_file existing-only existing before
-check_status 0 git copy --existing-only "$existing_update" "$root/existing-only"
+check_status 0 git copy --exists "$existing_update" "$root/existing-only"
 [ "$(cat "$root/existing-only/existing")" = after ] ||
     fail 'existing-only did not update existing'
 [ -e "$root/existing-only/brand-new" ] &&
@@ -196,7 +196,7 @@ check_status 1 git copy --existing-only "$only_new" "$root/existing-only-add"
 
 # A deletion still applies when the destination has the file.
 new_dst_file existing-only-delete doomed doomed
-check_status 0 git copy --existing-only "$doomed_remove" "$root/existing-only-delete"
+check_status 0 git copy -e "$doomed_remove" "$root/existing-only-delete"
 [ -e "$root/existing-only-delete/doomed" ] &&
     fail 'existing-only kept a deleted file'
 want='base
