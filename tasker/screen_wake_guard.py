@@ -14,9 +14,9 @@ A power-button wake uses ``WAKE_REASON_POWER_BUTTON`` with
 own reason. A fingerprint unlock may use ``WAKE_REASON_BIOMETRIC``, or the
 vendor's ``WAKE_REASON_UNKNOWN`` with ``android.policy:FINGERPRINT`` in the
 details. ``WAKE_REASON_APPLICATION`` is how apps, alarms, and shell commands
-wake the screen. The helper reads the newest line, allows
-the user reasons, allows an application wake only when the focused package is
-an alarm/call app, and sends KEYCODE_SLEEP for everything else.
+wake the screen; only a full-screen alarm or call intent is kept on. The helper
+reads the newest line, allows the user reasons and alarm intents, and sends
+KEYCODE_SLEEP for everything else.
 
 The helper runs from Tasker on the Display On event and prints at most one
 Tasker-friendly line::
@@ -105,8 +105,10 @@ MACHINE_REASONS = (
 # Some vendor fingerprint unlocks report WAKE_REASON_UNKNOWN with a fingerprint
 # detail instead of WAKE_REASON_BIOMETRIC. The user still unlocked the phone.
 USER_DETAIL_PREFIXES = ("android.policy:FINGERPRINT",)
-# Alarms and incoming calls arrive as application wakes. Keep them on by
-# default; notification wakes are already disabled by the system setting.
+# Alarms and incoming calls reach the screen through a full-screen intent and
+# carry this detail. Other application wakes, such as shell commands, are not a
+# reason to keep the screen on.
+ALARM_DETAIL_PREFIXES = ("com.android.systemui:full_screen_intent",)
 APPLICATION_REASON = "WAKE_REASON_APPLICATION"
 
 _WAKE_RE = re.compile(
@@ -132,6 +134,9 @@ class GuardConfig:
     allow_reasons: frozenset[str] = field(default_factory=lambda: frozenset(USER_REASONS))
     allow_details: frozenset[str] = field(
         default_factory=lambda: frozenset(USER_DETAIL_PREFIXES)
+    )
+    alarm_details: frozenset[str] = field(
+        default_factory=lambda: frozenset(ALARM_DETAIL_PREFIXES)
     )
     block_unknown: bool = True
     enabled: bool = True
@@ -206,10 +211,11 @@ def parse_wake(text: str) -> Wake | None:
 
 
 def classify(wake: Wake | None, config: GuardConfig) -> str:
-    """Return ``user``, ``application``, ``machine``, or ``unreadable``.
+    """Return ``user``, ``alarm``, ``application``, ``machine``, or ``unreadable``.
 
-    Application wakes are kept on because alarms and incoming calls use them,
-    and notification wakes are disabled by the system setting.
+    Application wakes are kept on only for a full-screen alarm or call intent.
+    Other application wakes are machine wakes, and notification wakes are
+    already disabled by the system setting.
 
     Examples
     --------
@@ -222,6 +228,14 @@ def classify(wake: Wake | None, config: GuardConfig) -> str:
     >>> classify(Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand"), GuardConfig())
     'application'
     >>> classify(
+    ...     Wake(
+    ...         "WAKE_REASON_APPLICATION",
+    ...         "com.android.systemui:full_screen_intent",
+    ...     ),
+    ...     GuardConfig(),
+    ... )
+    'alarm'
+    >>> classify(
     ...     Wake("WAKE_REASON_UNKNOWN", "android.policy:FINGERPRINT:finishCallBack:app"),
     ...     GuardConfig(),
     ... )
@@ -233,6 +247,8 @@ def classify(wake: Wake | None, config: GuardConfig) -> str:
         return "user"
     if any(wake.details.startswith(prefix) for prefix in config.allow_details):
         return "user"
+    if any(wake.details.startswith(prefix) for prefix in config.alarm_details):
+        return "alarm"
     if wake.reason == APPLICATION_REASON:
         return "application"
     if wake.reason in MACHINE_REASONS:
@@ -363,9 +379,10 @@ def weekly_wake_summary(
 ) -> list[WeekTally]:
     """Count non-user wakes by ISO week, reason, and details, newest first.
 
-    Wakes started by the user are excluded. Application wakes are kept because
-    they were not started by the user, and unreadable wakes are kept because
-    they could not be attributed either way.
+    Wakes started by the user and full-screen alarms or calls are excluded.
+    Other application wakes are kept because they were not started by the user,
+    and unreadable wakes are kept because they could not be attributed either
+    way.
 
     Examples
     --------
@@ -380,7 +397,7 @@ def weekly_wake_summary(
     """
     grouped: dict[str, Counter[tuple[str, str]]] = {}
     for record in records:
-        if record.get("kind") == "user":
+        if record.get("kind") in ("user", "alarm"):
             continue
         at = record.get("at")
         if not isinstance(at, (int, float)):
@@ -612,7 +629,7 @@ def decide(
         "action": "allowed",
     }
 
-    if kind in ("user", "application", "unknown"):
+    if kind in ("user", "alarm", "unknown"):
         append_log(log_path, record)
         if report:
             return [
@@ -808,7 +825,7 @@ def cmd_classify(args: argparse.Namespace) -> int:
         "kind": kind,
         "action": "allowed",
     }
-    if kind == "machine":
+    if kind in ("machine", "application"):
         if not screen_off_allowed(
             state,
             now,
@@ -884,6 +901,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "block_unknown": config.block_unknown,
         "allow_reasons": sorted(config.allow_reasons),
         "allow_details": sorted(config.allow_details),
+        "alarm_details": sorted(config.alarm_details),
         "last_notice_at": state["last_notice_at"],
         "last_error_at": state["last_error_at"],
     }

@@ -164,6 +164,14 @@ Waking up from Dozing (reason=WAKE_REASON_PLUGGED_IN, details=PLUGGED:true)
             "application",
         ),
         (
+            swg.Wake(
+                "WAKE_REASON_APPLICATION",
+                "com.android.systemui:full_screen_intent",
+            ),
+            swg.GuardConfig(),
+            "alarm",
+        ),
+        (
             swg.Wake("WAKE_REASON_SOMETHING_NEW", ""),
             swg.GuardConfig(),
             "machine",
@@ -282,14 +290,30 @@ def test_gestures_are_blocked_but_tap_and_lift_are_allowed(
     assert tap_calls == lift_calls == []
 
 
-def test_application_wake_keeps_alarms_and_calls_on(tmp_path: Path) -> None:
+def test_full_screen_alarm_keeps_the_screen_on(tmp_path: Path) -> None:
     state, log = _state(tmp_path)
-    wake = swg.Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand")
+    wake = swg.Wake(
+        "WAKE_REASON_APPLICATION", "com.android.systemui:full_screen_intent"
+    )
 
     events, calls = _decide(state, log, wake)
 
     assert events == []
     assert calls == []
+    record = json.loads(log.read_text(encoding="utf-8").strip())
+    assert record["kind"] == "alarm"
+
+
+def test_other_application_wake_is_slept(tmp_path: Path) -> None:
+    state, log = _state(tmp_path)
+    wake = swg.Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand")
+
+    events, calls = _decide(state, log, wake)
+
+    assert events == ["blocked|APPLICATION|PowerManagerShellCommand|screen off"]
+    assert calls == ["sleep"]
+    record = json.loads(log.read_text(encoding="utf-8").strip())
+    assert record["kind"] == "application"
 
 
 def test_unknown_wake_is_blocked_by_default(tmp_path: Path) -> None:
@@ -497,6 +521,53 @@ def test_cli_classify_stdin_reports_user_wake(
     )
 
 
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        (
+            "com.android.systemui:full_screen_intent",
+            "allow|alarm|APPLICATION|com.android.systemui:full_screen_intent",
+        ),
+        (
+            "PowerManagerShellCommand",
+            "block|APPLICATION|PowerManagerShellCommand",
+        ),
+    ],
+)
+def test_cli_classify_stdin_handles_application_wakes(
+    details: str,
+    expected: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+    wake_line = (
+        "PowerManagerService: Waking up from Dozing "
+        f"(reason=WAKE_REASON_APPLICATION, details={details})"
+    )
+    monkeypatch.setattr(
+        "sys.stdin",
+        type("FakeStdin", (), {"read": lambda self: wake_line})(),
+    )
+
+    result = swg.main(
+        [
+            "--state",
+            str(state_path),
+            "--log",
+            str(log_path),
+            "classify",
+            "--stdin",
+            "--report",
+        ]
+    )
+
+    assert result == 0
+    assert expected in capsys.readouterr().out
+
+
 def test_cli_sleep_uses_the_shell_fallback(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -592,6 +663,12 @@ def test_weekly_wake_summary_counts_non_user_wakes_per_week() -> None:
             "WAKE_REASON_APPLICATION",
             "PowerManagerShellCommand",
             "application",
+        ),
+        _record(
+            monday + timedelta(minutes=12),
+            "WAKE_REASON_APPLICATION",
+            "com.android.systemui:full_screen_intent",
+            "alarm",
         ),
         _record(
             monday + timedelta(minutes=15),
