@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Show a reflog with content-change and ahead/behind columns against a
-# target commit.
+# target commit. The most recent 100 entries are shown by default.
 #
-#   git samelog              # every HEAD reflog entry compared with HEAD
-#   git samelog v1.2.0       # ... compared with that commit
-#   git samelog -r main v1   # main's reflog compared with v1
+#   git samelog              # 100 newest HEAD reflog entries vs HEAD
+#   git samelog -n 20 v1     # 20 newest entries vs v1
+#   git samelog --all        # every HEAD reflog entry
+#   git samelog -r main v1   # main's reflog vs v1
 #
 # CONTENT is green "same" when the entry and the target have the same tree,
 # so rebased or cherry-picked commits count as the same content. Otherwise
@@ -14,7 +15,8 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-usage: git samelog [-r|--ref <reflog>] [--no-header] [--color[=WHEN]] [<target>]
+usage: git samelog [-n|--max-count <N>] [--all] [-r|--ref <reflog>]
+                   [-j|--jobs <N>] [--no-header] [--color[=WHEN]] [<target>]
 
 Show the reflog of <reflog> (HEAD by default) with two extra columns:
 
@@ -27,7 +29,10 @@ Show the reflog of <reflog> (HEAD by default) with two extra columns:
 distance in commits, so HEAD@{2} shows -2.
 
 Options:
+  -n, --max-count <N>  show the N newest entries (default 100)
+  --all                show every reflog entry
   -r, --ref <ref>      show this reflog instead of HEAD's
+  -j, --jobs <N>       number of parallel diff calculations (default: CPUs)
   --no-header          omit the column headings
   --color[=WHEN]       color the same-content marker: auto, always, or never
   --no-color           same as --color=never
@@ -43,14 +48,46 @@ die() {
 reflog_ref=HEAD
 header=1
 color=auto
+limit=100
+workers=''
 targets=()
 
 while (($#)); do
     case $1 in
+        -n|--max-count)
+            (($# >= 2)) || die "$1 requires a number"
+            limit=$2
+            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
+            shift
+            ;;
+        -n*)
+            limit=${1#-n}
+            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
+            ;;
+        --all) limit=0 ;;
+        --max-count=*)
+            limit=${1#--max-count=}
+            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
+            ;;
         -r|--ref)
             (($# >= 2)) || die "$1 requires a ref"
             reflog_ref=$2
             shift
+            ;;
+        --ref=*) reflog_ref=${1#--ref=} ;;
+        -j|--jobs)
+            (($# >= 2)) || die "$1 requires a number"
+            workers=$2
+            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
+            shift
+            ;;
+        -j*)
+            workers=${1#-j}
+            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
+            ;;
+        --jobs=*)
+            workers=${1#--jobs=}
+            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
             ;;
         --no-header) header=0 ;;
         --color) color=always ;;
@@ -87,8 +124,48 @@ case $color in
     *) die "invalid color mode '$color' (want auto, always, or never)" ;;
 esac
 
-declare -A distances=() diffstats=()
-declare -a lines=() contents=() distance_column=()
+# Parallel diffs are allowed to finish out of order; results are keyed by tree.
+if [[ -z $workers ]]; then
+    workers=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+    if ! [[ $workers =~ ^[0-9]+$ ]] || ((workers < 1)); then
+        workers=4
+    elif ((workers > 16)); then
+        workers=16
+    fi
+fi
+if ! command -v xargs >/dev/null; then
+    workers=1
+fi
+
+declare -A distances=() diffstats=() seen_trees=()
+declare -a shas=() trees=() lines=() tree_list=()
+declare -a contents=() distance_column=()
+
+# lines added and removed going from the target's tree to the entry's tree
+diffstat_one() {
+    local tree=$1 added deleted adds=0 dels=0
+    while read -r added deleted _; do
+        [[ $added == - ]] && continue
+        adds=$((adds + added))
+        dels=$((dels + deleted))
+    done < <(git diff --no-ext-diff --numstat "$target_sha" "$tree")
+    printf '%s\t+%d/-%d\n' "$tree" "$adds" "$dels"
+}
+export target_sha
+export -f diffstat_one
+
+# Diff each unique tree once, in parallel when possible.
+compute_diffstats() {
+    local tree
+    if ((workers == 1)); then
+        for tree in "$@"; do
+            diffstat_one "$tree"
+        done
+    else
+        printf '%s\n' "$@" |
+            xargs -P "$workers" -n 4 bash -c 'for tree; do diffstat_one "$tree"; done' _
+    fi
+}
 
 # commits unique to the target (behind) and to the entry (ahead)
 distance() {
@@ -111,25 +188,11 @@ distance() {
     printf '%s' "$value"
 }
 
-# lines added and removed going from the target's tree to the entry's tree
-diffstat() {
-    local sha=$1 value added deleted adds=0 dels=0
-    if [[ -n ${diffstats[$sha]+set} ]]; then
-        printf '%s' "${diffstats[$sha]}"
-        return
-    fi
-    while read -r added deleted _; do
-        [[ $added == - ]] && continue
-        adds=$((adds + added))
-        dels=$((dels + deleted))
-    done < <(git diff --numstat "$target_sha" "$sha")
-    value="+$adds/-$dels"
-    diffstats[$sha]=$value
-    printf '%s' "$value"
-}
-
-content_width=7   # length of CONTENT
-distance_width=12 # length of AHEAD/BEHIND
+reflog_format='%H%x09%T%x09%h %gd: %gs'
+reflog_opts=(--format="$reflog_format")
+if ((limit > 0)); then
+    reflog_opts+=(--max-count="$limit")
+fi
 
 while IFS= read -r row; do
     sha=${row%%$'\t'*}
@@ -137,14 +200,33 @@ while IFS= read -r row; do
     tree=${rest%%$'\t'*}
     line=${rest#*$'\t'}
 
+    shas+=("$sha")
+    trees+=("$tree")
+    lines+=("$line")
+    if [[ $tree != "$target_tree" && -z ${seen_trees[$tree]+set} ]]; then
+        seen_trees[$tree]=1
+        tree_list+=("$tree")
+    fi
+done < <(git reflog show "${reflog_opts[@]}" "$reflog_ref")
+
+if ((${#tree_list[@]})); then
+    while IFS=$'\t' read -r tree value; do
+        diffstats[$tree]=$value
+    done < <(compute_diffstats "${tree_list[@]}")
+fi
+
+content_width=7   # length of CONTENT
+distance_width=12 # length of AHEAD/BEHIND
+
+for i in "${!lines[@]}"; do
+    tree=${trees[$i]}
     if [[ $tree == "$target_tree" ]]; then
         content=same
     else
-        content=$(diffstat "$sha")
+        content=${diffstats[$tree]}
     fi
-    dist=$(distance "$sha")
+    dist=$(distance "${shas[$i]}")
 
-    lines+=("$line")
     contents+=("$content")
     distance_column+=("$dist")
     if ((${#content} > content_width)); then
@@ -153,7 +235,7 @@ while IFS= read -r row; do
     if ((${#dist} > distance_width)); then
         distance_width=${#dist}
     fi
-done < <(git reflog show --format='%H%x09%T%x09%h %gd: %gs' "$reflog_ref")
+done
 
 if ((header)); then
     printf '%-*s  %*s  %s\n' "$content_width" CONTENT "$distance_width" AHEAD/BEHIND REFLOG

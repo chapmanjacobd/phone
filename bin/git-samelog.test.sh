@@ -89,6 +89,11 @@ if [ "$rows" != "$expected" ]; then
     exit 1
 fi
 
+# Serial and parallel diff calculation produce the same rows.
+if [ "$(git samelog --no-header)" != "$(git samelog -j1 --no-header)" ]; then
+    fail 'serial and parallel output differ'
+fi
+
 # Same-content rows are green when color is on and plain when off.
 esc=$(printf '\033')
 out=$(git samelog --color=always --no-header | sed -n '1p')
@@ -98,10 +103,40 @@ if git samelog --color=never --no-header | grep -qF "${esc}[32m"; then
     fail "--color=never emitted color"
 fi
 
+# The default limit is the newest 100 entries, and -n/--all change it.
+i=0
+while [ "$i" -lt 105 ]; do
+    i=$((i + 1))
+    git commit -q --allow-empty -m "filler $i"
+done
+total=$(git reflog show --format='%H' | wc -l)
+[ "$total" -gt 100 ] || fail "expected more than 100 reflog entries, got $total"
+
+count=$(git samelog --no-header | wc -l)
+[ "$count" -eq 100 ] || fail "default limit showed $count rows, want 100"
+
+count=$(git samelog --max-count=5 --no-header | wc -l)
+[ "$count" -eq 5 ] || fail "--max-count=5 showed $count rows, want 5"
+
+count=$(git samelog --all --no-header | wc -l)
+[ "$count" -eq "$total" ] || fail "--all showed $count rows, want $total"
+
+rows=$(git samelog -n3 --no-header | awk '{print $1, $2}')
+expected='same 0
+same -1
+same -2'
+if [ "$rows" != "$expected" ]; then
+    printf 'FAIL: unexpected newest rows\ngot:\n%s\nwant:\n%s\n' "$rows" "$expected" >&2
+    exit 1
+fi
+
 check_status 0 "$samelog" --help
 check_status 2 git samelog missing-ref
 check_status 2 git samelog "$a" "$b"
 check_status 2 git samelog -r
 check_status 2 git samelog --color=sometimes
+check_status 2 git samelog -n 0
+check_status 2 git samelog -n
+check_status 2 git samelog -j 0
 
 echo PASS
