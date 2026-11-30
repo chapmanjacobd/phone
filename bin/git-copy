@@ -14,8 +14,8 @@
 # commits that would add nothing (already applied, empty, or outside the
 # paths) are dropped unless --keep-empty is given. With --existing-only,
 # changes that add a file or rename one are ignored, so the destination never
-# gains a path it did not already have. The --filter-* options drop one kind
-# of change from the source before anything is copied.
+# gains a path it did not already have. --diff-filter selects which kinds of
+# change are copied, using the same letters as git diff --diff-filter.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -45,14 +45,9 @@ Options:
       --existing-only
                    ignore added files and renames; only apply changes to
                    paths the destination already has
-      --filter-create
-                   ignore added files
-      --filter-delete
-                   ignore deleted files
-      --filter-modify
-                   ignore modified files
-      --filter-rename
-                   ignore renames and copies
+      --diff-filter=FILTER
+                   only copy the change kinds in FILTER, like git diff
+                   --diff-filter; lowercase letters exclude them (default: all)
   -h, --help       show this help
 
 Examples:
@@ -61,6 +56,7 @@ Examples:
   git copy 1f3fc4f 574b430b ~/phone
   git copy 574b430b ~/phone -- bin
   git copy --existing-only -3 ~/phone
+  git copy --diff-filter=MD -3 ~/phone
 EOF
 }
 
@@ -73,7 +69,7 @@ dry_run=0
 verbose=0
 keep_empty=0
 existing_only=0
-filter_out=''
+diff_filter=''
 args=()
 paths=()
 
@@ -83,10 +79,12 @@ while (($#)); do
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
         --existing-only) existing_only=1 ;;
-        --filter-create) filter_out+=A ;;
-        --filter-delete) filter_out+=D ;;
-        --filter-modify) filter_out+=MT ;;
-        --filter-rename) filter_out+=RC ;;
+        --diff-filter=*) diff_filter=${1#*=} ;;
+        --diff-filter)
+            (($# >= 2)) || die '--diff-filter needs a value'
+            diff_filter=$2
+            shift
+            ;;
         -h|--help) usage; exit 0 ;;
         --) shift; paths=("$@"); break ;;
         -[0-9]*) args+=("$1") ;;
@@ -98,6 +96,9 @@ done
 
 ((${#args[@]} >= 2)) ||
     die 'expected at least one commit or range and a destination'
+
+[[ $diff_filter =~ ^[ACDMRTUXB*acdmrtuxb]*$ ]] ||
+    die "invalid --diff-filter: $diff_filter"
 
 destination=${args[-1]}
 unset 'args[-1]'
@@ -146,6 +147,9 @@ declare -A changes=()
 collect_changes() {
     local sha=$1 status p1 p2 kind
     local -a show_args=(--name-status --format= -M "$sha")
+    if [[ -n $diff_filter ]]; then
+        show_args+=(--diff-filter="$diff_filter")
+    fi
     if ((${#paths[@]})); then
         show_args+=(-- "${paths[@]}")
     fi
@@ -153,7 +157,6 @@ collect_changes() {
     while IFS=$'\t' read -r status p1 p2; do
         [[ -n $status ]] || continue
         kind=${status:0:1}
-        [[ $filter_out != *"$kind"* ]] || continue
         changes[$sha]+=$kind$'\t'$p1$'\t'$p2$'\n'
     done < <(git show "${show_args[@]}")
 }
@@ -213,11 +216,12 @@ for sha in "${commits[@]}"; do
         include_existing_changes "$sha"
     fi
 
-    if ((existing_only)) || [[ -n $filter_out ]]; then
+    if ((existing_only)) || [[ -n $diff_filter ]]; then
         selected_paths=()
         while IFS=$'\t' read -r kind p1 p2; do
             [[ -n $kind ]] || continue
             selected_paths+=("$p1")
+            [[ -n $p2 ]] && selected_paths+=("$p2")
         done <<<"${changes[$sha]}"
         ((${#selected_paths[@]})) || continue
         GIT_LITERAL_PATHSPECS=1 \

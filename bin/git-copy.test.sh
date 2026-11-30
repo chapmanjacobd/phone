@@ -213,38 +213,36 @@ check_status 1 git copy --existing-only "$existing_rename" "$root/existing-only-
 [ -e "$root/existing-only-rename/renamed-existing" ] &&
     fail 'existing-only created the rename target'
 
-# --filter-* drops one kind of change before anything is copied.
-new_dst_file filter-create existing before
-check_status 0 git copy --filter-create "$existing_update" "$root/filter-create"
-[ "$(cat "$root/filter-create/existing")" = after ] ||
-    fail 'filter-create did not modify an existing file'
-[ -e "$root/filter-create/brand-new" ] &&
-    fail 'filter-create copied an added file'
+# --diff-filter keeps the listed change kinds and skips the rest.
+new_dst_file diff-filter-include existing before
+check_status 0 git copy --diff-filter=MD "$existing_update" "$root/diff-filter-include"
+[ "$(cat "$root/diff-filter-include/existing")" = after ] ||
+    fail 'diff-filter=MD did not modify an existing file'
+[ -e "$root/diff-filter-include/brand-new" ] &&
+    fail 'diff-filter=MD copied an added file'
 
-new_dst_file filter-modify existing before
-check_status 0 git copy --filter-modify "$existing_update" "$root/filter-modify"
-[ "$(cat "$root/filter-modify/existing")" = before ] ||
-    fail 'filter-modify modified an existing file'
-[ -e "$root/filter-modify/brand-new" ] ||
-    fail 'filter-modify dropped the added file'
+# Lowercase letters exclude their kind instead.
+new_dst_file diff-filter-exclude existing before
+check_status 0 git copy --diff-filter=m "$existing_update" "$root/diff-filter-exclude"
+[ "$(cat "$root/diff-filter-exclude/existing")" = before ] ||
+    fail 'diff-filter=m modified an existing file'
+[ -e "$root/diff-filter-exclude/brand-new" ] ||
+    fail 'diff-filter=m dropped the added file'
 
-new_dst_file filter-delete doomed doomed
-head_before=$(git -C "$root/filter-delete" rev-parse HEAD)
-check_status 1 git copy --filter-delete "$doomed_remove" "$root/filter-delete"
-[ -e "$root/filter-delete/doomed" ] ||
-    fail 'filter-delete removed the file'
-[ "$(git -C "$root/filter-delete" rev-parse HEAD)" = "$head_before" ] ||
-    fail 'filter-delete changed the destination'
+new_dst_file diff-filter-delete doomed doomed
+head_before=$(git -C "$root/diff-filter-delete" rev-parse HEAD)
+check_status 1 git copy --diff-filter=d "$doomed_remove" "$root/diff-filter-delete"
+[ -e "$root/diff-filter-delete/doomed" ] ||
+    fail 'diff-filter=d removed the file'
+[ "$(git -C "$root/diff-filter-delete" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'diff-filter=d changed the destination'
 
-new_dst_file filter-rename existing after
-head_before=$(git -C "$root/filter-rename" rev-parse HEAD)
-check_status 1 git copy --filter-rename "$existing_rename" "$root/filter-rename"
-[ "$(cat "$root/filter-rename/existing")" = after ] ||
-    fail 'filter-rename moved the old path'
-[ -e "$root/filter-rename/renamed-existing" ] &&
-    fail 'filter-rename created the rename target'
-[ "$(git -C "$root/filter-rename" rev-parse HEAD)" = "$head_before" ] ||
-    fail 'filter-rename changed the destination'
+new_dst_file diff-filter-rename existing after
+check_status 0 git copy --diff-filter=R "$existing_rename" "$root/diff-filter-rename"
+[ -e "$root/diff-filter-rename/existing" ] &&
+    fail 'diff-filter=R kept the old path'
+[ "$(cat "$root/diff-filter-rename/renamed-existing")" = after ] ||
+    fail 'diff-filter=R did not create the rename target'
 
 # Without the option the same commit adds the new file.
 new_dst_file existing-only-off existing before
@@ -344,6 +342,7 @@ check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
 check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
+check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
 
 echo PASS
