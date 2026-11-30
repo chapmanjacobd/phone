@@ -459,6 +459,36 @@ update other'
 [ "$(subjects "$root/conflicts-unresolved")" = "$want" ] ||
     fail "conflicts-unresolved subjects: $(subjects "$root/conflicts-unresolved")"
 
+# Ctrl-C stops the copy, aborts the am session, and does not start the next
+# commit.
+intbin=$root/intbin
+mkdir -p "$intbin"
+cat >"$intbin/git-conflicts" <<'EOF'
+#!/bin/sh
+gp=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+kill -INT "$gp"
+exit 0
+EOF
+chmod +x "$intbin/git-conflicts"
+new_dst_file conflicts-interrupt clash "$(printf 'one\ndos\nthree')"
+printf 'old\n' >"$root/conflicts-interrupt/other"
+git -C "$root/conflicts-interrupt" add other
+git -C "$root/conflicts-interrupt" commit -qm 'add other'
+check_status 130 env PATH="$intbin:$PATH" git copy --missing=skip \
+    --conflicts=open --exists "$clash_commit^..$other_update" \
+    "$root/conflicts-interrupt"
+[ ! -d "$(git -C "$root/conflicts-interrupt" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'conflicts-interrupt left an am session'
+[ "$(cat "$root/conflicts-interrupt/clash")" = "$(printf 'one\ndos\nthree')" ] ||
+    fail 'conflicts-interrupt applied the conflicting commit'
+[ "$(cat "$root/conflicts-interrupt/other")" = old ] ||
+    fail 'conflicts-interrupt started the next commit'
+want='base
+add clash
+add other'
+[ "$(subjects "$root/conflicts-interrupt")" = "$want" ] ||
+    fail "conflicts-interrupt subjects: $(subjects "$root/conflicts-interrupt")"
+
 # A commit that needs a file the destination never had can pull in the commit
 # that added it, and names both commits and the added path.
 printf 'dep\n' >"$src/dep"

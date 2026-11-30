@@ -25,6 +25,7 @@
 # terminal, or with --conflicts=skip, it is skipped and the remaining commits
 # are applied. Quitting the resolver with conflicts left aborts that commit and
 # skips it too; --conflicts=stop leaves the failed commit in place instead.
+# Ctrl-C aborts any am session and stops without starting the next commit.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -481,6 +482,24 @@ if [[ -d $git_dir/rebase-apply ]]; then
     die "destination has an am session in progress: $destination
 Run 'git -C $destination am --abort' first, or finish it by hand."
 fi
+
+# Ctrl-C during a patch or in git conflicts stops the copy. Abort the am
+# session so the destination is left clean, and do not start the next commit.
+interrupted() {
+    local status=$1
+    trap - INT TERM HUP
+    if [[ -d $git_dir/rebase-apply ]]; then
+        printf '\ngit copy: interrupted; aborting the am session in %s\n' \
+            "$destination" >&2
+        git -C "$destination" am --abort >/dev/null 2>&1 || true
+    else
+        printf '\ngit copy: interrupted\n' >&2
+    fi
+    exit "$status"
+}
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
+trap 'interrupted 129' HUP
 
 # git am -3 reconstructs the pre-image from the blob named on each patch's
 # index line. Those blobs live in the source repository, so copy them into the
