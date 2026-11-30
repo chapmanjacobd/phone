@@ -2,8 +2,11 @@
 """Interactive, per-conflict merge resolver.
 
 Shows one conflict at a time and replaces it with the side you pick, like
-`git add -p` does for hunks. Nothing is written until you confirm a choice:
-an action key previews the replacement, then Enter confirms it.
+`git add -p` does for hunks. An action key only previews the replacement;
+nothing is written until Enter confirms it.
+
+The default view is a base -> ours and base -> theirs diff with -/+ markers and
+changed words highlighted. Press d to see the raw conflict markers instead.
 
     git conflicts                  # every unmerged file
     git conflicts path ...         # specific files
@@ -15,11 +18,11 @@ Keys:
     n / a   preview taking neither or the base version
     Enter   preview the suggested side, or the previous choice, when nothing
             is previewed; otherwise confirm the previewed result
-    e       edit the file in $EDITOR
-    d       toggle diff-from-base view
-    v       toggle full/base/unchanged context
+    e       edit the file in $EDITOR; a preview is applied first
+    d       toggle the raw conflict-marker view
+    v       toggle full/unchanged context
     s       skip this conflict, S skip the rest of this file
-    u       undo the previous resolution
+    u       cancel a preview first, then undo the previous resolution
     q       quit (progress so far is saved)
 """
 
@@ -220,6 +223,12 @@ class Style:
     def delete(self, t):
         return self("31", t)
 
+    def add_hl(self, t):
+        return self("7;32", t)
+
+    def delete_hl(self, t):
+        return self("7;31", t)
+
     def hunk(self, t):
         return self("36", t)
 
@@ -255,7 +264,8 @@ def show(conf, display_path, index, total, full, diff_view, style):
     print("  ".join(parts))
 
     if diff_view:
-        show_diffs(conf, style)
+        print()
+        show_diffs(conf, style, full)
         return
 
     # Fold identical context. An empty side (common with stash/diff3 bases)
@@ -321,33 +331,145 @@ def show_result(conf, key, style):
         print(style.add("+ ") + bare(line))
 
 
-def show_diffs(conf, style):
-    base = [bare(x) for x in (conf.base or [])]
-    for name, side_lines in (("ours", conf.ours), ("theirs", conf.theirs)):
-        print(style.bold(f"--- base → {name} ---"))
-        diff = difflib.unified_diff(
-            base,
-            [bare(x) for x in side_lines],
-            fromfile="base",
-            tofile=name,
+INTRA_TOKEN = re.compile(r"\w+|\s+|[^\w\s]")
+
+
+def merge_segments(parts):
+    """Join adjacent tokens that have the same changed flag."""
+    merged = []
+    for text, changed in parts:
+        if not text:
+            continue
+        if merged and merged[-1][1] == changed:
+            merged[-1] = (merged[-1][0] + text, changed)
+        else:
+            merged.append((text, changed))
+    return merged
+
+
+def inline_segments(old, new):
+    """Split two lines into tokens and mark the tokens that differ.
+
+    Returns (old_parts, new_parts), each a list of (text, changed) pairs.
+    """
+    old_tokens = INTRA_TOKEN.findall(old)
+    new_tokens = INTRA_TOKEN.findall(new)
+    matcher = difflib.SequenceMatcher(None, old_tokens, new_tokens, autojunk=False)
+    old_parts = []
+    new_parts = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            old_parts.extend((tok, False) for tok in old_tokens[i1:i2])
+            new_parts.extend((tok, False) for tok in new_tokens[j1:j2])
+            continue
+        if i2 > i1:
+            old_parts.append(("".join(old_tokens[i1:i2]), True))
+        if j2 > j1:
+            new_parts.append(("".join(new_tokens[j1:j2]), True))
+    return merge_segments(old_parts), merge_segments(new_parts)
+
+
+def render_segments(parts, plain, changed):
+    """Render (text, changed) pairs with the matching style function."""
+    return "".join(
+        (changed if is_changed else plain)(text) for text, is_changed in parts
+    )
+
+
+def side_name(conf, side):
+    """Name a side for a diff heading, adding its label when it says more."""
+    label = conf.labels.get(side, "")
+    if label and label.lower() != side:
+        return f"{side} ({label})"
+    return side
+
+
+def show_diff(from_name, old_lines, to_name, new_lines, style, full):
+    """Print a unified diff whose changed words are also highlighted."""
+    print(style.bold(f"--- {from_name} → {to_name} ---"))
+    context = max(len(old_lines) + len(new_lines), 1) if full else 3
+    diff = list(
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=from_name,
+            tofile=to_name,
             lineterm="",
-            n=2,
+            n=context,
         )
-        any_lines = False
-        for line in diff:
-            any_lines = True
-            if line.startswith(("+++", "---")):
-                print(style.bold(line))
-            elif line.startswith("@@"):
-                print(style.hunk(line))
-            elif line.startswith("+"):
-                print(style.add(line))
-            elif line.startswith("-"):
-                print(style.delete(line))
-            else:
-                print(style.dim(line))
-        if not any_lines:
-            print(style.dim("(no changes)"))
+    )
+    body = diff[2:]  # the ---/+++ file headers are already in the heading
+    if not body:
+        print(style.dim("  (identical)"))
+        return
+
+    i = 0
+    while i < len(body):
+        line = body[i]
+        if line.startswith("@@"):
+            print(style.hunk(line))
+            i += 1
+            continue
+        if line.startswith("-"):
+            removed = []
+            while i < len(body) and body[i].startswith("-"):
+                removed.append(body[i][1:])
+                i += 1
+            added = []
+            while i < len(body) and body[i].startswith("+"):
+                added.append(body[i][1:])
+                i += 1
+            for k in range(max(len(removed), len(added))):
+                old = removed[k] if k < len(removed) else None
+                new = added[k] if k < len(added) else None
+                if old is not None and new is not None:
+                    old_parts, new_parts = inline_segments(old, new)
+                    print(
+                        style.delete("- ")
+                        + render_segments(old_parts, style.delete, style.delete_hl)
+                    )
+                    print(
+                        style.add("+ ")
+                        + render_segments(new_parts, style.add, style.add_hl)
+                    )
+                elif old is not None:
+                    print(style.delete("- " + old))
+                elif new is not None:
+                    print(style.add("+ " + new))
+            continue
+        if line.startswith("+"):
+            print(style.add("+ " + line[1:]))
+            i += 1
+            continue
+        print(style.dim("  " + line[1:]))
+        i += 1
+
+
+def show_diffs(conf, style, full=False):
+    ours = [bare(x) for x in conf.ours]
+    theirs = [bare(x) for x in conf.theirs]
+    if conf.base is not None:
+        base = [bare(x) for x in conf.base]
+        show_diff(
+            side_name(conf, "base"), base, side_name(conf, "ours"), ours, style, full
+        )
+        show_diff(
+            side_name(conf, "base"),
+            base,
+            side_name(conf, "theirs"),
+            theirs,
+            style,
+            full,
+        )
+    else:
+        show_diff(
+            side_name(conf, "ours"),
+            ours,
+            side_name(conf, "theirs"),
+            theirs,
+            style,
+            full,
+        )
 
 
 # ---------------------------------------------------------------------- git io
@@ -415,8 +537,8 @@ def edit_file(path, line_no):
 KEYS = (
     " o ours   t theirs   b both   B both-reversed   n neither   a base\n"
     " Enter preview suggestion/previous, or confirm the preview\n"
-    " e edit   d diff-from-base   v full view   s skip   S skip file   u undo\n"
-    " ? help   q quit"
+    " e edit (applies a preview)   d raw view   v full context\n"
+    " s skip   S skip file   u undo/cancel preview   ? help   q quit"
 )
 
 
@@ -451,7 +573,7 @@ def read_key(prompt):
 
 
 class Options:
-    def __init__(self, stage, full, diff):
+    def __init__(self, stage, full, diff=True):
         self.stage = stage
         self.full = full
         self.diff = diff
@@ -474,23 +596,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         conflicts = parse_conflicts(lines)
         pending = [c for c in conflicts if c.start >= cursor]
         if not pending:
-            if not undo or not sys.stdin.isatty():
-                break
-            print(
-                f"{style.dim(f'{resolved} resolution(s) applied')}  "
-                "Enter finishes, u undoes the last one, e edits the file"
-            )
-            key = read_key("\n > ")
-            if key is None or key in ("", "q", "Q"):
-                break
-            if key == "u":
-                lines, cursor = undo.pop()
-                write_text(abs_path, "".join(lines))
-            elif key == "e":
-                edit_file(abs_path, 1)
-                lines = split_lines(read_text(abs_path))
-                cursor = 0
-            continue
+            break
         conf = pending[0]
         position = total_conflicts - len(conflicts) + conflicts.index(conf) + 1
         show(conf, display, position, total_conflicts, opts.full, opts.diff, style)
@@ -546,18 +652,30 @@ def resolve_file(root, abs_path, rel, display, opts, style):
 
         if key == "e":
             undo.append((list(lines), cursor))
+            previewed = preview
+            if previewed is not None:
+                # Open the editor on the previewed result rather than on the
+                # raw markers, so it can be tweaked before it is kept.
+                preview = None
+                new_lines = resolution(conf, previewed)
+                lines[conf.start : conf.end + 1] = new_lines
+                write_text(abs_path, "".join(lines))
+                opts.last_action = previewed
             edit_file(abs_path, conf.start + 1)
             new_text = read_text(abs_path)
             if new_text != "".join(lines):
                 lines = split_lines(new_text)
             cursor = 0
-            preview = None
         elif key == "d":
             opts.diff = not opts.diff
         elif key == "v":
             opts.full = not opts.full
         elif key == "u":
-            preview = None
+            if preview is not None:
+                preview = None
+                again = "; u again undoes the previous resolution" if undo else ""
+                print(style.dim(f"preview cleared{again}"))
+                continue
             if undo:
                 lines, cursor = undo.pop()
                 write_text(abs_path, "".join(lines))
@@ -609,11 +727,16 @@ def main(argv):
         "--no-stage", action="store_true", help="do not git add resolved files"
     )
     parser.add_argument(
-        "--diff", action="store_true", help="start in diff-from-base view"
+        "--diff",
+        action="store_true",
+        help="start in the diff-from-base view (the default)",
     )
     parser.add_argument(
-        "--full", action="store_true", help="start with full conflict bodies"
+        "--raw",
+        action="store_true",
+        help="start in the raw conflict-marker view",
     )
+    parser.add_argument("--full", action="store_true", help="start with full context")
     parser.add_argument("--no-color", action="store_true", help="disable colors")
     opts = parser.parse_args(argv)
 
@@ -635,7 +758,7 @@ def main(argv):
     style = Style(
         not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     )
-    settings = Options(not opts.no_stage, opts.full, opts.diff)
+    settings = Options(not opts.no_stage, opts.full, not opts.raw)
 
     resolved = staged = skipped = 0
     for rel in rels:
