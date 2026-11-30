@@ -40,7 +40,7 @@ for dep in $(cat "$repo_root/.github/go_installed"); do
     go install "$dep"
 done
 for dep in $(cat "$repo_root/.github/cargo_installed"); do
-    cargo install "$dep"
+    cargo install --locked "$dep"
 done
 
 # Restore overrides after package installation: packages write their default
