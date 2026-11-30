@@ -128,12 +128,6 @@ wget -nc https://f-droid.org/F-Droid.apk
 
 ln -sf $PREFIX/bin/termux-clipboard-set $PREFIX/bin/xclip
 
-# The tracked alias points at ~/.ssh/ranch. Copy the old shared-storage key
-# there once, if it is still around.
-if [ -f storage/shared/Android/SECURE/ranch ]; then
-    install -m 600 storage/shared/Android/SECURE/ranch "$HOME/.ssh/ranch"
-fi
-
 if ! fish -c 'key.refresh.ssh phone'; then
     echo "could not provision the phone SSH key; check that pakon is reachable" >&2
     exit 1
