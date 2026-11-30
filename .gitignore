@@ -193,5 +193,3 @@ dmypy.json
 !/.local/lib64/*.so
 /.config/tasker
 /.appium
-
-.config/fish/fish_variables
