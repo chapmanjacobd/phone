@@ -6,21 +6,18 @@
 from __future__ import annotations
 
 import argparse
-import importlib.machinery
-import importlib.util
 import re
 import shlex
 import stat
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from _support import load_script
 from hypothesis import given
 from hypothesis import strategies as st
 
 _REPO = Path(__file__).parents[2]
-_SCRIPT = _REPO / "tasker" / "tasker.py"
 _TRACKED = _REPO / "tasker" / "tasker.xml"
 _FISH_FUNCTIONS = _REPO / ".config" / "fish" / "functions"
 _BIN = _REPO / "bin"
@@ -28,12 +25,23 @@ _SHORTCUTS_PREFIX = "/data/data/com.termux/files/home/.shortcuts/"
 # Commands provided by the OS rather than this repository. Abbreviations are
 # deliberately not accepted here because `fish -c` does not expand them.
 _EXTERNAL_COMMANDS = {"open", "pkill"}
-_LOADER = importlib.machinery.SourceFileLoader("tasker_config", str(_SCRIPT))
-_SPEC = importlib.util.spec_from_loader("tasker_config", _LOADER)
-assert _SPEC is not None
-tc = importlib.util.module_from_spec(_SPEC)
-sys.modules["tasker_config"] = tc
-_LOADER.exec_module(tc)
+tc = load_script("tasker_config", "tasker.py")
+
+
+def _tracked_root() -> ET.Element:
+    return ET.parse(_TRACKED).getroot()
+
+
+def _by_name(root: ET.Element, tag: str) -> dict[str, ET.Element]:
+    return {element.findtext("nme"): element for element in root.findall(tag)}
+
+
+def _named(root: ET.Element, tag: str, name: str) -> ET.Element:
+    return next(
+        element
+        for element in root.findall(tag)
+        if element.findtext("nme") == name
+    )
 
 
 def test_doctests() -> None:
@@ -286,7 +294,7 @@ def test_redact_round_trips_generated_macs(
 
 def _termux_actions() -> list[tuple[str, str, str | None]]:
     """Return (task name, executable, arguments) for every Termux action."""
-    root = ET.parse(_TRACKED).getroot()
+    root = _tracked_root()
     actions: list[tuple[str, str, str | None]] = []
     for task in root.findall("Task"):
         name = task.findtext("nme") or "<unnamed>"
@@ -663,7 +671,7 @@ def test_tasker_shortcut_executables_exist() -> None:
 
 
 def test_task_actions_are_numbered_contiguously() -> None:
-    root = ET.parse(_TRACKED).getroot()
+    root = _tracked_root()
     bad = []
     for task in root.findall("Task"):
         ids = sorted(
@@ -689,9 +697,9 @@ def test_termux_executables_are_absolute() -> None:
 
 
 def test_screen_off_drain_profiles_and_tasks() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     check = profiles["Screen-off Drain"]
     window = check.find("Time")
@@ -793,9 +801,9 @@ def test_screen_off_drain_helper_is_tracked() -> None:
 
 
 def test_screen_wake_guard_profiles_and_tasks() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     guard = profiles["Screen Wake Guard"]
     assert guard.findtext("Event/code") == "208"
@@ -881,9 +889,9 @@ def test_screen_wake_guard_helper_is_tracked() -> None:
 
 
 def test_adb_stay_awake_profiles_and_tasks() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     for name, setting in (
         ("ADB Stay Awake", "adb_enabled"),
@@ -933,9 +941,9 @@ def test_adb_stay_awake_profiles_and_tasks() -> None:
 
 
 def test_sunrise_google_home_profile_and_tasks() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     profile = profiles["Sunrise Google Home"]
     assert profile.findtext("flags") == "11"
@@ -1000,12 +1008,8 @@ def test_tracked_config_uses_secret_action_tokens() -> None:
 
 
 def test_restore_task_copies_reads_deletes_then_imports() -> None:
-    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Restore Tasker Config"
-    )
+    root = _tracked_root()
+    task = _named(root, "Task", "Restore Tasker Config")
     actions = task.findall("Action")
 
     assert [action.findtext("code") for action in actions] == [
@@ -1024,10 +1028,8 @@ def test_restore_task_copies_reads_deletes_then_imports() -> None:
 
 
 def test_backup_task_moves_shared_temp_into_termux_home() -> None:
-    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
-    task = next(
-        task for task in root.findall("Task") if task.findtext("nme") == "Tasker Backup"
-    )
+    root = _tracked_root()
+    task = _named(root, "Task", "Tasker Backup")
     actions = task.findall("Action")
 
     assert [action.findtext("code") for action in actions] == ["322", "1256900802"]
@@ -1041,7 +1043,7 @@ def test_backup_task_moves_shared_temp_into_termux_home() -> None:
 
 
 def test_scheduled_tasker_backup_is_removed() -> None:
-    root = ET.fromstring(_TRACKED.read_text(encoding="utf-8"))
+    root = _tracked_root()
     names = {profile.findtext("nme") for profile in root.findall("Profile")}
 
     assert "Tasker Backup Trigger" in names
@@ -1049,19 +1051,11 @@ def test_scheduled_tasker_backup_is_removed() -> None:
 
 
 def test_nightly_basicsync_restarts_in_auto_mode_when_battery_is_above_half() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Nightly BasicSync"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Nightly BasicSync")
     battery = profile.find("State[@sr='con0']")
     time = profile.find("Time[@sr='con1']")
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "BasicSync Restart"
-    )
+    task = _named(root, "Task", "BasicSync Restart")
     actions = task.findall("Action")
 
     assert battery is not None
@@ -1125,17 +1119,9 @@ def _actions_in_order(task: ET.Element) -> list[ET.Element]:
 
 
 def test_bt_volume_memory_uses_connection_event() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "BT Volume Memory"
-    )
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "BT Volume Change"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "BT Volume Memory")
+    task = _named(root, "Task", "BT Volume Change")
 
     event = profile.find("Event[@sr='con0']")
     assert event is not None
@@ -1178,11 +1164,9 @@ def test_bt_volume_memory_uses_connection_event() -> None:
 
 
 def test_music_tasks_no_longer_set_media_volume() -> None:
-    root = ET.parse(_TRACKED).getroot()
+    root = _tracked_root()
     for name in ("Music", "OtherMusic", "CarMusic", "MusicOff"):
-        task = next(
-            task for task in root.findall("Task") if task.findtext("nme") == name
-        )
+        task = _named(root, "Task", name)
         assert [
             action.findtext("code")
             for action in task.findall("Action")
@@ -1191,12 +1175,8 @@ def test_music_tasks_no_longer_set_media_volume() -> None:
 
 
 def test_delivery_alert_stops_only_when_the_notification_lacks_delivered() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Package Delivery Alert"
-    )
+    root = _tracked_root()
+    task = _named(root, "Task", "Package Delivery Alert")
     condition = next(
         condition
         for condition in task.findall("Action/ConditionList/Condition")
@@ -1208,12 +1188,8 @@ def test_delivery_alert_stops_only_when_the_notification_lacks_delivered() -> No
 
 
 def test_delivery_volume_is_only_changed_when_no_bluetooth_is_connected() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Package Delivery Alert"
-    )
+    root = _tracked_root()
+    task = _named(root, "Task", "Package Delivery Alert")
     conditions = [
         condition
         for condition in task.findall("Action/ConditionList/Condition")
@@ -1230,17 +1206,9 @@ def test_delivery_volume_is_only_changed_when_no_bluetooth_is_connected() -> Non
 
 
 def test_morning_restore_sets_wakeup_volume_to_five() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Morning Restore"
-    )
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Morning Restore"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Morning Restore")
+    task = _named(root, "Task", "Morning Restore")
 
     event = profile.find("Event[@sr='con0']")
     window = profile.find("Time[@sr='con1']")
@@ -1276,17 +1244,9 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
 
 
 def test_late_morning_brightness_runs_at_ten() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Late Morning Brightness"
-    )
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Late Morning Brightness"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Late Morning Brightness")
+    task = _named(root, "Task", "Late Morning Brightness")
 
     window = profile.find("Time[@sr='con0']")
     assert window is not None
@@ -1332,12 +1292,8 @@ def test_late_morning_brightness_runs_at_ten() -> None:
 
 
 def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Night Charge ExtraDim"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Night Charge ExtraDim")
     power = profile.find("State[@sr='con0']")
     window = profile.find("Time[@sr='con1']")
 
@@ -1349,11 +1305,7 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
     assert (window.findtext("th"), window.findtext("tm")) == ("4", "0")
     assert profile.findtext("mid0") == "21"
 
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "ExtraDimOn"
-    )
+    task = _named(root, "Task", "ExtraDimOn")
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == ["235", "810", "235"]
 
@@ -1376,8 +1328,8 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
 
 
 def test_battery_protection_checks_on_power_and_morning_window() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
 
     daily = profiles["Battery Protection"]
     assert daily.findtext("flags") == "11"
@@ -1397,7 +1349,7 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         window.findtext(part) for part in ("fh", "fm", "th", "tm")
     ) == ("6", "0", "7", "0")
 
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    tasks = _by_name(root, "Task")
     for name in ("Battery Protection Check", "Battery Protection Cap"):
         assert tasks[name].findtext("showinnot") == "false"
 
@@ -1432,35 +1384,21 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
 def test_time_scheduled_items_stay_out_of_running_notification(
     profile_name: str, task_names: tuple[str, ...]
 ) -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == profile_name
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", profile_name)
 
     assert profile.find("Time") is not None, profile_name
     assert profile.findtext("flags") == "11", profile_name
 
     for name in task_names:
-        task = next(
-            task for task in root.findall("Task") if task.findtext("nme") == name
-        )
+        task = _named(root, "Task", name)
         assert task.findtext("showinnot") == "false", name
 
 
 def test_notification_archive_skips_ignored_apps_and_spools_others() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Notification Archive"
-    )
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Notification Archive"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Notification Archive")
+    task = _named(root, "Task", "Notification Archive")
 
     event = profile.find("Event[@sr='con0']")
     assert event is not None
@@ -1497,17 +1435,9 @@ def test_notification_archive_skips_ignored_apps_and_spools_others() -> None:
 
 
 def test_notification_import_runs_at_three_ten() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profile = next(
-        profile
-        for profile in root.findall("Profile")
-        if profile.findtext("nme") == "Notification Import"
-    )
-    task = next(
-        task
-        for task in root.findall("Task")
-        if task.findtext("nme") == "Notification Import"
-    )
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Notification Import")
+    task = _named(root, "Task", "Notification Import")
 
     window = profile.find("Time[@sr='con0']")
     assert window is not None
@@ -1524,10 +1454,8 @@ def test_notification_import_runs_at_three_ten() -> None:
 
 
 def test_log_error_feeds_task_message_to_errlog() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    task = next(
-        task for task in root.findall("Task") if task.findtext("nme") == "Log Error"
-    )
+    root = _tracked_root()
+    task = _named(root, "Task", "Log Error")
     action = task.find("Action")
 
     assert action is not None
@@ -1541,9 +1469,9 @@ def test_log_error_feeds_task_message_to_errlog() -> None:
 
 
 def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     profile = profiles["Reboot Every 3 Days"]
     window = profile.find("Time[@sr='con0']")
@@ -1620,9 +1548,9 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
 
 
 def test_tailscale_is_started_on_boot_without_opening_the_app_forever() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     profile = profiles["Tailscale On Boot"]
     assert profile.findtext("Event/code") == "411"
@@ -1683,9 +1611,9 @@ def test_tailscale_is_started_on_boot_without_opening_the_app_forever() -> None:
 
 
 def test_tailnet_watchdog_runs_every_five_minutes_and_notifies_on_errors() -> None:
-    root = ET.parse(_TRACKED).getroot()
-    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
-    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
 
     profile = profiles["Tailnet Watchdog"]
     window = profile.find("Time[@sr='con0']")
