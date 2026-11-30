@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Copy commits into another repository.
+#
+#   git copy -3 ~/phone             # last 3 commits -> ~/phone
+#   git copy main~2..main ~/phone   # a range
+#   git copy abc123 def456 ~/phone  # individual commits, in command order
+#
+# The last argument is the destination; everything before it names commits in
+# the current repository. Commits are replayed with git am, so they get new
+# hashes but keep their authors, messages, and dates. Merge commits are
+# skipped, and commits that would add nothing (already applied or empty) are
+# dropped unless --keep-empty is given.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+usage: git copy [options] <commit-or-range>... <destination>
+
+Copy commits from the current repository into <destination>. The last
+argument is the destination git repository; the earlier arguments are commits
+or ranges, applied in the order given. A bare commit copies only that commit
+and a range such as A..B copies the commits after A through B.
+
+Arguments:
+  -N               the last N non-merge commits of HEAD, e.g. -3
+
+Options:
+  -n, --dry-run    list the commits without copying them
+      --keep-empty keep commits whose changes are empty or already applied
+  -h, --help       show this help
+
+Examples:
+  git copy -3 ~/phone
+  git copy main~2..main ~/phone
+  git copy 1f3fc4f 574b430b ~/phone
+EOF
+}
+
+die() {
+    echo "git copy: $*" >&2
+    exit 2
+}
+
+dry_run=0
+keep_empty=0
+args=()
+
+while (($#)); do
+    case $1 in
+        -n|--dry-run) dry_run=1 ;;
+        --keep-empty) keep_empty=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; args+=("$@"); break ;;
+        -[0-9]*) args+=("$1") ;;
+        -*) die "unknown option '$1'" ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+
+((${#args[@]} >= 2)) ||
+    die 'expected at least one commit or range and a destination'
+
+destination=${args[-1]}
+unset 'args[-1]'
+
+[[ -d $destination ]] || die "destination is not a directory: $destination"
+git -C "$destination" rev-parse --git-dir >/dev/null 2>&1 ||
+    die "destination is not a git repository: $destination"
+
+declare -A seen=()
+commits=()
+
+add_rev() {
+    local rev=$1 output sha
+    if [[ $rev =~ ^-([0-9]+)$ ]]; then
+        ((BASH_REMATCH[1] > 0)) || die "'$rev' needs a positive commit count"
+        output=$(git rev-list --reverse --no-merges --max-count="${BASH_REMATCH[1]}" HEAD) ||
+            die "cannot resolve 'HEAD'"
+    elif [[ $rev == *..* || $rev == *'^!' ]]; then
+        output=$(git rev-list --reverse --no-merges "$rev") ||
+            die "cannot resolve '$rev'"
+    else
+        output=$(git rev-list --no-merges -1 "$rev") ||
+            die "cannot resolve '$rev'"
+    fi
+
+    while IFS= read -r sha; do
+        [[ -n $sha && -z ${seen[$sha]+set} ]] || continue
+        seen[$sha]=1
+        commits+=("$sha")
+    done <<<"$output"
+}
+
+for rev in "${args[@]}"; do
+    add_rev "$rev"
+done
+
+if ((${#commits[@]} == 0)); then
+    echo 'git copy: no commits to copy' >&2
+    exit 1
+fi
+
+if ((dry_run)); then
+    for sha in "${commits[@]}"; do
+        git show -s --format='%h %s' "$sha"
+    done
+    exit 0
+fi
+
+if ! git -C "$destination" diff --quiet ||
+    ! git -C "$destination" diff --cached --quiet; then
+    die "destination has uncommitted changes: $destination"
+fi
+
+patches=$(mktemp)
+trap 'rm -f "$patches"' EXIT
+
+for sha in "${commits[@]}"; do
+    git format-patch --stdout -1 "$sha"
+done >"$patches"
+
+am_args=(-3)
+if ((keep_empty)); then
+    am_args+=(--empty=keep)
+else
+    am_args+=(--empty=drop)
+fi
+
+git -C "$destination" am "${am_args[@]}" <"$patches"
