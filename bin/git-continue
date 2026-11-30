@@ -1,5 +1,12 @@
 #!/usr/bin/env fish
 # Defined interactively
+
+set -l git_dir (git rev-parse --absolute-git-dir 2>/dev/null)
+or begin
+    echo >&2 'git continue: not inside a git repository'
+    return 1
+end
+
 # An incremental merge keeps its state under refs/imerge. Continue it, and
 # finish it once the last pairwise conflict has been resolved.
 if test -n "$(git for-each-ref --count=1 refs/imerge)"
@@ -15,6 +22,49 @@ if test -n "$(git for-each-ref --count=1 refs/imerge)"
     return 0
 end
 
-git cherry-pick --continue
-or git rebase --continue
-or git merge --continue
+# The merge backend (including interactive rebases) uses rebase-merge.
+if test -d $git_dir/rebase-merge
+    git rebase --continue
+    return $status
+end
+
+# The apply backend uses rebase-apply. `git am` uses the same directory but
+# marks it with an `applying` file, while a rebase leaves `rebasing` behind.
+if test -d $git_dir/rebase-apply
+    if test -e $git_dir/rebase-apply/applying
+        git am --continue
+    else
+        git rebase --continue
+    end
+    return $status
+end
+
+# A single revert or cherry-pick only writes its head marker; a sequence also
+# writes sequencer/.
+if test -e $git_dir/REVERT_HEAD
+    git revert --continue
+    return $status
+end
+
+if test -e $git_dir/CHERRY_PICK_HEAD
+    git cherry-pick --continue
+    return $status
+end
+
+if test -d $git_dir/sequencer
+    set -l first_line (head -n 1 -- $git_dir/sequencer/todo 2>/dev/null)
+    if string match -q 'revert *' -- $first_line
+        git revert --continue
+    else
+        git cherry-pick --continue
+    end
+    return $status
+end
+
+if test -e $git_dir/MERGE_HEAD
+    git merge --continue
+    return $status
+end
+
+echo >&2 'git continue: no rebase, am, revert, cherry-pick, or merge in progress'
+return 1

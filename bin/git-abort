@@ -1,6 +1,58 @@
 #!/usr/bin/env fish
 # Defined interactively
-git cherry-pick --abort
-or git rebase --abort
-or git merge --abort
-or git am --abort
+# Abort whichever operation is in progress. The state markers under the git
+# directory identify the operation, so we run one abort command instead of
+# trying every one in turn.
+
+set -l git_dir (git rev-parse --absolute-git-dir 2>/dev/null)
+or begin
+    echo >&2 'git abort: not inside a git repository'
+    return 1
+end
+
+# The merge backend (including interactive rebases) uses rebase-merge.
+if test -d $git_dir/rebase-merge
+    git rebase --abort
+    return $status
+end
+
+# The apply backend uses rebase-apply. `git am` uses the same directory but
+# marks it with an `applying` file, while a rebase leaves `rebasing` behind.
+if test -d $git_dir/rebase-apply
+    if test -e $git_dir/rebase-apply/applying
+        git am --abort
+    else
+        git rebase --abort
+    end
+    return $status
+end
+
+# A single revert or cherry-pick only writes its head marker; a sequence also
+# writes sequencer/.
+if test -e $git_dir/REVERT_HEAD
+    git revert --abort
+    return $status
+end
+
+if test -e $git_dir/CHERRY_PICK_HEAD
+    git cherry-pick --abort
+    return $status
+end
+
+if test -d $git_dir/sequencer
+    set -l first_line (head -n 1 -- $git_dir/sequencer/todo 2>/dev/null)
+    if string match -q 'revert *' -- $first_line
+        git revert --abort
+    else
+        git cherry-pick --abort
+    end
+    return $status
+end
+
+if test -e $git_dir/MERGE_HEAD
+    git merge --abort
+    return $status
+end
+
+echo >&2 'git abort: no rebase, am, revert, cherry-pick, or merge in progress'
+return 1
