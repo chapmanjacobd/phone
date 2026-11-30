@@ -364,7 +364,7 @@ empty commit'
 # A destination file that differs from the source pre-image is 3-way merged,
 # so changes to other lines still arrive even though a verbatim apply fails.
 new_dst_file merge-3way merge-me "$(printf 'one\ntwo\nTHREE\nfour\nfive\nsix\nseven')"
-check_status 0 git copy --exists "$merge_commit" "$root/merge-3way"
+check_status 0 git copy --missing=skip --exists "$merge_commit" "$root/merge-3way"
 want=$(printf 'ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven')
 [ "$(cat "$root/merge-3way/merge-me")" = "$want" ] ||
     fail "merge-3way content: $(cat "$root/merge-3way/merge-me")"
@@ -375,7 +375,7 @@ new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/clash-skip/other"
 git -C "$root/clash-skip" add other
 git -C "$root/clash-skip" commit -qm 'add other'
-check_status 1 git copy --conflicts=skip --exists \
+check_status 1 git copy --missing=skip --conflicts=skip --exists \
     "$clash_commit^..$other_update" "$root/clash-skip"
 want='base
 add clash
@@ -390,12 +390,12 @@ update other'
 [ ! -d "$(git -C "$root/clash-skip" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'clash-skip left an am session'
 
-# --stop-on-conflict keeps the failed commit in place for manual resolution.
+# --conflicts=stop keeps the failed commit in place for manual resolution.
 new_dst_file stop-on-conflict clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/stop-on-conflict/other"
 git -C "$root/stop-on-conflict" add other
 git -C "$root/stop-on-conflict" commit -qm 'add other'
-check_status 1 git copy --stop-on-conflict --exists \
+check_status 1 git copy --missing=skip --conflicts=stop --exists \
     "$clash_commit^..$other_update" "$root/stop-on-conflict"
 [ -d "$(git -C "$root/stop-on-conflict" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'stop-on-conflict did not leave an am session'
@@ -403,7 +403,6 @@ check_status 1 git copy --stop-on-conflict --exists \
     fail 'stop-on-conflict copied a later commit'
 git -C "$root/stop-on-conflict" am --abort >/dev/null 2>&1 ||
     fail 'stop-on-conflict am session could not be aborted'
-
 # --conflicts=open hands the conflict to git conflicts and continues the am
 # session once the resolver has staged the result.
 fakebin=$root/fakebin
@@ -418,7 +417,7 @@ new_dst_file conflicts-open clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-open/other"
 git -C "$root/conflicts-open" add other
 git -C "$root/conflicts-open" commit -qm 'add other'
-check_status 0 env PATH="$fakebin:$PATH" git copy --conflicts=open --exists \
+check_status 0 env PATH="$fakebin:$PATH" git copy --missing=skip --conflicts=open --exists \
     "$clash_commit^..$other_update" "$root/conflicts-open"
 want='base
 add clash
@@ -534,6 +533,100 @@ update newr'
 [ -e "$root/missing-rename/oldr" ] &&
     fail 'missing-rename kept the rename source'
 
+# A destination file whose content matches an older source commit is caught up
+# by replaying the commits that touch it, instead of merging the final change
+# against the old version.
+printf 'one\ntwo\nthree\nfour\nfive\nsix\n' >"$src/catchup"
+git -C "$src" add catchup
+git -C "$src" commit -qm 'add catchup'
+printf 'one\nTWO\nthree\nfour\nfive\nsix\n' >"$src/catchup"
+git -C "$src" commit -qam 'catchup v2'
+printf 'one\nTWO\nthree\nfour\nFIVE\nsix\n' >"$src/catchup"
+git -C "$src" commit -qam 'catchup v3'
+catchup_v3=$(git -C "$src" rev-parse HEAD)
+new_dst_file catchup-include catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
+if ! out=$(git copy --missing=include "$catchup_v3" \
+    "$root/catchup-include" 2>&1); then
+    fail "catchup-include failed: $out"
+fi
+want='base
+add catchup
+catchup v2
+catchup v3'
+[ "$(subjects "$root/catchup-include")" = "$want" ] ||
+    fail "catchup-include subjects: $(subjects "$root/catchup-include")"
+want=$(printf 'one\nTWO\nthree\nfour\nFIVE\nsix')
+[ "$(cat "$root/catchup-include/catchup")" = "$want" ] ||
+    fail "catchup-include content: $(cat "$root/catchup-include/catchup")"
+case $out in
+    *'catchup v2'*) ;;
+    *) fail "catchup-include did not preview the gap commit: $out" ;;
+esac
+
+# A missing file with intermediate changes is caught up through them, not just
+# created at its first version.
+new_dst absent-chain
+check_status 0 git copy --missing=include "$catchup_v3" "$root/absent-chain"
+want='base
+add catchup
+catchup v2
+catchup v3'
+[ "$(subjects "$root/absent-chain")" = "$want" ] ||
+    fail "absent-chain subjects: $(subjects "$root/absent-chain")"
+want=$(printf 'one\nTWO\nthree\nfour\nFIVE\nsix')
+[ "$(cat "$root/absent-chain/catchup")" = "$want" ] ||
+    fail "absent-chain content: $(cat "$root/absent-chain/catchup")"
+
+# Answering no to the prompt leaves the gap commits out; the selected commit
+# still applies on top of the destination's older version.
+new_dst_file catchup-skip catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
+check_status 0 git copy --missing=ask "$catchup_v3" "$root/catchup-skip" </dev/null
+want='base
+add catchup
+catchup v3'
+[ "$(subjects "$root/catchup-skip")" = "$want" ] ||
+    fail "catchup-skip subjects: $(subjects "$root/catchup-skip")"
+want=$(printf 'one\ntwo\nthree\nfour\nFIVE\nsix')
+[ "$(cat "$root/catchup-skip/catchup")" = "$want" ] ||
+    fail "catchup-skip content: $(cat "$root/catchup-skip/catchup")"
+
+# --missing=skip is the strict form: a file behind the source blocks its commit.
+new_dst_file catchup-strict catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
+head_before=$(git -C "$root/catchup-strict" rev-parse HEAD)
+check_status 1 git copy --missing=skip "$catchup_v3" "$root/catchup-strict"
+[ "$(git -C "$root/catchup-strict" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'catchup-strict changed the destination'
+want=$(printf 'one\ntwo\nthree\nfour\nfive\nsix')
+[ "$(cat "$root/catchup-strict/catchup")" = "$want" ] ||
+    fail 'catchup-strict changed the file'
+
+# A destination already holding the commit's result for a path needs no
+# catch-up, even though that content is not the source parent.
+new_dst_file already-applied catchup \
+    "$(printf 'one\nTWO\nthree\nfour\nFIVE\nsix')"
+head_before=$(git -C "$root/already-applied" rev-parse HEAD)
+check_status 0 git copy "$catchup_v3" "$root/already-applied" </dev/null
+[ "$(git -C "$root/already-applied" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'already-applied added a commit'
+
+# A destination file already at a newer source state is not regressed by an
+# older commit.
+printf 'a1\n' >"$src/ahead"
+git -C "$src" add ahead
+git -C "$src" commit -qm 'add ahead'
+printf 'a2\n' >"$src/ahead"
+git -C "$src" commit -qam 'ahead v2'
+ahead_v2=$(git -C "$src" rev-parse HEAD)
+printf 'a3\n' >"$src/ahead"
+git -C "$src" commit -qam 'ahead v3'
+new_dst_file ahead-later ahead a3
+head_before=$(git -C "$root/ahead-later" rev-parse HEAD)
+check_status 0 git copy "$ahead_v2" "$root/ahead-later" </dev/null
+[ "$(git -C "$root/ahead-later" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'ahead-later regressed the file'
+[ "$(cat "$root/ahead-later/ahead")" = a3 ] ||
+    fail 'ahead-later changed the newer content'
+
 # The default asks; without an answer it skips rather than hanging.
 new_dst missing-ask
 if out=$(git copy "$dep_update" "$root/missing-ask" </dev/null 2>&1); then
@@ -567,6 +660,7 @@ check_status 2 git copy --bogus -1 "$root/dry-run"
 check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
 check_status 2 git copy --missing=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
+check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
 
 echo PASS

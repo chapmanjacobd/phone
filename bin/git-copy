@@ -23,18 +23,22 @@
 # "sha1 information is lacking". A commit that still conflicts opens
 # git conflicts on a terminal and continues once it is resolved; without a
 # terminal, or with --conflicts=skip, it is skipped and the remaining commits
-# are applied. --stop-on-conflict leaves the failed commit in place instead.
+# are applied. --conflicts=stop leaves the failed commit in place instead.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
 # of paths.
 #
 # When a commit needs a file the destination has never had, the commit that
-# added it can be pulled in at run time. The prompt names the adding commit and
-# the files it would copy. Filters still apply: an addition dropped by
-# --exists or --diff-filter is never pulled in, and a deletion of an absent
-# path is treated as already done rather than adding the file only to delete
-# it again. --missing=include|skip answers the prompt without a terminal.
+# added it can be pulled in at run time. When the destination has a different
+# version of the file, git copy looks for that version in the source history
+# and offers to replay the commits between it and the source parent, so the
+# file catches up through the same changes instead of merging across them. The
+# prompt names the commits and the files each would copy. Filters still apply:
+# an addition dropped by --exists or --diff-filter is never pulled in, and a
+# deletion of an absent path is treated as already done rather than adding the
+# file only to delete it again. --missing=include|skip answers the prompt
+# without a terminal; --missing=skip skips a commit whose file is behind.
 set -euo pipefail
 
 usage() {
@@ -55,7 +59,8 @@ Arguments:
 
 Options:
   -n, --dry-run    list the commits and files without copying them
-  -v, --verbose    with --dry-run, list the files each commit changes
+  -v, --verbose    show the files each commit changes in a dry run, and why a
+                   divergent file cannot be caught up while copying
       --keep-empty keep commits whose changes are empty or already applied
   -e, --exists, --existing-only
                    ignore added files and renames; only apply changes to
@@ -64,18 +69,16 @@ Options:
                    only copy the change kinds in FILTER, like git diff
                    --diff-filter; lowercase letters exclude them (default: all)
       --missing=ask|include|skip
-                   when a commit needs a path the destination has never had:
-                   ask before copying the commit that added it (default),
-                   copy that commit, or skip the commit. The filters still
-                   apply; an addition they drop is never pulled in
-      --conflicts=auto|open|skip
+                   when a commit needs a path the destination lacks or has an
+                   older version of it: ask before copying the source commits
+                   that would catch it up (default), copy them, or skip the
+                   commit. Answering no to the prompt leaves the commit to
+                   the merge. The filters still apply
+      --conflicts=auto|open|skip|stop
                    when a commit does not apply: open git conflicts and
                    continue after it is resolved (auto opens on a terminal
-                   when git conflicts is available, otherwise skips), or
-                   skip the commit
-      --stop-on-conflict
-                   leave a commit that does not apply in place and stop,
-                   without opening git conflicts, so it can be resolved with
+                   when git conflicts is available, otherwise skips); skip
+                   the commit; or stop with the commit left in place for
                    git am --continue
   -h, --help       show this help
 
@@ -98,7 +101,6 @@ dry_run=0
 verbose=0
 keep_empty=0
 existing_only=0
-stop_on_conflict=0
 missing=ask
 conflicts=auto
 diff_filter=''
@@ -111,7 +113,6 @@ while (($#)); do
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
         -e|--exists|--existing-only) existing_only=1 ;;
-        --stop-on-conflict) stop_on_conflict=1 ;;
         --conflicts=*) conflicts=${1#*=} ;;
         --conflicts)
             (($# >= 2)) || die '--conflicts needs a value'
@@ -148,8 +149,9 @@ done
 [[ $missing == ask || $missing == include || $missing == skip ]] ||
     die "invalid --missing: $missing (want ask, include, or skip)"
 
-[[ $conflicts == auto || $conflicts == open || $conflicts == skip ]] ||
-    die "invalid --conflicts: $conflicts (want auto, open, or skip)"
+[[ $conflicts == auto || $conflicts == open || $conflicts == skip ||
+    $conflicts == stop ]] ||
+    die "invalid --conflicts: $conflicts (want auto, open, skip, or stop)"
 
 destination=${args[-1]}
 unset 'args[-1]'
@@ -607,7 +609,7 @@ resolve_conflicts() {
     return 1
 }
 
-declare -A attempted=() skip_reason=()
+declare -A attempted=() skip_reason=() dependency_handled=()
 skipped=()
 
 record_skip() {
@@ -615,51 +617,141 @@ record_skip() {
     skip_reason[$1]=$2
 }
 
-# Set missing_path and missing_kind to the first pre-image the destination
-# lacks. Added files need nothing.
-next_missing() {
-    local sha=$1 kind p1 p2
-    missing_path=''
-    missing_kind=''
+# Set dep_path and dep_kind to the first changed path whose destination state
+# differs from the source pre-image: absent, or present with another blob.
+# Added files need no pre-image, and a deletion's content does not matter.
+next_dependency() {
+    local sha=$1 kind p1 p2 dest src
+    dep_path=''
+    dep_kind=''
     while IFS=$'\t' read -r kind p1 p2; do
         [[ -n $kind ]] || continue
-        [[ $kind == A ]] && continue
-        dest_has "$p1" && continue
-        missing_path=$p1
-        missing_kind=$kind
+        case $kind in
+            A|D) continue ;;
+        esac
+        [[ -n ${dependency_handled[$sha:$p1]+set} ]] && continue
+        if dest=$(git -C "$destination" rev-parse --quiet --verify "HEAD:$p1"); then
+            src=$(git rev-parse --quiet --verify "$sha^:$p1") || src=''
+            [[ $dest == "$src" ]] && continue
+        fi
+        dep_path=$p1
+        dep_kind=$kind
         return 0
     done <<<"${changes[$sha]}"
     return 1
 }
 
+# The newest ancestor of $1 that has $3 at $2, or empty. Extra git log
+# arguments select the history to search.
+find_basis() {
+    local consumer=$1 path=$2 blob=$3 sha
+    shift 3
+    while IFS= read -r sha; do
+        [[ -n $sha ]] || continue
+        if [[ $(git rev-parse --quiet --verify "$sha:$path") == "$blob" ]]; then
+            printf '%s\n' "$sha"
+            return 0
+        fi
+    done < <(git log --full-history --format=%H "$@" -- "$path")
+    return 0
+}
+
+# Print the commits that would carry a path from the basis to the consumer's
+# parent, with the paths each would copy under the current filters. The
+# simulated file set lets --exists see files added by an earlier commit in the
+# same catch-up chain.
+preview_gap_commits() {
+    local consumer=$1 path=$2 basis=$3 c kind p1 p2 out p
+    declare -A preview_have=()
+    while IFS= read -r p; do
+        preview_have[$p]=1
+    done < <(git -C "$destination" ls-tree -r --name-only HEAD)
+
+    while IFS= read -r c; do
+        [[ -n $c ]] || continue
+        collect_changes "$c"
+        if ((existing_only)); then
+            out=''
+            while IFS=$'\t' read -r kind p1 p2; do
+                [[ -n $kind ]] || continue
+                case $kind in
+                    A|R|C) ;;
+                    D)
+                        if [[ -n ${preview_have[$p1]+set} ]]; then
+                            out+=$kind$'\t'$p1$'\t'$p2$'\n'
+                            unset 'preview_have[$p1]'
+                        fi
+                        ;;
+                    *)
+                        if [[ -n ${preview_have[$p1]+set} ]]; then
+                            out+=$kind$'\t'$p1$'\t'$p2$'\n'
+                        fi
+                        ;;
+                esac
+            done <<<"${changes[$c]}"
+            changes[$c]=$out
+        fi
+        printf '  %s\n' "$(git show -s --format='%h %s' "$c")" >&2
+        if [[ -z ${changes[$c]} ]]; then
+            printf '    (nothing under the current filters)\n' >&2
+        else
+            print_changes "$c"
+        fi
+    done < <(git rev-list --reverse --no-merges "$basis..$consumer^" -- "$path")
+}
+
+drop_path_change() {
+    local sha=$1 path=$2 kind p1 p2 out='' removed=0
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        if [[ $kind != R && $kind != C && $p1 == "$path" ]]; then
+            removed=1
+            continue
+        fi
+        out+=$kind$'\t'$p1$'\t'$p2$'\n'
+    done <<<"${changes[$sha]}"
+    if ((removed)); then
+        changes[$sha]=$out
+    fi
+    ((removed))
+}
+
 apply_with_deps() {
     local sha=$1 depth=$2 patch
-    local dropped=0
-    if drop_satisfied_deletions "$sha"; then
-        dropped=1
-    fi
+    local had_changes=0 existed
+    [[ -n ${changes[$sha]} ]] && had_changes=1
+    drop_satisfied_deletions "$sha" || true
+
+    while next_dependency "$sha"; do
+        existed=0
+        dest_has "$dep_path" && existed=1
+        if ! resolve_dependency "$sha" "$dep_path" "$dep_kind" "$depth"; then
+            record_skip "$sha" "needs $dep_path"
+            return 1
+        fi
+        # A path that was absent is checked again: the provider only adds its
+        # first version, so the same path may still be behind and need the
+        # commits between that version and the consumer's parent.
+        if ((existed)); then
+            dependency_handled[$sha:$dep_path]=1
+        fi
+    done
+
     patch=$(mktemp "$patch_dir/apply.XXXXXX") || return 1
     make_patch "$sha" "$patch"
-    if ((dropped)) && [[ -z ${changes[$sha]} ]]; then
+    if ((had_changes)) && [[ -z ${changes[$sha]} ]]; then
         : >"$patch"
     fi
     if [[ ! -s $patch ]]; then
         return 2
     fi
 
-    while next_missing "$sha"; do
-        if ! resolve_provider "$sha" "$missing_path" "$depth"; then
-            record_skip "$sha" "needs $missing_path"
-            return 1
-        fi
-    done
-
     import_preimage_blobs "$patch"
     if git -C "$destination" am "${am_args[@]}" <"$patch"; then
         return 0
     fi
 
-    if ((stop_on_conflict)); then
+    if [[ $conflicts == stop ]]; then
         cat >&2 <<EOF
 git copy: stopped while copying into $destination.
 The failed commit is left in place; resolve it and run
@@ -682,75 +774,154 @@ EOF
     return 1
 }
 
-# Offer to copy the commit that added a path the consumer needs. Returns 0
-# when it was copied, 1 when it was skipped or the filters forbid it.
-resolve_provider() {
-    local consumer=$1 need=$2 depth=$3
-    local provider short consumer_desc rc
+# Resolve one path whose destination state differs from the source pre-image.
+# Absent paths need the commit that introduces them, and skipping that commit
+# blocks the consumer. A path with different content needs the commits between
+# the destination's version and the source parent; skipping those just leaves
+# the consumer to merge. Returns 1 only when the consumer cannot proceed.
+resolve_dependency() {
+    local consumer=$1 path=$2 kind=$3 depth=$4
+    local consumer_desc dest src provider short basis elsewhere rc c
     consumer_desc=$(git show -s --format='%h %s' "$consumer")
 
     if ((depth > 100)); then
         printf 'git copy: %s needs %s, but the dependency chain is too deep\n' \
-            "$consumer_desc" "$need" >&2
+            "$consumer_desc" "$path" >&2
         return 1
     fi
 
-    provider=$(provider_for "$consumer" "$need")
-    if [[ -z $provider ]]; then
-        printf 'git copy: %s needs %s, but no ancestor introduces it\n' \
-            "$consumer_desc" "$need" >&2
-        return 1
-    fi
-    short=$(git show -s --format='%h %s' "$provider")
+    if ! dest=$(git -C "$destination" rev-parse --quiet --verify "HEAD:$path"); then
+        provider=$(provider_for "$consumer" "$path")
+        if [[ -z $provider ]]; then
+            printf 'git copy: %s needs %s, but no ancestor introduces it\n' \
+                "$consumer_desc" "$path" >&2
+            return 1
+        fi
+        short=$(git show -s --format='%h %s' "$provider")
 
-    if [[ -n ${attempted[$provider]+set} ]]; then
-        printf 'git copy: %s needs %s, introduced by %s, which was already skipped\n' \
-            "$consumer_desc" "$need" "$short" >&2
-        return 1
-    fi
+        if [[ -n ${attempted[$provider]+set} ]]; then
+            printf 'git copy: %s needs %s, introduced by %s, which was already skipped\n' \
+                "$consumer_desc" "$path" "$short" >&2
+            return 1
+        fi
 
-    collect_changes "$provider"
-    if ((existing_only)); then
-        filter_existing_dest "$provider"
-    fi
-
-    printf '\n%s needs %s, which the destination does not have.\n' \
-        "$consumer_desc" "$need" >&2
-    printf 'It was introduced by %s, which would copy:\n' "$short" >&2
-    if [[ -z ${changes[$provider]} ]]; then
-        printf '    (nothing under the current filters)\n' >&2
-    else
-        print_changes "$provider"
-    fi
-
-    if ! change_supplies "$provider" "$need"; then
+        collect_changes "$provider"
         if ((existing_only)); then
-            printf 'git copy: --exists ignores added files and renames, so this cannot supply %s.\n' \
-                "$need" >&2
+            filter_existing_dest "$provider"
+        fi
+
+        printf '\n%s needs %s, which the destination does not have.\n' \
+            "$consumer_desc" "$path" >&2
+        printf 'It was introduced by %s, which would copy:\n' "$short" >&2
+        if [[ -z ${changes[$provider]} ]]; then
+            printf '    (nothing under the current filters)\n' >&2
         else
-            printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
-                "$need" >&2
+            print_changes "$provider"
+        fi
+
+        if ! change_supplies "$provider" "$path"; then
+            if ((existing_only)); then
+                printf 'git copy: --exists ignores added files and renames, so this cannot supply %s.\n' \
+                    "$path" >&2
+            else
+                printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
+                    "$path" >&2
+            fi
+            return 1
+        fi
+
+        case $missing in
+            skip) return 1 ;;
+            include) ;;
+            *) confirm_include || return 1 ;;
+        esac
+
+        attempted[$provider]=1
+        rc=0
+        apply_with_deps "$provider" $((depth + 1)) || rc=$?
+        if ((rc == 0)); then
+            return 0
+        fi
+        if ((rc == 2)); then
+            printf 'git copy: %s has nothing to apply under the current filters\n' \
+                "$short" >&2
         fi
         return 1
     fi
 
-    case $missing in
-        skip) return 1 ;;
-        include) ;;
-        *) confirm_include || return 1 ;;
-    esac
+    # The destination has the path but with different content.
+    src=$(git rev-parse --quiet --verify "$consumer^:$path") || src=''
+    [[ -n $src && $dest == "$src" ]] && return 0
 
-    attempted[$provider]=1
-    apply_with_deps "$provider" $((depth + 1))
-    rc=$?
-    if ((rc == 0)); then
+    # The destination already has this commit's result for the path, so the
+    # change is already applied even if another file in the commit is not.
+    if post=$(git rev-parse --quiet --verify "$consumer:$path"); then
+        [[ $dest == "$post" ]] && return 0
+    fi
+
+    basis=$(find_basis "$consumer" "$path" "$dest" "$consumer^")
+    if [[ -z $basis ]]; then
+        elsewhere=$(find_basis "$consumer" "$path" "$dest" --all)
+        if [[ -n $elsewhere ]] &&
+            git merge-base --is-ancestor "$consumer" "$elsewhere"; then
+            printf '\n%s changes %s, but the destination already has a newer version from %s; dropping the change.\n' \
+                "$consumer_desc" "$path" \
+                "$(git show -s --format='%h %s' "$elsewhere")" >&2
+            drop_path_change "$consumer" "$path"
+            return 0
+        fi
+        if [[ -n $elsewhere ]]; then
+            if ((verbose)); then
+                printf '\n%s changes %s, but the destination has a different version.\n' \
+                    "$consumer_desc" "$path" >&2
+                printf 'That version exists at %s, but not in this history; leaving it to the merge.\n' \
+                    "$(git show -s --format='%h %s' "$elsewhere")" >&2
+            fi
+        elif ((verbose)); then
+            printf '\n%s changes %s, but the destination version is not in the source history; leaving it to the merge.\n' \
+                "$consumer_desc" "$path" >&2
+        fi
         return 0
     fi
-    if ((rc == 2)); then
-        printf 'git copy: %s has nothing to apply under the current filters\n' \
-            "$short" >&2
-    fi
-    return 1
+
+    printf '\n%s changes %s, but the destination has a different version.\n' \
+        "$consumer_desc" "$path" >&2
+    printf 'The destination matches %s; catching up would copy:\n' \
+        "$(git show -s --format='%h %s' "$basis")" >&2
+    preview_gap_commits "$consumer" "$path" "$basis"
+
+    case $missing in
+        skip)
+            printf 'git copy: skipping %s; %s is behind the source\n' \
+                "$consumer_desc" "$path" >&2
+            return 1
+            ;;
+        include) ;;
+        *)
+            if ! confirm_include; then
+                printf 'git copy: leaving %s to the merge\n' "$path" >&2
+                return 0
+            fi
+            ;;
+    esac
+
+    while IFS= read -r c; do
+        [[ -n $c ]] || continue
+        if [[ -n ${skip_reason[$c]+set} ]]; then
+            printf 'git copy: %s was skipped earlier, so %s cannot catch up\n' \
+                "$(git show -s --format=%h "$c")" "$path" >&2
+            return 0
+        fi
+        attempted[$c]=1
+        rc=0
+        apply_with_deps "$c" $((depth + 1)) || rc=$?
+        if ((rc == 1)); then
+            printf 'git copy: %s did not apply; leaving %s to the merge\n' \
+                "$(git show -s --format=%h "$c")" "$path" >&2
+            return 0
+        fi
+    done < <(git rev-list --reverse --no-merges "$basis..$consumer^" -- "$path")
+    return 0
 }
 
 am_args=(-3)
@@ -773,7 +944,7 @@ if ((${#skipped[@]})); then
     done
     cat >&2 <<EOF
 Changes that depend on a skipped commit were likely skipped too. Re-run the
-copy with -- <path>... to narrow it, with --stop-on-conflict to resolve one,
+copy with -- <path>... to narrow it, with --conflicts=stop to resolve one,
 or with --missing=include to pull in a needed commit automatically.
 EOF
     exit 1
