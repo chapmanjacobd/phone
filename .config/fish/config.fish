@@ -1,6 +1,3 @@
-status job-control full  # https://github.com/fish-shell/fish-shell/issues/5036
-set -gx LESS_SHELL_COPTION -
-
 # Termux's login sets TMPDIR, but sshd, cron and other non-login entrypoints do
 # not. Without it, mkstemp falls back to /tmp, which Android does not allow
 # apps to write to.
