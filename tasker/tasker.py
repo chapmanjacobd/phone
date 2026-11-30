@@ -356,6 +356,14 @@ def assert_clean(text: str) -> None:
         raise SystemExit("refusing to write unredacted secrets:\n" + "\n".join(found))
 
 
+def sanitize_text(raw: str, secrets: Path) -> tuple[str, dict[str, str]]:
+    """Redact *raw* and persist any new values in *secrets*."""
+    sanitized, values = redact(raw, load_secrets(secrets))
+    assert_clean(sanitized)
+    save_secrets(secrets, values)
+    return sanitized, values
+
+
 def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
     """Convert a Tasker data backup into a standalone project export.
 
@@ -413,6 +421,20 @@ def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
     return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
 
 
+def config_diff(
+    tracked: Path, current: str, *, phone: str, remote: str
+) -> list[str]:
+    """Compare sanitized *current* text with the tracked config."""
+    return list(
+        difflib.unified_diff(
+            tracked.read_text(encoding="utf-8").splitlines(keepends=True),
+            current.splitlines(keepends=True),
+            fromfile=str(tracked),
+            tofile=f"{phone}:{remote}",
+        )
+    )
+
+
 def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     """Run a command and return stdout, raising on failure."""
     arguments = list(command)
@@ -455,12 +477,24 @@ def _adb_device_serials() -> list[str]:
     return serials
 
 
+def _identity_command() -> str:
+    """Return the shell command that prints the device identity properties."""
+    return "; ".join(f"getprop {prop}" for prop in IDENTITY_PROPERTIES)
+
+
 def _phone_identity(phone: str) -> str:
     """Return the product identity of the SSH phone, if it is reachable."""
-    command = "; ".join(f"getprop {prop}" for prop in IDENTITY_PROPERTIES)
     try:
         return _run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", phone, command]
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=2",
+                phone,
+                _identity_command(),
+            ]
         ).strip()
     except SystemExit:
         return ""
@@ -468,9 +502,10 @@ def _phone_identity(phone: str) -> str:
 
 def _adb_identity(serial: str) -> str:
     """Return the product identity of one adb device."""
-    command = "; ".join(f"getprop {prop}" for prop in IDENTITY_PROPERTIES)
     try:
-        return _run(["adb", "-s", serial, "shell", command]).strip()
+        return _run(
+            ["adb", "-s", serial, "shell", _identity_command()]
+        ).strip()
     except SystemExit:
         return ""
 
@@ -712,6 +747,23 @@ def trigger_backup(args: argparse.Namespace) -> None:
     time.sleep(args.wait)
 
 
+def _remove_shared_temp(
+    args: argparse.Namespace,
+    values: dict[str, str],
+    token: str,
+    kind: str,
+) -> None:
+    """Remove Tasker's shared-storage handoff file when its token exists."""
+    if token not in values:
+        return
+    remove_remote(
+        args.phone,
+        shared_temp_path(values, token, kind),
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
+
+
 def pull_backup(args: argparse.Namespace) -> str:
     """Read the Termux-home backup and remove the handoff files."""
     values = load_secrets(args.secrets)
@@ -723,13 +775,7 @@ def pull_backup(args: argparse.Namespace) -> str:
             adb_serial=args.adb_serial,
         )
     finally:
-        if BACKUP_TEMP_ID_TOKEN in values:
-            remove_remote(
-                args.phone,
-                shared_temp_path(values, BACKUP_TEMP_ID_TOKEN, "backup"),
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
+        _remove_shared_temp(args, values, BACKUP_TEMP_ID_TOKEN, "backup")
     if not args.keep_backup:
         remove_remote(
             args.phone,
@@ -749,12 +795,8 @@ def fresh_pull(args: argparse.Namespace) -> str:
 
 def cmd_capture(args: argparse.Namespace) -> int:
     """Pull the phone backup, sanitize it, and update the tracked file."""
-    raw = fresh_pull(args)
-    sanitized, values = redact(raw, load_secrets(args.secrets))
-    assert_clean(sanitized)
-    save_secrets(args.secrets, values)
-    args.tracked.parent.mkdir(parents=True, exist_ok=True)
-    args.tracked.write_text(sanitized, encoding="utf-8")
+    sanitized, values = sanitize_text(fresh_pull(args), args.secrets)
+    write_output(args.tracked, sanitized)
     print(f"wrote {args.tracked} ({len(values)} secret values in {args.secrets})")
     return 0
 
@@ -767,12 +809,24 @@ def write_output(path: Path, text: str, *, private: bool = False) -> None:
         path.chmod(0o600)
 
 
+def render_file(
+    path: Path, args: argparse.Namespace
+) -> tuple[str, dict[str, str]]:
+    """Render a sanitized file with the configured secrets."""
+    values = load_secrets(args.secrets)
+    rendered = render(
+        path.read_text(encoding="utf-8"),
+        values,
+        allow_missing=args.allow_missing,
+    )
+    return rendered, values
+
+
 def cmd_sanitize(args: argparse.Namespace) -> int:
     """Sanitize a local file."""
-    raw = Path(args.input).read_text(encoding="utf-8")
-    sanitized, values = redact(raw, load_secrets(args.secrets))
-    assert_clean(sanitized)
-    save_secrets(args.secrets, values)
+    sanitized, values = sanitize_text(
+        Path(args.input).read_text(encoding="utf-8"), args.secrets
+    )
     write_output(Path(args.output), sanitized)
     print(f"wrote {args.output} ({len(values)} secret values in {args.secrets})")
     return 0
@@ -780,10 +834,7 @@ def cmd_sanitize(args: argparse.Namespace) -> int:
 
 def cmd_render(args: argparse.Namespace) -> int:
     """Render a sanitized file back to raw XML."""
-    text = Path(args.input).read_text(encoding="utf-8")
-    rendered = render(
-        text, load_secrets(args.secrets), allow_missing=args.allow_missing
-    )
+    rendered, _ = render_file(Path(args.input), args)
     if args.output == "-":
         sys.stdout.write(rendered)
     else:
@@ -794,10 +845,7 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 def cmd_project(args: argparse.Namespace) -> int:
     """Write a Tasker project export from the sanitized backup."""
-    text = Path(args.input).read_text(encoding="utf-8")
-    rendered = render(
-        text, load_secrets(args.secrets), allow_missing=args.allow_missing
-    )
+    rendered, _ = render_file(Path(args.input), args)
     write_output(
         Path(args.output), project_xml(rendered, args.name), private=True
     )
@@ -809,15 +857,8 @@ def cmd_diff(args: argparse.Namespace) -> int:
     """Compare the phone's current config with the tracked sanitized config."""
     raw = fresh_pull(args)
     current, _ = redact(raw, load_secrets(args.secrets))
-    tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
-    current_lines = current.splitlines(keepends=True)
-    diff = list(
-        difflib.unified_diff(
-            tracked,
-            current_lines,
-            fromfile=str(args.tracked),
-            tofile=f"{args.phone}:{args.remote}",
-        )
+    diff = config_diff(
+        args.tracked, current, phone=args.phone, remote=args.remote
     )
     if diff:
         sys.stdout.writelines(diff)
@@ -836,13 +877,7 @@ def cleanup_restore(
     can be inspected or retried without rendering it again.
     """
     values = load_secrets(args.secrets)
-    if RESTORE_TEMP_ID_TOKEN in values:
-        remove_remote(
-            args.phone,
-            shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore"),
-            transport=args.transport,
-            adb_serial=args.adb_serial,
-        )
+    _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
     if remove_rendered:
         remove_remote(
             args.phone,
@@ -878,12 +913,7 @@ def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
 
 def cmd_apply(args: argparse.Namespace) -> int:
     """Upload a full backup and ask Tasker to import it via the UUID trigger."""
-    values = load_secrets(args.secrets)
-    rendered = render(
-        args.tracked.read_text(encoding="utf-8"),
-        values,
-        allow_missing=args.allow_missing,
-    )
+    rendered, values = render_file(args.tracked, args)
     upload(
         args.phone,
         args.restore_remote,
@@ -913,14 +943,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         trigger_backup(args)
         raw = pull_backup(args)
         current, _ = redact(raw, values)
-        tracked = args.tracked.read_text(encoding="utf-8").splitlines(keepends=True)
-        diff = list(
-            difflib.unified_diff(
-                tracked,
-                current.splitlines(keepends=True),
-                fromfile=str(args.tracked),
-                tofile=f"{args.phone}:{args.remote}",
-            )
+        diff = config_diff(
+            args.tracked, current, phone=args.phone, remote=args.remote
         )
         verified = not diff
     finally:
@@ -948,10 +972,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_push(args: argparse.Namespace) -> int:
     """Render the tracked config and import it into Tasker."""
-    text = args.tracked.read_text(encoding="utf-8")
-    rendered = render(
-        text, load_secrets(args.secrets), allow_missing=args.allow_missing
-    )
+    rendered, _ = render_file(args.tracked, args)
     project = project_xml(rendered, args.name)
     upload(
         args.phone,
