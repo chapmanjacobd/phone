@@ -46,6 +46,14 @@ adb push "$repo_root/tasker/sounds/truck-reversing-beep.ogg" "$alert_sound_remot
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
     -d "file://$alert_sound_remote" >/dev/null
 
+# The screen-off drain helper runs from Termux and needs Shizuku, and both it
+# and Tasker are stopped from running when Android puts them in Doze. Termux
+# addons share the Termux UID, so one entry covers Termux, Termux:API, and
+# Termux:Tasker.
+for package in com.termux "$tasker_package"; do
+    adb shell dumpsys deviceidle whitelist +"$package" >/dev/null 2>&1 || true
+done
+
 # Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
 # Shizuku over USB makes the tracked airplane-mode profile work without root.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then

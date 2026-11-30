@@ -404,20 +404,22 @@ which is the same estimate the battery settings page shows, instead of adding
 another CPU sampler.
 
 When the display turns off, the arm profile records a baseline. The 15-minute
-check waits until the screen has been off and the charger disconnected for at
-least 30 minutes, then compares the current estimates with the baseline.
-Third-party apps that added at least 5 mAh in that window are force-stopped,
-highest first, at most three per window. The baseline then moves forward, so
-the next window only sees new drain. Android can defer the 15-minute tick in
-deep doze; the helper uses the real screen-off duration from `dumpsys power`,
-so it acts at the next wake instead of restarting the 30-minute wait.
+check waits until the baseline is at least 30 minutes old, then compares the
+current estimates with it. Third-party apps that added at least 5 mAh are
+force-stopped, highest first, at most three per check. The baseline then moves
+forward, so the next check only sees new drain, and the notification reports
+the interval that delta covers, for example `12.4 mAh in 31m`. Android can
+defer the 15-minute tick in deep doze; the helper uses the real screen-off
+duration from `dumpsys power`, so it acts at the next wake instead of
+restarting the wait. If a build does not expose per-state estimates, the poll
+prints an `error` line and stops nothing.
 
 `am force-stop` needs Shizuku and `rish`
-just like the airplane-mode action. If the Shizuku connection fails, the helper
-skips the slow `rish` retry for 30 minutes and posts at most one `error`
+just like the airplane-mode action. `.github/setup-tasker.sh` adds Shizuku,
+Termux, and Tasker to the Doze whitelist. If the Shizuku connection fails, the
+helper skips the slow `rish` retry for 30 minutes and posts at most one `error`
 notification per hour. Termux itself must be authorized in Shizuku. If `rish`
-reports that the connection was blocked, open Shizuku, re-authorize Termux, and
-disable battery optimization for both apps.
+reports that the connection was blocked, open Shizuku and re-authorize Termux.
 
 Termux (including the Termux:API, Tasker, Boot, Widget, and X11 packages),
 Tasker, Shizuku, BasicSync, Tailscale, and the system clock are allowlisted by
@@ -444,8 +446,10 @@ python3 tasker/screen_off_drain.py reset
 ```
 
 Use `poll --dry-run --force` to see what would be stopped without stopping
-anything. Tune `--min-mah`, `--min-idle`, `--min-window`, and `--max-kills` on
-the `poll` action in `Screen-off Drain Poll`.
+anything. `--force` skips the timing guards and is refused without `--dry-run`;
+when no baseline exists it reports the phone's cumulative estimate and labels
+it `cumulative`. Tune `--min-mah`, `--min-idle`, `--min-window`, and
+`--max-kills` on the `poll` action in `Screen-off Drain Poll`.
 
 Trigger the dry run without waiting for a screen-off window:
 

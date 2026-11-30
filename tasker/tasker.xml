@@ -3388,7 +3388,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			</Bundle>
 			<Str sr="arg1" ve="3">com.termux.tasker</Str>
 			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
-			<Int sr="arg3" val="25" />
+			<Int sr="arg3" val="60" />
 			<Int sr="arg4" val="1" />
 		</Action>
 		<Action sr="act1" ve="7">
@@ -3478,7 +3478,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			</Bundle>
 			<Str sr="arg1" ve="3">com.termux.tasker</Str>
 			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
-			<Int sr="arg3" val="25" />
+			<Int sr="arg3" val="60" />
 			<Int sr="arg4" val="1" />
 		</Action>
 		<Action sr="act1" ve="7">

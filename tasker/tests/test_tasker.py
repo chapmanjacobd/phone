@@ -325,6 +325,9 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
         "/data/data/com.termux/files/home/.shortcuts/tasks/screen-off-drain.sh"
     )
     assert vals.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
+    timeout = termux.find("Int[@sr='arg3']")
+    assert timeout is not None
+    assert timeout.get("val") == "60"
 
     notify = next(
         action
