@@ -32,6 +32,9 @@ end
 source $__fish_config_dir/abbreviations
 fish_config theme choose nothing
 
+# Keep the event handler here: fish only autoloads a function with --on-event
+# when something else references it. The body is autoloaded, so running shells
+# pick up changes to it on their own.
 function fish_prompt_postexec --on-event fish_postexec
     fish_prompt_postexec_body $pipestatus
 end
