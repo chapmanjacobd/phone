@@ -425,8 +425,25 @@ prints an `error` line and stops nothing.
 just like the airplane-mode action. `.github/setup-tasker.sh` adds Shizuku,
 Termux, and Tasker to the Doze whitelist. If the Shizuku connection fails, the
 helper skips the slow `rish` retry for 30 minutes and posts at most one `error`
-notification per hour. Termux itself must be authorized in Shizuku. If `rish`
+notification per hour. `python3 tasker/screen_off_drain.py reset` clears that
+backoff as well as the current window, so the next poll retries immediately
+after you start Shizuku. Termux itself must be authorized in Shizuku. If `rish`
 reports that the connection was blocked, open Shizuku and re-authorize Termux.
+
+Shizuku 13.6 removed the old `start.sh` helper. The starter is now
+`libshizuku.so` inside the installed APK. `.github/setup-tasker.sh` copies it to
+`/data/local/tmp/shizuku` and runs that path, which stays valid across app
+updates. Without a running Shizuku, start it over ADB:
+
+```sh
+adb shell /data/local/tmp/shizuku
+```
+
+or use the command the Shizuku app shows under `Start by connecting to a
+computer`. On Android 13+ with Shizuku 13.6+, enable `Start on boot` and pair
+wireless debugging on a trusted Wi-Fi network; Shizuku then restarts itself
+after a reboot without a computer. Without ADB or that trusted-WLAN pairing,
+nothing on the phone can start it, because the start itself needs ADB privilege.
 
 Termux (including the Termux:API, Tasker, Boot, Widget, and X11 packages),
 Tasker, Shizuku, BasicSync, Tailscale, and the system clock are allowlisted by

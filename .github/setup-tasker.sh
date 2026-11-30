@@ -14,6 +14,21 @@ if ! command -v adb >/dev/null 2>&1; then
     exit 1
 fi
 
+# adb refuses every command when both the USB and wireless debugging transports
+# are listed. Prefer the USB device unless the caller picks one explicitly.
+adb_serial=${ADB_SERIAL:-}
+if [[ -z "$adb_serial" ]]; then
+    adb_serial=$(adb devices | awk 'NR > 1 && $2 == "device" && $1 !~ /_adb-tls-connect/ {print $1; exit}')
+    if [[ -z "$adb_serial" ]]; then
+        adb_serial=$(adb devices | awk 'NR > 1 && $2 == "device" {print $1; exit}')
+    fi
+fi
+if [[ -z "$adb_serial" ]]; then
+    echo "no adb device; connect the phone and enable USB debugging" >&2
+    exit 1
+fi
+adb() { command adb -s "$adb_serial" "$@"; }
+
 adb wait-for-device
 
 if ! adb shell pm list packages "$tasker_package" | grep -q "package:$tasker_package"; then
@@ -65,16 +80,39 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     # wait for a timeout before reporting that the connection was blocked.
     adb shell dumpsys deviceidle whitelist +moe.shizuku.privileged.api \
         >/dev/null 2>&1 || true
+    # Shizuku 13.6 starts itself on a trusted WLAN after a reboot, but only
+    # when it may toggle wireless debugging and stay in the background.
+    adb shell pm grant moe.shizuku.privileged.api \
+        android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+    adb shell cmd appops set moe.shizuku.privileged.api RUN_IN_BACKGROUND allow \
+        >/dev/null 2>&1 || true
+    adb shell cmd appops set moe.shizuku.privileged.api RUN_ANY_IN_BACKGROUND allow \
+        >/dev/null 2>&1 || true
+
     if adb shell ps -A | grep -q shizuku_server; then
         echo "Shizuku is already running"
     else
-        shizuku_start=/storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh
-        if adb shell test -f "$shizuku_start"; then
-            adb shell sh "$shizuku_start" ||
-                echo "Shizuku did not start; the drain and wake helpers may fail" >&2
-        else
-            echo "Shizuku is installed but not running; start it from the Shizuku app" >&2
+        # Shizuku 13.6 removed start.sh. The starter is libshizuku.so inside
+        # the installed APK; copy it to a stable path so later runs do not
+        # depend on the app's random install directory.
+        shizuku_starter=/data/local/tmp/shizuku
+        if ! adb shell test -x "$shizuku_starter"; then
+            abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+            case "$abi" in
+                arm64-v8a) lib_dir=arm64 ;;
+                armeabi-v7a) lib_dir=arm ;;
+                *) lib_dir=$abi ;;
+            esac
+            adb shell "p=\$(pm path moe.shizuku.privileged.api | head -n1 | cut -d: -f2); cp \"\$(dirname \"\$p\")/lib/$lib_dir/libshizuku.so\" $shizuku_starter; chmod 755 $shizuku_starter" \
+                >/dev/null 2>&1 || true
         fi
+        if adb shell test -x "$shizuku_starter"; then
+            adb shell "$shizuku_starter" >/dev/null 2>&1 ||
+                echo "Shizuku did not start; the drain helper may fail" >&2
+        else
+            echo "Shizuku is installed but not running; open the app and run the start command it shows" >&2
+        fi
+        echo "For automatic restart after a reboot, enable Start on boot in Shizuku and pair wireless debugging on a trusted Wi-Fi network (Shizuku 13.6+, Android 13+)." >&2
     fi
 fi
 
