@@ -482,11 +482,17 @@ def shell_prefixes(shell: str | None) -> list[list[str]]:
 def run_script(
     script: str, prefix: list[str], *, timeout: float = 15.0
 ) -> subprocess.CompletedProcess[str]:
-    """Run *script* through a shell prefix."""
+    """Run *script* through a shell prefix, merging stdout and stderr.
+
+    Shizuku's rish forwards remote output to either the local stdout or stderr
+    depending on how the remote shell schedules each command. Both streams are
+    part of the collector output here.
+    """
     LOGGER.debug("running %s -c %s", " ".join(prefix), script)
     return subprocess.run(
         [*prefix, script],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         timeout=timeout,
         check=False,
@@ -498,8 +504,13 @@ def collect(
     *,
     shell: str | None = None,
     timeout: float = 15.0,
+    marker: str = "",
 ) -> tuple[str, str]:
-    """Run a collector script, returning its stdout and any diagnostic text."""
+    """Run a collector script, returning its output and any diagnostic text.
+
+    *marker* is the section header the script prints first. Output without it
+    is a failed read, not an empty log.
+    """
     diagnostics: list[str] = []
     for prefix in shell_prefixes(shell):
         try:
@@ -507,17 +518,22 @@ def collect(
         except (OSError, subprocess.TimeoutExpired) as error:
             diagnostics.append(f"{' '.join(prefix)}: {error}")
             continue
-        if result.stdout.strip():
-            if result.stderr.strip():
-                LOGGER.debug("%s stderr: %s", prefix, result.stderr.strip())
-            return result.stdout, ""
+        output = result.stdout
+        if marker and marker not in output:
+            message = output.strip() or (
+                f"exit code {result.returncode}; no logcat data "
+                "(is Termux READ_LOGS granted?)"
+            )
+            diagnostics.append(f"{' '.join(prefix)}: {message}")
+            continue
+        if output.strip():
+            return output, ""
         if result.returncode == 0:
             return "", ""
-        message = result.stderr.strip() or (
-            f"exit code {result.returncode}; no logcat data "
-            "(is Termux READ_LOGS granted?)"
+        diagnostics.append(
+            f"{' '.join(prefix)}: exit code {result.returncode}; "
+            "no logcat data (is Termux READ_LOGS granted?)"
         )
-        diagnostics.append(f"{' '.join(prefix)}: {message}")
     return "", "; ".join(diagnostics) or "no output from logcat"
 
 
@@ -552,7 +568,7 @@ def sleep_screen(
         LOGGER.warning(
             "sleep via %s failed: %s",
             " ".join(prefix),
-            result.stderr.strip() or result.stdout.strip(),
+            result.stdout.strip(),
         )
     return False, "input keyevent failed"
 
@@ -569,6 +585,7 @@ def read_observation(
         collection_script(args.lookback),
         shell=args.shell,
         timeout=args.shell_timeout,
+        marker="##WAKE",
     )
     if not text.strip():
         return None, diagnostic or "no logcat data"
@@ -813,6 +830,7 @@ def cmd_classify(args: argparse.Namespace) -> int:
             collection_script(args.lookback),
             shell=args.shell,
             timeout=args.shell_timeout,
+            marker="##WAKE",
         )
     elif args.input:
         text = Path(args.input).read_text(encoding="utf-8")

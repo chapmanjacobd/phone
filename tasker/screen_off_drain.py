@@ -697,11 +697,17 @@ def shell_prefixes(shell: str | None) -> list[list[str]]:
 def run_script(
     script: str, prefix: list[str], *, timeout: float = 20.0
 ) -> subprocess.CompletedProcess[str]:
-    """Run *script* through a shell prefix."""
+    """Run *script* through a shell prefix, merging stdout and stderr.
+
+    Shizuku's rish forwards remote output to either the local stdout or stderr
+    depending on how the remote shell schedules each command. Both streams are
+    part of the collector output here.
+    """
     LOGGER.debug("running %s -c %s", " ".join(prefix), script)
     return subprocess.run(
         [*prefix, script],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         timeout=timeout,
         check=False,
@@ -713,8 +719,13 @@ def collect(
     *,
     shell: str | None = None,
     timeout: float = 20.0,
+    marker: str = "",
 ) -> tuple[str, str]:
-    """Run a collector script, returning its stdout and any diagnostic text."""
+    """Run a collector script, returning its output and any diagnostic text.
+
+    *marker* is the section header the script prints first. Output without it
+    is a failed read (such as a missing Shizuku connection), not data.
+    """
     diagnostics: list[str] = []
     for prefix in shell_prefixes(shell):
         try:
@@ -722,15 +733,20 @@ def collect(
         except (OSError, subprocess.TimeoutExpired) as error:
             diagnostics.append(f"{' '.join(prefix)}: {error}")
             continue
-        if result.stdout.strip():
-            if result.stderr.strip():
-                LOGGER.debug("%s stderr: %s", prefix, result.stderr.strip())
-            return result.stdout, ""
-        message = result.stderr.strip() or (
-            f"exit code {result.returncode}; no Android shell data "
-            "(is Shizuku running?)"
+        output = result.stdout
+        if marker and marker not in output:
+            message = output.strip() or (
+                f"exit code {result.returncode}; no Android shell data "
+                "(is Shizuku running?)"
+            )
+            diagnostics.append(f"{' '.join(prefix)}: {message}")
+            continue
+        if output.strip():
+            return output, ""
+        diagnostics.append(
+            f"{' '.join(prefix)}: exit code {result.returncode}; "
+            "no Android shell data (is Shizuku running?)"
         )
-        diagnostics.append(f"{' '.join(prefix)}: {message}")
     return "", "; ".join(diagnostics) or "no output from dumpsys"
 
 
@@ -759,7 +775,7 @@ def force_stop(
             "force-stop %s via %s failed: %s",
             package,
             " ".join(prefix),
-            result.stderr.strip() or result.stdout.strip(),
+            result.stdout.strip(),
         )
     return False, "am force-stop failed"
 
@@ -792,7 +808,10 @@ def collect_observation(
         return observation_from_sections(parse_sections(text)), ""
 
     state_text, diagnostic = collect(
-        state_script(), shell=args.shell, timeout=args.shell_timeout
+        state_script(),
+        shell=args.shell,
+        timeout=args.shell_timeout,
+        marker="##POWER",
     )
     if not state_text.strip():
         return None, diagnostic or "no Android shell data"
@@ -818,7 +837,10 @@ def collect_observation(
         )
 
     usage_text, usage_diagnostic = collect(
-        usage_script(), shell=args.shell, timeout=args.shell_timeout
+        usage_script(),
+        shell=args.shell,
+        timeout=args.shell_timeout,
+        marker="##USAGE",
     )
     if not usage_text.strip():
         return None, usage_diagnostic or "no battery usage data"
@@ -963,9 +985,10 @@ def cmd_unallow(args: argparse.Namespace) -> int:
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
-    """Forget the current screen-off window and baseline."""
+    """Forget the current screen-off window and retry a failed Shizuku now."""
     state = load_state(args.state)
     reset_window(state)
+    state["rish_retry_at"] = 0.0
     save_state(args.state, state)
     print("cleared the screen-off drain window")
     return 0

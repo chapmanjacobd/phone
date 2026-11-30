@@ -139,10 +139,32 @@ def test_collect_fails_loudly_without_an_android_shell(
 ) -> None:
     monkeypatch.setattr(sod.shutil, "which", lambda name: None)
 
-    output, diagnostic = sod.collect(sod.state_script())
+    output, diagnostic = sod.collect(sod.state_script(), marker="##POWER")
 
     assert output == ""
     assert "Shizuku" in diagnostic
+
+
+def test_collect_keeps_output_written_to_stderr() -> None:
+    output, diagnostic = sod.collect(
+        "echo '##POWER'; echo 'mWakefulness=Asleep' >&2",
+        shell="sh -c",
+        marker="##POWER",
+    )
+
+    assert "mWakefulness=Asleep" in output
+    assert diagnostic == ""
+
+
+def test_collect_rejects_output_without_the_section_marker() -> None:
+    output, diagnostic = sod.collect(
+        "echo 'dumpsys is unavailable (is Shizuku running?)' >&2",
+        shell="sh -c",
+        marker="##POWER",
+    )
+
+    assert output == ""
+    assert "dumpsys is unavailable" in diagnostic
 
 
 def test_rish_is_retried_only_after_the_retry_window() -> None:
@@ -551,12 +573,15 @@ def test_allow_and_reset_round_trip(tmp_path: Path) -> None:
 
     state = sod.load_state(state_path)
     assert "com.example.app" in state["allowlist"]
+    state["rish_retry_at"] = 999.0
+    sod.save_state(state_path, state)
 
     assert sod.main(["--state", str(state_path), "reset"]) == 0
     state = sod.load_state(state_path)
     assert state["sleep_started_at"] is None
     assert state["baseline_at"] is None
     assert state["baseline"] == {}
+    assert state["rish_retry_at"] == 0.0
 
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved["allowlist"] == ["com.example.app"]
@@ -659,7 +684,11 @@ def test_collect_observation_rejects_data_without_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fake_collect(
-        script: str, *, shell: str | None = None, timeout: float = 20.0
+        script: str,
+        *,
+        shell: str | None = None,
+        timeout: float = 20.0,
+        marker: str = "",
     ) -> tuple[str, str]:
         if "##USAGE" in script:
             return (

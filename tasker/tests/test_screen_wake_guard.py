@@ -60,6 +60,17 @@ def test_collect_accepts_an_empty_successful_read(
     assert calls == [["sh", "-c"]]
 
 
+def test_collect_keeps_logcat_written_to_stderr() -> None:
+    output, diagnostic = swg.collect(
+        "echo '##WAKE'; echo 'reason=WAKE_REASON_POWER_BUTTON' >&2",
+        shell="sh -c",
+        marker="##WAKE",
+    )
+
+    assert "WAKE_REASON_POWER_BUTTON" in output
+    assert diagnostic == ""
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
