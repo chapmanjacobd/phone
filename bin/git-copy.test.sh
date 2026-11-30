@@ -433,6 +433,32 @@ update other'
 [ ! -d "$(git -C "$root/conflicts-open" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-open left an am session'
 
+# Quitting git conflicts with conflicts left aborts that commit and skips it,
+# rather than leaving an am session behind, and later commits still apply.
+noopbin=$root/noopbin
+mkdir -p "$noopbin"
+printf '#!/bin/sh\nexit 0\n' >"$noopbin/git-conflicts"
+chmod +x "$noopbin/git-conflicts"
+new_dst_file conflicts-unresolved clash "$(printf 'one\ndos\nthree')"
+printf 'old\n' >"$root/conflicts-unresolved/other"
+git -C "$root/conflicts-unresolved" add other
+git -C "$root/conflicts-unresolved" commit -qm 'add other'
+check_status 1 env PATH="$noopbin:$PATH" git copy --missing=skip \
+    --conflicts=open --exists "$clash_commit^..$other_update" \
+    "$root/conflicts-unresolved"
+[ ! -d "$(git -C "$root/conflicts-unresolved" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'conflicts-unresolved left an am session'
+[ "$(cat "$root/conflicts-unresolved/clash")" = "$(printf 'one\ndos\nthree')" ] ||
+    fail 'conflicts-unresolved applied the conflicting commit'
+[ "$(cat "$root/conflicts-unresolved/other")" = new ] ||
+    fail 'conflicts-unresolved did not copy the commit after the conflict'
+want='base
+add clash
+add other
+update other'
+[ "$(subjects "$root/conflicts-unresolved")" = "$want" ] ||
+    fail "conflicts-unresolved subjects: $(subjects "$root/conflicts-unresolved")"
+
 # A commit that needs a file the destination never had can pull in the commit
 # that added it, and names both commits and the added path.
 printf 'dep\n' >"$src/dep"

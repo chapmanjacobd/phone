@@ -23,7 +23,8 @@
 # "sha1 information is lacking". A commit that still conflicts opens
 # git conflicts on a terminal and continues once it is resolved; without a
 # terminal, or with --conflicts=skip, it is skipped and the remaining commits
-# are applied. --conflicts=stop leaves the failed commit in place instead.
+# are applied. Quitting the resolver with conflicts left aborts that commit and
+# skips it too; --conflicts=stop leaves the failed commit in place instead.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -76,9 +77,10 @@ Options:
                    the merge. The filters still apply
       --conflicts=auto|open|skip|stop
                    when a commit does not apply: open git conflicts and
-                   continue after it is resolved (auto opens on a terminal
-                   when git conflicts is available, otherwise skips); skip
-                   the commit; or stop with the commit left in place for
+                   continue after it is resolved; quitting the resolver
+                   aborts that commit and skips it (auto opens on a terminal
+                   when git conflicts is available, otherwise skips). skip
+                   skips the commit outright; stop leaves it in place for
                    git am --continue
   -h, --help       show this help
 
@@ -590,8 +592,9 @@ should_open_conflicts() {
 }
 
 # Resolve the failed patch with the interactive resolver, then continue the
-# am session. Returns 0 when the commit was recorded, 1 when anything is left
-# for the user to finish; the caller then stops instead of aborting.
+# am session. Returns 0 when the commit was recorded, 2 when the resolver quit
+# with conflicts left (after aborting the am session), and 1 when something
+# else needs the user.
 resolve_conflicts() {
     if ! have_conflicts_tool; then
         printf 'git copy: --conflicts=open needs the git conflicts command\n' >&2
@@ -599,8 +602,10 @@ resolve_conflicts() {
     fi
     git -C "$destination" conflicts
     if [[ -n $(git -C "$destination" diff --name-only --diff-filter=U) ]]; then
-        printf 'git copy: conflicts remain in %s\n' "$destination" >&2
-        return 1
+        printf 'git copy: conflicts remain in %s; aborting the am session\n' \
+            "$destination" >&2
+        git -C "$destination" am --abort >/dev/null 2>&1 || true
+        return 2
     fi
     if git -C "$destination" am --continue; then
         return 0
@@ -730,7 +735,7 @@ drop_path_change() {
 }
 
 apply_with_deps() {
-    local sha=$1 depth=$2 patch
+    local sha=$1 depth=$2 patch rc
     local had_changes=0 existed
     [[ -n ${changes[$sha]} ]] && had_changes=1
     drop_satisfied_deletions "$sha" || true
@@ -774,11 +779,22 @@ EOF
     fi
 
     if should_open_conflicts; then
-        if resolve_conflicts; then
-            return 0
-        fi
-        printf 'git copy: stopping with the am session in %s\n' "$destination" >&2
-        exit 1
+        rc=0
+        resolve_conflicts || rc=$?
+        case $rc in
+            0) return 0 ;;
+            2)
+                printf 'git copy: skipped %s after quitting git conflicts\n' \
+                    "$(git show -s --format='%h %s' "$sha")" >&2
+                record_skip "$sha" 'conflicts left unresolved'
+                return 1
+                ;;
+            *)
+                printf 'git copy: stopping with the am session in %s\n' \
+                    "$destination" >&2
+                exit 1
+                ;;
+        esac
     fi
 
     git -C "$destination" am --abort >/dev/null 2>&1 || true
