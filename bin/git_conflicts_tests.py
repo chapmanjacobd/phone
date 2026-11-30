@@ -270,7 +270,7 @@ def test_resolving_stages_the_file_by_default(
     """Resolved conflicts replace both markers and are staged."""
     repo = git_repo
     conflicted_repo(repo)
-    scripted_keys(monkeypatch, [key], tty=False)
+    scripted_keys(monkeypatch, [key, ""], tty=False)
 
     assert gc.main([]) == 0
 
@@ -279,13 +279,107 @@ def test_resolving_stages_the_file_by_default(
     assert "conflict.txt" in repo.output("diff", "--cached", "--name-only", "HEAD^")
 
 
+def resolve_path(
+    tmp_path: Path, text: str, keys: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """Run resolve_file on a scratch file and return its result and the file."""
+    path = tmp_path / "conflict.txt"
+    path.write_text(text)
+    scripted_keys(monkeypatch, keys, tty=True)
+    result = gc.resolve_file(
+        str(tmp_path),
+        str(path),
+        "conflict.txt",
+        "conflict.txt",
+        gc.Options(False, False, False),
+        gc.Style(False),
+    )
+    return result, path
+
+
+def test_action_key_only_previews_until_enter_confirms(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An action key shows the result but leaves the file untouched."""
+    repo = git_repo
+    conflicted_repo(repo)
+    scripted_keys(monkeypatch, ["t", "q"], tty=False)
+
+    assert gc.main([]) == 1
+
+    assert "<<<<<<<" in repo.file("conflict.txt").read_text()
+    assert "result — take theirs (t): 1 line(s)" in capsys.readouterr().out
+
+
+def test_preview_can_change_before_confirming(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the side previewed when Enter is pressed gets written."""
+    repo = git_repo
+    conflicted_repo(repo)
+    scripted_keys(monkeypatch, ["t", "b", "o", ""], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert repo.file("conflict.txt").read_text() == "main\n"
+
+
+def test_recommended_suggestion_needs_enter_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first Enter previews the suggested side and the second writes it."""
+    text = "<<<<<<< ours\nline\n=======\nline\nextra\n>>>>>>> theirs\n"
+
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["", "q"], monkeypatch)
+    assert (resolved, left) == (0, 1)
+    assert "<<<<<<<" in path.read_text()
+
+    (resolved, _, left, _), path = resolve_path(
+        tmp_path, text, ["", "", "q"], monkeypatch
+    )
+    assert (resolved, left) == (1, 0)
+    assert path.read_text() == "line\nextra\n"
+
+
+def test_enter_reuses_the_previous_choice_without_a_suggestion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing suggested, the first Enter previews the previous side."""
+    text = (
+        "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+        "middle\n"
+        "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
+    )
+
+    (resolved, _, left, _), path = resolve_path(
+        tmp_path, text, ["o", "", "", "", "q"], monkeypatch
+    )
+
+    assert (resolved, left) == (2, 0)
+    assert path.read_text() == "one\nmiddle\nthree\n"
+
+
+def test_enter_without_a_suggestion_or_previous_choice_asks_for_a_side(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bare first Enter cannot preview anything and re-prompts."""
+    text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+
+    (resolved, _, left, _), path = resolve_path(
+        tmp_path, text, ["", "o", "", "q"], monkeypatch
+    )
+
+    assert (resolved, left) == (1, 0)
+    assert path.read_text() == "one\n"
+
+
 def test_no_stage_leaves_the_resolution_unstaged(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """--no-stage writes the chosen side but leaves the path unmerged."""
     repo = git_repo
     conflicted_repo(repo)
-    scripted_keys(monkeypatch, ["o"], tty=False)
+    scripted_keys(monkeypatch, ["o", ""], tty=False)
 
     assert gc.main(["--no-stage"]) == 0
 
@@ -328,7 +422,7 @@ def test_undo_restores_the_previous_file(
     """Undo restores the unresolved file and a later choice still applies."""
     repo = git_repo
     conflicted_repo(repo)
-    scripted_keys(monkeypatch, ["o", "u", "t", ""], tty=True)
+    scripted_keys(monkeypatch, ["o", "", "u", "t", ""], tty=True)
 
     assert gc.main([]) == 0
 
@@ -341,7 +435,7 @@ def test_diff3_base_resolution(git_repo, monkeypatch: pytest.MonkeyPatch) -> Non
     repo = git_repo
     conflicted_repo(repo, style="diff3")
     assert "|||||||" in repo.file("conflict.txt").read_text()
-    scripted_keys(monkeypatch, ["a"], tty=False)
+    scripted_keys(monkeypatch, ["a", ""], tty=False)
 
     assert gc.main([]) == 0
 
@@ -362,7 +456,7 @@ def test_all_files_are_resolved(git_repo, monkeypatch: pytest.MonkeyPatch) -> No
     repo.commit_file("two.txt", "main two\n", "main two")
     assert repo.run_git("merge", "side", check=False).returncode != 0
 
-    scripted_keys(monkeypatch, ["o", "t"], tty=False)
+    scripted_keys(monkeypatch, ["o", "", "t", ""], tty=False)
     assert gc.main([]) == 0
 
     assert repo.file("one.txt").read_text() == "main one\n"
