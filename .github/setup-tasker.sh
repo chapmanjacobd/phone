@@ -27,11 +27,14 @@ fi
 adb shell pm grant "$tasker_package" android.permission.SET_MEDIA_KEY_LISTENER 2>/dev/null || true
 adb shell pm grant "$tasker_package" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
 
-# The screen-wake guard reads PowerManagerService from the system log buffer.
-# Android blocks app UIDs from that buffer even with READ_LOGS, so the read goes
-# through Shizuku/rish. Device Administrator is intentionally not used: it
-# changed the lock screen and broke fingerprint unlock on this phone. The guard
-# sleeps the screen with KEYCODE_SLEEP through rish instead.
+# The screen-wake guard reads PowerManagerService from the system log buffer as
+# Termux. READ_LOGS is grantable over adb and makes the local shell sufficient;
+# if it is missing the helper falls back to Shizuku/rish.
+adb shell pm grant com.termux android.permission.READ_LOGS 2>/dev/null || true
+
+# Device Administrator is intentionally not used: it changed the lock screen and
+# broke fingerprint unlock on this phone. The guard sleeps the screen with
+# Tasker's Turn Off action instead.
 
 # The package-delivery profile listens for Gmail notifications. Tasker's
 # Notification event needs its listener service enabled in Android settings.

@@ -333,6 +333,20 @@ def test_tasker_shortcut_executables_exist() -> None:
     assert not missing, "Tasker references missing shortcuts: " + ", ".join(missing)
 
 
+def test_task_actions_are_numbered_contiguously() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    bad = []
+    for task in root.findall("Task"):
+        ids = sorted(
+            int(action.get("sr", "act0").removeprefix("act"))
+            for action in task.findall("Action")
+        )
+        if ids != list(range(len(ids))):
+            bad.append(f"{task.findtext('nme')}: {ids}")
+
+    assert not bad, "Tasker action ids have gaps: " + ", ".join(bad)
+
+
 def test_termux_executables_are_absolute() -> None:
     relative = [
         f"{task}: {executable}"
@@ -469,9 +483,8 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     assert [action.findtext("code") for action in actions] == [
         "1256900802",
         "547",
-        "547",
         "37",
-        "1256900802",
+        "248",
         "38",
         "37",
         "523",
@@ -492,18 +505,15 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
 
     assert actions[1].findtext("Str[@sr='arg0']") == "%wake_decision"
     assert actions[1].findtext("Str[@sr='arg1']") == "%stdout"
-    assert actions[2].findtext("Str[@sr='arg0']") == "%WAKE_GUARD_LAST"
-    assert actions[3].findtext("ConditionList/Condition/lhs") == "%wake_decision"
-    assert actions[3].findtext("ConditionList/Condition/op") == "4"
-    assert actions[3].findtext("ConditionList/Condition/rhs") == "^block"
+    assert actions[2].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[2].findtext("ConditionList/Condition/op") == "4"
+    assert actions[2].findtext("ConditionList/Condition/rhs") == "^block"
+    assert actions[3].find("Int[@sr='arg0']").get("val") == "0"
+    assert actions[3].find("Int[@sr='arg1']").get("val") == "1"
 
-    sleep_vals = actions[4].find("Bundle/Vals")
-    assert sleep_vals is not None
-    assert sleep_vals.findtext("com.termux.execute.arguments") == "sleep"
-
-    assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
-    assert actions[6].findtext("ConditionList/Condition/op") == "4"
-    notify = actions[7]
+    assert actions[5].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[5].findtext("ConditionList/Condition/op") == "4"
+    notify = actions[6]
     assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
     assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
 

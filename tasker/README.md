@@ -478,9 +478,10 @@ PowerManagerService: Waking up from Dozing (uid=1000,
 The profile is a Display On event. The task runs
 `.shortcuts/tasks/wake-guard.sh classify --local --record-only`, which reads the
 newest `PowerManagerService` line from the system log and maps the reason.
-Android blocks ordinary app UIDs from the system log buffer, even with
-`READ_LOGS`, so the read goes through `rish`. In record-only mode a machine wake
-is logged as `would-block` and the screen is left alone.
+`.github/setup-tasker.sh` grants Termux `READ_LOGS`, so the helper reads the log
+with the local shell. If the grant is missing it falls back to `rish`. In
+record-only mode a machine wake is logged as `would-block` and the screen is
+left alone.
 
 Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
 key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
@@ -495,9 +496,9 @@ machine wakes. Notification wakes are already disabled
 
 Enforcement is paused while the wake reasons are collected. The sleep step is
 still in the task behind the `^block` condition; remove `--record-only` from the
-classify arguments to send `KEYCODE_SLEEP` through Shizuku/rish again. If rish
-is unavailable the screen stays on and the task reports the failure. Logcat
-read errors are rate-limited to one notification per hour.
+classify arguments to turn the screen off with Tasker's `Turn Off` action. If
+the logcat read fails the screen stays on and the task reports the failure.
+Logcat read errors are rate-limited to one notification per hour.
 
 When enforcement is on, Tasker-initiated screen-offs are capped at five per
 minute. Any further machine wake inside that minute is left alone and logged,
@@ -505,8 +506,9 @@ so an app that keeps waking the screen cannot turn the guard into a wake/sleep
 loop. Record-only mode does not use the cap because it never sleeps.
 
 Tasker's Device Administrator is intentionally not enabled. It changed the lock
-screen and broke fingerprint unlock on this phone, so the sleep step uses rish
-instead.
+screen and broke fingerprint unlock on this phone. The sleep step uses Tasker's
+`Turn Off` action, which does not need Device Administrator. The system log read
+uses Termux's `READ_LOGS` grant, with `rish` only as a fallback.
 
 `double_tap_to_wake` and `gesture_wakeup` are user gestures. The guard allows
 tap/lift reasons but blocks `WAKE_REASON_GESTURE`; turn those system settings
@@ -547,7 +549,7 @@ python3 tasker/screen_wake_guard.py stats --json
 tap, lift, camera, biometric, fingerprint, and other user wakes, and full-screen
 alarm or call wakes, but keeps other application wakes because an app started
 them. Wakes whose reason could not be read appear as `unreadable`, which shows
-how often the logcat or Shizuku read failed instead of a real wake cause.
+how often the logcat read failed instead of a real wake cause.
 
 The test intent runs the same local classifier with `--report` and shows the
 result. Trigger it after a wake:
@@ -651,8 +653,9 @@ adb shell am broadcast -a com.chapmanjacobd.phone.BASICSYNC_TEST
   phone's current config is not overwritten until the bootstrap restore is
   deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
-  it grants Tasker's restricted permissions, starts Shizuku, and imports the
-  tracked project or adds missing profiles and tasks.
+  it grants Tasker's restricted permissions and Termux's `READ_LOGS`, starts
+  Shizuku for the screen-off drain, and imports the tracked project or adds
+  missing profiles and tasks.
 
 ## Adding a new kind of secret
 

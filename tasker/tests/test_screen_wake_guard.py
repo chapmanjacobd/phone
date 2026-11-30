@@ -30,6 +30,36 @@ def test_doctests() -> None:
     assert failures == 0
 
 
+def test_shell_prefixes_prefer_the_local_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(swg.shutil, "which", lambda name: "/usr/bin/rish")
+
+    assert swg.shell_prefixes(None) == [["sh", "-c"], ["/usr/bin/rish", "-c"]]
+
+
+def test_collection_script_uses_the_android_logcat() -> None:
+    script = swg.collection_script(120)
+
+    assert "/system/bin/logcat" in script
+    assert "READ_LOGS" in script
+
+
+def test_collect_accepts_an_empty_successful_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(
+        script: str, prefix: list[str], *, timeout: float = 15.0
+    ) -> swg.subprocess.CompletedProcess[str]:
+        calls.append(prefix)
+        return swg.subprocess.CompletedProcess([*prefix, script], 0, "", "")
+
+    monkeypatch.setattr(swg, "run_script", fake_run)
+
+    assert swg.collect("script", shell="sh -c") == ("", "")
+    assert calls == [["sh", "-c"]]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

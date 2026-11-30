@@ -23,7 +23,7 @@ Tasker-friendly line::
 
     blocked|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen off
     would-block|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen on
-    error|android|logcat|logcat is unavailable (is Shizuku running?)
+    error|android|logcat|logcat is unavailable (is Termux READ_LOGS granted?)
 
 The tracked Tasker task runs ``classify --local --record-only``, which logs
 each machine wake as ``would-block`` and leaves the screen on. Remove
@@ -469,14 +469,13 @@ def find_rish() -> str | None:
 
 
 def shell_prefixes(shell: str | None) -> list[list[str]]:
-    """Return shell prefixes to try, preferring rish when it is installed."""
+    """Return shell prefixes to try, preferring the local Termux shell."""
     if shell:
         return [shlex.split(shell)]
-    prefixes: list[list[str]] = []
+    prefixes: list[list[str]] = [["sh", "-c"]]
     rish = find_rish()
     if rish:
         prefixes.append([rish, "-c"])
-    prefixes.append(["sh", "-c"])
     return prefixes
 
 
@@ -512,9 +511,11 @@ def collect(
             if result.stderr.strip():
                 LOGGER.debug("%s stderr: %s", prefix, result.stderr.strip())
             return result.stdout, ""
+        if result.returncode == 0:
+            return "", ""
         message = result.stderr.strip() or (
             f"exit code {result.returncode}; no logcat data "
-            "(is Shizuku running?)"
+            "(is Termux READ_LOGS granted?)"
         )
         diagnostics.append(f"{' '.join(prefix)}: {message}")
     return "", "; ".join(diagnostics) or "no output from logcat"
@@ -524,12 +525,12 @@ def collection_script(lookback_seconds: int) -> str:
     """Return the shell script that reads the newest wake reason."""
     lookback = max(1, int(lookback_seconds))
     return (
-        "if ! command -v logcat >/dev/null 2>&1; then\n"
-        "  echo 'logcat is unavailable (is Shizuku running?)' >&2\n"
+        "if [ ! -x /system/bin/logcat ]; then\n"
+        "  echo 'logcat is unavailable (is Termux READ_LOGS granted?)' >&2\n"
         "  exit 1\n"
         "fi\n"
         "echo '##WAKE'\n"
-        f"logcat -d -b system -b main -s PowerManagerService:V "
+        f"/system/bin/logcat -d -b system -b main -s PowerManagerService:V "
         f"-t $(( $(date +%s) - {lookback} )).000 2>/dev/null "
         "| grep 'Waking up from' | tail -3 || true"
     )
@@ -896,7 +897,7 @@ def cmd_classify(args: argparse.Namespace) -> int:
 
 
 def cmd_sleep(args: argparse.Namespace) -> int:
-    """Sleep the screen through rish, as a fallback when System Lock fails."""
+    """Sleep the screen through a privileged shell."""
     ok, message = sleep_screen(shell=args.shell, timeout=args.shell_timeout)
     if ok:
         print("slept")
