@@ -332,7 +332,7 @@ def find_duplicate_folders(args):
     return merge_groups
 
 
-def merge_folders(src, dest):
+def merge_folders(src, dest, replace=False):
     """Merge src folder into dest folder."""
     merged_count = 0
     for dirpath, _, filenames in os.walk(src):
@@ -343,6 +343,10 @@ def merge_folders(src, dest):
         for filename in filenames:
             src_file = os.path.join(dirpath, filename)
             dest_file = os.path.join(dest_dir, filename)
+
+            if os.path.exists(dest_file) and not replace:
+                print(f"  Skipping existing {dest_file}")
+                continue
 
             try:
                 shell_utils.rename_move_file(src_file, dest_file)
@@ -395,6 +399,11 @@ def main():
     parser.add_argument("--max-size", type=nums.human_to_bytes, help="Maximum folder size (e.g., 100MB, 5GB)")
     parser.add_argument(
         "--max-total-size", type=nums.human_to_bytes, help="Maximum total size across all duplicates (e.g., 1GB)"
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Overwrite destination files instead of skipping them",
     )
     arggroups.debug(parser)
 
@@ -490,7 +499,7 @@ def main():
                 print(src_path)
 
                 if not args.simulate:
-                    merge_folders(src_path, dest_path)
+                    merge_folders(src_path, dest_path, replace=args.replace)
                     path_utils.bfs_removedirs(src_path)
 
             print("-->", dest_path)

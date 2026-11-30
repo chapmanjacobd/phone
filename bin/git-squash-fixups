@@ -1346,7 +1346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         plan = build_plan(base)
         print_plan(plan, all_hunks=args.verbose >= 1)
 
-        if not plan.hunks:
+        if not plan.groups:
             return 0
 
         if args.interactive:

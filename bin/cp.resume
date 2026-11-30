@@ -18,13 +18,9 @@ srcvol="$(
 	df -h "$1" |
 	awk 'NR==2 {print $1}'
 )"
-[[ $srcvol == /dev/sr* ]] &&
-	bs=$(
-		isoinfo -d -i /dev/sr0 |
-		awk '/^Logical block size/ {print $NF}')
 
 isz=$(stat -c%s -- "$ifn")
-osz=$(stat -c%s -- "$ofn")
+osz=$(stat -c%s -- "$ofn" 2>/dev/null || echo 0)
 
 seek=$((osz/bs))
 trunc=$((seek*bs))
@@ -32,9 +28,9 @@ trunc=$((seek*bs))
 printf '\n\033[36minput dev\033[0m   %s\n\033[36minput path\033[0m  %s\n\033[36moutput path\033[0m %s\n\033[36minput size\033[0m  %s\n\033[36moutput size\033[0m %s\n\033[36mbuffer size\033[0m %s\n\033[36mfile offset\033[0m %s\n' \
   "$srcvol" "$ifn" "$ofn" "$isz" "$osz" "$bs" "$seek"
 
-[ $isz -ge $osz ] && {
+[ "$osz" -ge "$isz" ] && {
 	echo
-	echo "input size greater or equal to output size!"
+	echo "output is already at least as large as the input"
 	echo "nothing to do, exiting"
 	exit 0
 }
@@ -51,6 +47,6 @@ echo now copying...
 
 pv="$(which pv 2>/dev/null)" || pv=cat
 
-dd if="$ifn" bs=$bs skip=$seek conv=sync,noerror | $pv >> "$ofn"
+dd if="$ifn" bs=$bs skip=$seek conv=noerror | $pv >> "$ofn"
 
 touch -r "$ifn" -- "$ofn"

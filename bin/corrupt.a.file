@@ -9,13 +9,13 @@ import sys
 
 parser = argparse_utils.ArgumentParser()
 parser.add_argument(
-    'input', nargs='?', type=argparse.FileType('rb'), default=sys.stdin, help='input file. defaults to stdin'
+    'input', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer, help='input file. defaults to stdin'
 )
 parser.add_argument(
     '-o',
     '--output',
     type=argparse.FileType('wb'),
-    default=sys.stdout,
+    default=sys.stdout.buffer,
     action='store',
     help='output filename. defaults to stdout',
 )
@@ -42,8 +42,6 @@ for chunk_start in range(0, len(data)):
     output_data += chunk
 
     if chunk_end > nextn:
-        k = nextn - chunk_start * 8
-
         if args.ascii:
             b = random.choice(string.printable).encode()
         else:

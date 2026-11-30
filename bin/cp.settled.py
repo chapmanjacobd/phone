@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-from __future__ import print_function, unicode_literals
 
 VERSION = "1.3"
 
@@ -11,65 +10,24 @@ monitors a source folder for new files to become stable (no changes to either
 the filesize or last-modified timestamp for a given period of time) and then
 either copies or moves the file to the destination folder
 
-runs in python 3.6 and later by default,
-but if you really need 2.6 or 2.7 support:
-
-from strip_hints import strip_file_to_string
-with open("migratory26.py","wb") as f:
-  s=strip_file_to_string("/usr/local/bin/migratory",no_ast=True,to_empty=True)
-  f.write(s.encode("utf-8"))
+runs on Python 3.
 """
 
 import datetime
 import hashlib
 import logging
 import os
-import platform
 import re
 import shutil
 import stat
 import sys
 import time
 
-try:
-    from typing import Generator, List, Optional, Pattern, Tuple
-except:
-    pass
+import argparse
+from typing import Generator, List, Optional, Pattern, Tuple
 
-try:
-    import argparse
-except:
-    m = "\n  ERROR: need 'argparse'; download it here:\n   https://github.com/ThomasWaldmann/argparse/raw/master/argparse.py\n"
-    print(m)
-    raise
-
-
-PY2 = sys.version_info < (3,)
-WINDOWS = platform.system() == "Windows"
-ANYWIN = WINDOWS or sys.platform in ["msys", "cygwin"]
+UTC = datetime.timezone.utc
 Hasher = None
-if PY2:
-    bytes = str
-else:
-    unicode = str
-
-
-try:
-    UTC = datetime.timezone.utc
-except:
-    TD_ZERO = datetime.timedelta(0)
-
-    class _UTC(datetime.tzinfo):
-        def utcoffset(self, dt):
-            return TD_ZERO
-
-        def tzname(self, dt):
-            return "UTC"
-
-        def dst(self, dt):
-            return TD_ZERO
-
-    UTC = _UTC()
 
 
 logger = logging.getLogger(__name__)
@@ -109,9 +67,6 @@ class LoggerFmt(logging.Formatter):
 
 
 def init_logger(debug: bool, quiet: bool):
-    if WINDOWS:
-        os.system("rem")  # enable colors
-
     lv = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(
         level=lv,
@@ -154,23 +109,7 @@ def _scandir(
                 err.append((abspath, str(ex)))
 
 
-def _listdir(
-    err: List[Tuple[str, str]], top: str
-) -> Generator[Tuple[str, os.stat_result], None, None]:
-    """slow fallback approach to non-recursive directory listing with stat() info"""
-    for name in os.listdir(top):
-        abspath = os.path.join(top, name)
-        try:
-            yield (abspath, os.stat(abspath))
-        except Exception as ex:
-            err.append((abspath, str(ex)))
-
-
-# choose the best directory listing approach
-if hasattr(os, "scandir") and sys.version_info > (3, 6):
-    statdir = _scandir
-else:
-    statdir = _listdir
+statdir = _scandir
 
 
 def walkdir(
@@ -439,7 +378,6 @@ class Dirmon(object):
                         os.unlink(dst_ap)
                     self.kept_files[src_ap] = (f_mt, f_sz)
                     dgst, dur = copyfile(src_ap, dst_ap)
-                    shutil.copy2(src_ap, dst_ap)
                 else:
                     # mode=move
                     try:
@@ -572,20 +510,20 @@ def main():
         formatter_class=APF, description=desc, usage=usage,
         epilog="these args take a semicolon-separated list of PATHs: --%s\n " % (" --".join(multipath)),
     )
-    ap.add_argument("--src", type=unicode, metavar="PATH", required=True, help="source folder to monitor")
-    ap.add_argument("--dst", type=unicode, metavar="PATH", required=True, help="destination folder to write into")
+    ap.add_argument("--src", type=str, metavar="PATH", required=True, help="source folder to monitor")
+    ap.add_argument("--dst", type=str, metavar="PATH", required=True, help="destination folder to write into")
     ap.add_argument("--mv", action="store_true", help="move (instead of copy) from SRC to DST")
     ap.add_argument("--debug", action="store_true", help="what bugs? :^)")
     ap.add_argument("--quiet", action="store_true", help="don't log to stdout")
-    ap.add_argument("--vlog", type=unicode, metavar="PATH", default="", help="log diagnostics to textfile at PATH")
-    ap.add_argument("--log", type=unicode, metavar="PATH", default="", help="write transfer-log to textfile at PATH")
-    ap.add_argument("--sf1", type=unicode, metavar="PATH", default="", help="list unstable/pending source files to PATH")
-    ap.add_argument("--sf2", type=unicode, metavar="PATH", default="", help="write unixtime to PATH when going idle after a transfer")
+    ap.add_argument("--vlog", type=str, metavar="PATH", default="", help="log diagnostics to textfile at PATH")
+    ap.add_argument("--log", type=str, metavar="PATH", default="", help="write transfer-log to textfile at PATH")
+    ap.add_argument("--sf1", type=str, metavar="PATH", default="", help="list unstable/pending source files to PATH")
+    ap.add_argument("--sf2", type=str, metavar="PATH", default="", help="write unixtime to PATH when going idle after a transfer")
     ap.add_argument("--rate", type=float, metavar="SEC", default=1, help="how often to scan SRC for changes")
     ap.add_argument("--wait", type=float, metavar="SEC", default=7, help="how long to wait for a file to settle; 0 is very dangerous")
     ap.add_argument("--edir", type=float, metavar="SEC", default=69, help="how long to keep empty folders in SRC; 0 removes immediately")
-    ap.add_argument("--keep", type=unicode, metavar="RE", default="", help="regex (relative to SRC) of files/folders to never delete; dirsep is /")
-    ap.add_argument("--ignore", type=unicode, metavar="RE", default="", help="regex (relative to SRC) of files/folders to ignore in src")
+    ap.add_argument("--keep", type=str, metavar="RE", default="", help="regex (relative to SRC) of files/folders to never delete; dirsep is /")
+    ap.add_argument("--ignore", type=str, metavar="RE", default="", help="regex (relative to SRC) of files/folders to ignore in src")
     ap.add_argument("--noatomic", action="store_true", help="disable atomic moves; use copy+delete instead")
     ap.add_argument("--quant", action="store_true", help="quantize scans to start at whole seconds")
     ap.add_argument("--version", action="store_true", help="show version and exit")

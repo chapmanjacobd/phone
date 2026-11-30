@@ -53,10 +53,15 @@ def clean_directory(args, directory):
 
     extensions = Counter([os.path.splitext(file)[1].lower() for file in small_files])
     printing.table([extensions])
-    if len(small_files) < 10 or devices.confirm('Delete?'):
-        for p in small_files:
+    if args.simulate:
+        for p in sorted(small_files):
             print_info(p)
-            os.remove(p)
+        return
+    if not args.no_confirm and not devices.confirm(f'Delete {len(small_files)} file(s)?'):
+        return
+    for p in sorted(small_files):
+        print_info(p)
+        os.remove(p)
 
 
 def get_dir_size(path):

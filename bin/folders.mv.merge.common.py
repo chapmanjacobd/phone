@@ -72,7 +72,7 @@ def find_matching_folders(src_path, dest_path):
     return matches
 
 
-def merge_folders(src, dest):
+def merge_folders(src, dest, replace=False):
     merged_count = 0
     for dirpath, _, filenames in os.walk(src):
         # Calculate relative path from src_folder
@@ -83,6 +83,10 @@ def merge_folders(src, dest):
         for filename in filenames:
             src_file = os.path.join(dirpath, filename)
             dest_file = os.path.join(dest_dir, filename)
+
+            if os.path.exists(dest_file) and not replace:
+                print(f"  Skipping existing {dest_file}")
+                continue
 
             try:
                 shutil.move(src_file, dest_file)
@@ -102,6 +106,11 @@ def main():
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Swap src/dest if dest is larger",
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Overwrite destination files instead of skipping them",
     )
     args = parser.parse_args()
 
@@ -182,7 +191,7 @@ def main():
 
     if actions and devices.confirm("\nProceed with merge?"):
         for action in actions:
-            merge_folders(*action)
+            merge_folders(*action, replace=args.replace)
 
 
 if __name__ == "__main__":

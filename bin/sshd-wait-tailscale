@@ -7,10 +7,10 @@ prefix=/data/data/com.termux/files/usr
 # sshd passes its environment on to login sessions. Keep Termux's bin on PATH
 # even when the service is started from a shell that only has Android's PATH.
 export PATH=$prefix/bin:$PATH
-tailnet_ip=100.114.32.4
+tailnet_ip=${TAILNET_IP:-100.114.32.4}
 i=0
 while [ "$i" -lt 300 ]; do
-    if "$prefix"/bin/ifconfig 2>/dev/null | "$prefix"/bin/grep -q "inet $tailnet_ip"; then
+    if "$prefix"/bin/ifconfig 2>/dev/null | "$prefix"/bin/grep -qw -- "inet $tailnet_ip"; then
         break
     fi
     i=$((i + 1))

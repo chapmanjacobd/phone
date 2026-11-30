@@ -10,9 +10,10 @@
 # The last argument before -- is the destination; the arguments before it name
 # commits in the current repository, and the paths after -- limit what is
 # copied from them. Commits are replayed with git am, so they get new hashes
-# but keep their authors, messages, and dates. Merge commits are skipped, and
-# commits that would add nothing (already applied, empty, or outside the
-# paths) are dropped unless --keep-empty is given. With --existing-only,
+# but keep their authors, messages, and dates. Merge commits are refused. A
+# commit that would add nothing because it is already applied or empty is
+# dropped unless --keep-empty is given. A commit outside the selected paths is
+# always dropped. With --existing-only,
 # changes that add a file or rename one are ignored, so the destination never
 # gains a path it did not already have. --diff-filter selects which kinds of
 # change are copied, using the same letters as git diff --diff-filter.
@@ -178,7 +179,10 @@ add_rev() {
         output=$(git rev-list --reverse --no-merges "$rev") ||
             die "cannot resolve '$rev'"
     else
-        output=$(git rev-list --no-merges -1 "$rev") ||
+        if (($(git rev-list --parents -n 1 "$rev" | wc -w) > 2)); then
+            die "refusing merge commit '$rev'; name a non-merge commit or a range"
+        fi
+        output=$(git rev-list -1 "$rev") ||
             die "cannot resolve '$rev'"
     fi
 

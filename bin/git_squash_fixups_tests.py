@@ -280,6 +280,19 @@ def test_apply_collapses_groups_and_keeps_commits_pure(repo: Path) -> None:
     assert rev_parse(repo, refs[0]) == original_head
 
 
+def test_apply_keeps_a_mode_only_fixup(repo: Path) -> None:
+    """A fixup with no text hunks still has a group and must be applied."""
+    base = commit_files(repo, "base", {"README.md": README_BASE})
+    commit_files(repo, "feature a", {"a.txt": "a\n"})
+    commit_files(repo, "feature b", {"b.txt": "b\n"})
+    (repo / "b.txt").chmod(0o755)
+    run_git(repo, "add", "b.txt")
+    run_git(repo, "commit", "-m", "fixup! feature b")
+
+    assert sq.main([base, "--apply", "--yes", "--sign=none"]) == 0
+    assert log_subjects(repo, f"{base}..HEAD") == ["feature a", "feature b"]
+
+
 def test_apply_without_misplaced_hunks_still_squashes(repo: Path) -> None:
     """Ordinary fixups collapse without needing any hunk reassignment."""
     base = commit_files(repo, "base", {"README.md": README_BASE})

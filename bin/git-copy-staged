@@ -1,3 +1,4 @@
 #!/usr/bin/env fish
-# Defined interactively
-ssh $argv "cd $(pwd); git diff --staged" | git apply -
+# Apply the staged diff from the same path on a remote host.
+set -l dir (string escape -- $PWD)
+ssh $argv "cd $dir; git diff --staged" | git apply -

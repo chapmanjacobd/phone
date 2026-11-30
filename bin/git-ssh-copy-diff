@@ -1,3 +1,4 @@
 #!/usr/bin/env fish
-# Defined interactively
-ssh $argv "cd $(pwd); git diff" | git apply -
+# Apply the uncommitted diff from the same path on a remote host.
+set -l dir (string escape -- $PWD)
+ssh $argv "cd $dir; git diff" | git apply -

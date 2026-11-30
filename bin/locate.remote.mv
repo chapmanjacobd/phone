@@ -72,17 +72,18 @@ def locate_remote(args, hostname):
                     selected_paths = processes.fzf_select([d['path'] for d in files])
                     files = [d for d in files if d['path'] in selected_paths]
 
+                used_paths: set[Path] = set()
                 for d in files:
                     remote_path = d['path']
                     local_path = Path(args.prefix) / path_utils.parent(d['path']) / path_utils.basename(d['path'])
-                    local_path.parent.mkdir(exist_ok=True)
+                    local_path.parent.mkdir(parents=True, exist_ok=True)
 
-                    if (
-                        os.path.exists(remote_path)
-                        and os.path.exists(local_path)
-                        and os.path.samefile(remote_path, local_path)
+                    if local_path in used_paths or (
+                        local_path.exists() and not args.replace
                     ):
+                        print(f"conflict: {remote_path} would overwrite {local_path}")
                         continue
+                    used_paths.add(local_path)
 
                     print(remote_path)
                     print("-->", local_path)
@@ -102,6 +103,9 @@ def main():
     parser.add_argument("--flex", action='store_true', help="Split query on spaces")
     parser.add_argument("--hosts", nargs="+", help="Hosts to SSH into")
     parser.add_argument("--prefix", default="~/sync/video/", help="Local directory to move files to")
+    parser.add_argument(
+        "--replace", action="store_true", help="Overwrite an existing local file"
+    )
     arggroups.debug(parser)
 
     parser.add_argument("query", nargs="+", help="Query for the locate command")

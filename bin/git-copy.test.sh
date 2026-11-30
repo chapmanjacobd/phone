@@ -756,6 +756,23 @@ update dep'
 [ "$(cat "$root/missing-ask-yes/dep")" = 'dep v2' ] ||
     fail 'missing-ask-yes did not update dep'
 
+# A bare merge commit is refused instead of silently copying an ancestor.
+git -C "$src" checkout -q -b merge-side "$c1"
+echo side >"$src/side"
+git -C "$src" add side
+git -C "$src" commit -qm 'side commit'
+git -C "$src" checkout -q -
+echo mainline >"$src/mainline"
+git -C "$src" add mainline
+git -C "$src" commit -qm 'mainline commit'
+git -C "$src" merge --no-ff -qm 'merge side' merge-side
+merged=$(git -C "$src" rev-parse HEAD)
+new_dst merge-target
+head_before=$(git -C "$root/merge-target" rev-parse HEAD)
+check_status 2 git copy "$merged" "$root/merge-target"
+[ "$(git -C "$root/merge-target" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'merge-target changed'
+
 # Usage errors.
 check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
