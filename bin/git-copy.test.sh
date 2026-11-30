@@ -24,6 +24,14 @@ new_dst () {
     git -C "$root/$name" commit -qm base
 }
 
+new_dst_file () {
+    name=$1 file=$2 content=$3
+    new_dst "$name"
+    printf '%s\n' "$content" >"$root/$name/$file"
+    git -C "$root/$name" add "$file"
+    git -C "$root/$name" commit -qm "add $file"
+}
+
 fail () {
     echo "FAIL: $*" >&2
     exit 1
@@ -59,6 +67,34 @@ echo skip >"$src/notes/skip"
 git -C "$src" add bin notes
 git -C "$src" commit -qm 'add tool and notes'
 mixed=$(git -C "$src" rev-parse HEAD)
+
+# A commit that changes one file the destination has and adds one it does not,
+# a commit that only adds a file, a deletion, and a rename.
+echo before >"$src/existing"
+git -C "$src" add existing
+git -C "$src" commit -qm 'add existing'
+
+echo after >"$src/existing"
+echo surprise >"$src/brand-new"
+git -C "$src" add existing brand-new
+git -C "$src" commit -qm 'update existing and add brand-new'
+existing_update=$(git -C "$src" rev-parse HEAD)
+
+echo only >"$src/only-new"
+git -C "$src" add only-new
+git -C "$src" commit -qm 'add only new'
+only_new=$(git -C "$src" rev-parse HEAD)
+
+echo doomed >"$src/doomed"
+git -C "$src" add doomed
+git -C "$src" commit -qm 'add doomed'
+git -C "$src" rm -q doomed
+git -C "$src" commit -qm 'remove doomed'
+doomed_remove=$(git -C "$src" rev-parse HEAD)
+
+git -C "$src" mv existing renamed-existing
+git -C "$src" commit -qm 'rename existing'
+existing_rename=$(git -C "$src" rev-parse HEAD)
 
 echo one >"$src/one"
 git -C "$src" add one
@@ -136,6 +172,66 @@ head_before=$(git -C "$root/no-ancestor" rev-parse HEAD)
 check_status 1 git copy "$c1" "$root/no-ancestor" -- bin
 [ "$(git -C "$root/no-ancestor" rev-parse HEAD)" = "$head_before" ] ||
     fail 'no-ancestor copied an ancestor that touches bin'
+
+# --existing-only applies changes to files the destination already has and
+# ignores the paths a commit adds.
+new_dst_file existing-only existing before
+check_status 0 git copy --existing-only "$existing_update" "$root/existing-only"
+[ "$(cat "$root/existing-only/existing")" = after ] ||
+    fail 'existing-only did not update existing'
+[ -e "$root/existing-only/brand-new" ] &&
+    fail 'existing-only copied an added file'
+want='base
+add existing
+update existing and add brand-new'
+[ "$(subjects "$root/existing-only")" = "$want" ] ||
+    fail "existing-only subjects: $(subjects "$root/existing-only")"
+
+# A commit that only adds files is dropped, and the destination stays put.
+new_dst existing-only-add
+head_before=$(git -C "$root/existing-only-add" rev-parse HEAD)
+check_status 1 git copy --existing-only "$only_new" "$root/existing-only-add"
+[ "$(git -C "$root/existing-only-add" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'existing-only changed the destination for an added file'
+
+# A deletion still applies when the destination has the file.
+new_dst_file existing-only-delete doomed doomed
+check_status 0 git copy --existing-only "$doomed_remove" "$root/existing-only-delete"
+[ -e "$root/existing-only-delete/doomed" ] &&
+    fail 'existing-only kept a deleted file'
+want='base
+add doomed
+remove doomed'
+[ "$(subjects "$root/existing-only-delete")" = "$want" ] ||
+    fail "existing-only delete subjects: $(subjects "$root/existing-only-delete")"
+
+# A rename would add a path, so neither side is copied.
+new_dst_file existing-only-rename existing after
+check_status 1 git copy --existing-only "$existing_rename" "$root/existing-only-rename"
+[ "$(cat "$root/existing-only-rename/existing")" = after ] ||
+    fail 'existing-only renamed the old path'
+[ -e "$root/existing-only-rename/renamed-existing" ] &&
+    fail 'existing-only created the rename target'
+
+# Without the option the same commit adds the new file.
+new_dst_file existing-only-off existing before
+check_status 0 git copy "$existing_update" "$root/existing-only-off"
+[ -e "$root/existing-only-off/brand-new" ] ||
+    fail 'default copy did not add the new file'
+
+# The preview shows only the changes --existing-only would copy.
+new_dst_file existing-only-preview existing before
+out=$(git copy -n -v --existing-only "$existing_update" "$root/existing-only-preview")
+case $out in
+    *'M existing'*) ;;
+    *) fail "existing-only preview lacks existing: $out" ;;
+esac
+case $out in
+    *'A brand-new'*) fail "existing-only preview lists an added file: $out" ;;
+esac
+case $out in
+    *'  brand-new'*) fail "existing-only file list includes an added file: $out" ;;
+esac
 
 # A dry run lists the commits and leaves the destination alone.
 new_dst dry-run

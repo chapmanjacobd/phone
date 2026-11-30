@@ -5,13 +5,16 @@
 #   git copy main~2..main ~/phone   # a range
 #   git copy abc123 def456 ~/phone  # individual commits, in command order
 #   git copy -3 ~/phone -- bin      # only changes under bin/
+#   git copy --existing-only -3 ~/phone  # only files ~/phone already has
 #
 # The last argument before -- is the destination; the arguments before it name
 # commits in the current repository, and the paths after -- limit what is
 # copied from them. Commits are replayed with git am, so they get new hashes
 # but keep their authors, messages, and dates. Merge commits are skipped, and
 # commits that would add nothing (already applied, empty, or outside the
-# paths) are dropped unless --keep-empty is given.
+# paths) are dropped unless --keep-empty is given. With --existing-only,
+# changes that add a file or rename one are ignored, so the destination never
+# gains a path it did not already have.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -38,6 +41,9 @@ Options:
   -n, --dry-run    list the commits and files without copying them
   -v, --verbose    with --dry-run, list the files each commit changes
       --keep-empty keep commits whose changes are empty or already applied
+      --existing-only
+                   ignore added files and renames; only apply changes to
+                   paths the destination already has
   -h, --help       show this help
 
 Examples:
@@ -45,6 +51,7 @@ Examples:
   git copy main~2..main ~/phone
   git copy 1f3fc4f 574b430b ~/phone
   git copy 574b430b ~/phone -- bin
+  git copy --existing-only -3 ~/phone
 EOF
 }
 
@@ -56,6 +63,7 @@ die() {
 dry_run=0
 verbose=0
 keep_empty=0
+existing_only=0
 args=()
 paths=()
 
@@ -64,6 +72,7 @@ while (($#)); do
         -n|--dry-run) dry_run=1 ;;
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
+        --existing-only) existing_only=1 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; paths=("$@"); break ;;
         -[0-9]*) args+=("$1") ;;
@@ -115,6 +124,61 @@ patches=$(mktemp)
 one_patch=$(mktemp)
 trap 'rm -f "$patches" "$one_patch"' EXIT
 
+# Record the changes each commit makes, after the pathspec. Newline-separated
+# kind/p1/p2 records are enough to drive both the patch filtering below and
+# the dry-run preview.
+declare -A changes=()
+
+collect_changes() {
+    local sha=$1 status p1 p2 kind
+    local -a show_args=(--name-status --format= -M "$sha")
+    if ((${#paths[@]})); then
+        show_args+=(-- "${paths[@]}")
+    fi
+    changes[$sha]=''
+    while IFS=$'\t' read -r status p1 p2; do
+        [[ -n $status ]] || continue
+        kind=${status:0:1}
+        changes[$sha]+=$kind$'\t'$p1$'\t'$p2$'\n'
+    done < <(git show "${show_args[@]}")
+}
+
+# Keep only changes to paths the destination already has. Added files and
+# renames are ignored: a rename would create a path the destination lacks, so
+# both of its sides are dropped and the old path stays untouched.
+include_existing_changes() {
+    local sha=$1 kind p1 p2
+    local included=''
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        case $kind in
+            A|R|C)
+                ;;
+            D)
+                if [[ -n ${have[$p1]+set} ]]; then
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                    unset 'have[$p1]'
+                fi
+                ;;
+            *)
+                if [[ -n ${have[$p1]+set} ]]; then
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                fi
+                ;;
+        esac
+    done <<<"${changes[$sha]}"
+    changes[$sha]=$included
+}
+
+declare -A have=()
+if ((existing_only)); then
+    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
+        while IFS= read -r path; do
+            have[$path]=1
+        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
+    fi
+fi
+
 # Generate one patch per commit, honoring the pathspec. A commit that touches
 # none of the paths produces no patch at all, so it is skipped. The ^! range
 # names exactly one commit; a bare commit plus a pathspec would let format-patch
@@ -127,7 +191,21 @@ for sha in "${commits[@]}"; do
     else
         rev_args=(--root "$sha")
     fi
-    if ((${#paths[@]})); then
+
+    collect_changes "$sha"
+
+    if ((existing_only)); then
+        include_existing_changes "$sha"
+        selected_paths=()
+        while IFS=$'\t' read -r kind p1 p2; do
+            [[ -n $kind ]] || continue
+            selected_paths+=("$p1")
+        done <<<"${changes[$sha]}"
+        ((${#selected_paths[@]})) || continue
+        GIT_LITERAL_PATHSPECS=1 \
+            git format-patch --stdout "${rev_args[@]}" -- "${selected_paths[@]}" \
+            >"$one_patch"
+    elif ((${#paths[@]})); then
         git format-patch --stdout "${rev_args[@]}" -- "${paths[@]}" >"$one_patch"
     else
         git format-patch --stdout "${rev_args[@]}" >"$one_patch"
@@ -150,9 +228,9 @@ fi
 # the files each changes (verbose), any path a commit expects but the
 # destination does not have, and the full set of files at the end.
 print_plan() {
-    local sha row line kind status p1 p2 need result provider
+    local sha row line kind p1 p2 need result provider
     local consumer_index provider_index
-    local -a changed=() all_paths=() missing=() unique=() show_args=()
+    local -a changed=() all_paths=() missing=() unique=()
     declare -A have=() missing_seen=() commit_index=()
     local i=0
 
@@ -177,14 +255,8 @@ print_plan() {
         git show -s --format='  %h %s' "$sha"
         changed=()
 
-        show_args=(--name-status --format= -M "$sha")
-        if ((${#paths[@]})); then
-            show_args+=(-- "${paths[@]}")
-        fi
-
-        while IFS=$'\t' read -r status p1 p2; do
-            [[ -n $status ]] || continue
-            kind=${status:0:1}
+        while IFS=$'\t' read -r kind p1 p2; do
+            [[ -n $kind ]] || continue
             need=''
             result=''
             case $kind in
@@ -224,7 +296,7 @@ print_plan() {
             changed+=("$line")
             all_paths+=("$p1")
             [[ -n $p2 ]] && all_paths+=("$p2")
-        done < <(git show "${show_args[@]}")
+        done <<<"${changes[$sha]}"
 
         if ((verbose)); then
             if ((${#changed[@]} == 0)); then
