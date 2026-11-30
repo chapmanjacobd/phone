@@ -4,22 +4,28 @@
 #   git copy -3 ~/phone             # last 3 commits -> ~/phone
 #   git copy main~2..main ~/phone   # a range
 #   git copy abc123 def456 ~/phone  # individual commits, in command order
+#   git copy -3 ~/phone -- bin      # only changes under bin/
 #
-# The last argument is the destination; everything before it names commits in
-# the current repository. Commits are replayed with git am, so they get new
-# hashes but keep their authors, messages, and dates. Merge commits are
-# skipped, and commits that would add nothing (already applied or empty) are
-# dropped unless --keep-empty is given.
+# The last argument before -- is the destination; the arguments before it name
+# commits in the current repository, and the paths after -- limit what is
+# copied from them. Commits are replayed with git am, so they get new hashes
+# but keep their authors, messages, and dates. Merge commits are skipped, and
+# commits that would add nothing (already applied, empty, or outside the
+# paths) are dropped unless --keep-empty is given.
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-usage: git copy [options] <commit-or-range>... <destination>
+usage: git copy [options] <commit-or-range>... <destination> [-- <path>...]
 
 Copy commits from the current repository into <destination>. The last
-argument is the destination git repository; the earlier arguments are commits
-or ranges, applied in the order given. A bare commit copies only that commit
-and a range such as A..B copies the commits after A through B.
+argument before -- is the destination git repository; the earlier arguments
+are commits or ranges, applied in the order given. A bare commit copies only
+that commit and a range such as A..B copies the commits after A through B.
+
+Paths after -- are matched against the source repository, like git log --
+<path>. Only changes under them are copied, and a commit that touches none of
+them is skipped.
 
 Arguments:
   -N               the last N non-merge commits of HEAD, e.g. -3
@@ -33,6 +39,7 @@ Examples:
   git copy -3 ~/phone
   git copy main~2..main ~/phone
   git copy 1f3fc4f 574b430b ~/phone
+  git copy 574b430b ~/phone -- bin
 EOF
 }
 
@@ -44,13 +51,14 @@ die() {
 dry_run=0
 keep_empty=0
 args=()
+paths=()
 
 while (($#)); do
     case $1 in
         -n|--dry-run) dry_run=1 ;;
         --keep-empty) keep_empty=1 ;;
         -h|--help) usage; exit 0 ;;
-        --) shift; args+=("$@"); break ;;
+        --) shift; paths=("$@"); break ;;
         -[0-9]*) args+=("$1") ;;
         -*) die "unknown option '$1'" ;;
         *) args+=("$1") ;;
@@ -96,13 +104,43 @@ for rev in "${args[@]}"; do
     add_rev "$rev"
 done
 
-if ((${#commits[@]} == 0)); then
-    echo 'git copy: no commits to copy' >&2
+patches=$(mktemp)
+one_patch=$(mktemp)
+trap 'rm -f "$patches" "$one_patch"' EXIT
+
+# Generate one patch per commit, honoring the pathspec. A commit that touches
+# none of the paths produces no patch at all, so it is skipped. The ^! range
+# names exactly one commit; a bare commit plus a pathspec would let format-patch
+# walk back to an ancestor that touches the path. --root does the same for a
+# commit without a parent.
+patched=()
+for sha in "${commits[@]}"; do
+    if git rev-parse --verify --quiet "$sha^" >/dev/null; then
+        rev_args=("$sha^!")
+    else
+        rev_args=(--root "$sha")
+    fi
+    if ((${#paths[@]})); then
+        git format-patch --stdout "${rev_args[@]}" -- "${paths[@]}" >"$one_patch"
+    else
+        git format-patch --stdout "${rev_args[@]}" >"$one_patch"
+    fi
+    [[ -s $one_patch ]] || continue
+    patched+=("$sha")
+    cat "$one_patch" >>"$patches"
+done
+
+if ((${#patched[@]} == 0)); then
+    if ((${#paths[@]})); then
+        echo "git copy: no commits touch ${paths[*]}" >&2
+    else
+        echo 'git copy: no commits to copy' >&2
+    fi
     exit 1
 fi
 
 if ((dry_run)); then
-    for sha in "${commits[@]}"; do
+    for sha in "${patched[@]}"; do
         git show -s --format='%h %s' "$sha"
     done
     exit 0
@@ -113,13 +151,6 @@ if ! git -C "$destination" diff --quiet ||
     die "destination has uncommitted changes: $destination"
 fi
 
-patches=$(mktemp)
-trap 'rm -f "$patches"' EXIT
-
-for sha in "${commits[@]}"; do
-    git format-patch --stdout -1 "$sha"
-done >"$patches"
-
 am_args=(-3)
 if ((keep_empty)); then
     am_args+=(--empty=keep)
@@ -127,4 +158,14 @@ else
     am_args+=(--empty=drop)
 fi
 
-git -C "$destination" am "${am_args[@]}" <"$patches"
+status=0
+git -C "$destination" am "${am_args[@]}" <"$patches" || status=$?
+if ((status != 0)); then
+    cat >&2 <<EOF
+git copy: stopped while copying into $destination.
+If a commit changes files that the destination has never had, include the
+commit that added them or narrow the copy with -- <path>...
+Resolve the conflicts and run 'git am --continue' there, or 'git am --abort'.
+EOF
+fi
+exit "$status"

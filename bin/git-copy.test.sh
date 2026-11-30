@@ -41,8 +41,16 @@ subjects () {
     git -C "$1" log --reverse --format=%s
 }
 
-# src: three ordinary commits followed by an empty one. Alice authors the
-# middle commit so a copy can be checked against her.
+# src: a commit mixing two directories, three ordinary commits, and an empty
+# one. Alice authors the middle ordinary commit so a copy can be checked
+# against her.
+mkdir -p "$src/bin" "$src/notes"
+echo tool >"$src/bin/tool"
+echo skip >"$src/notes/skip"
+git -C "$src" add bin notes
+git -C "$src" commit -qm 'add tool and notes'
+mixed=$(git -C "$src" rev-parse HEAD)
+
 echo one >"$src/one"
 git -C "$src" add one
 git -C "$src" commit -qm 'add one'
@@ -95,6 +103,30 @@ add two
 add three'
 [ "$(subjects "$root/range")" = "$want" ] ||
     fail "range subjects: $(subjects "$root/range")"
+
+# A pathspec limits the copy to matching changes in the commit.
+new_dst paths
+check_status 0 git copy "$mixed" "$root/paths" -- bin
+[ -e "$root/paths/bin/tool" ] || fail 'paths did not copy bin/tool'
+[ -e "$root/paths/notes/skip" ] && fail 'paths copied notes/skip'
+want='base
+add tool and notes'
+[ "$(subjects "$root/paths")" = "$want" ] ||
+    fail "paths subjects: $(subjects "$root/paths")"
+
+# A pathspec that matches nothing copies nothing.
+new_dst no-paths
+head_before=$(git -C "$root/no-paths" rev-parse HEAD)
+check_status 1 git copy "$mixed" "$root/no-paths" -- missing
+[ "$(git -C "$root/no-paths" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'no-paths changed the destination'
+
+# A pathspec must not reach back to an ancestor that touches the path.
+new_dst no-ancestor
+head_before=$(git -C "$root/no-ancestor" rev-parse HEAD)
+check_status 1 git copy "$c1" "$root/no-ancestor" -- bin
+[ "$(git -C "$root/no-ancestor" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'no-ancestor copied an ancestor that touches bin'
 
 # A dry run lists the commits and leaves the destination alone.
 new_dst dry-run
