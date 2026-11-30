@@ -391,6 +391,13 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     )
     assert notify.findtext("Str[@sr='arg0']") == "Screen-off drain"
     assert notify.findtext("Str[@sr='arg1']") == "%stdout"
+    notify_condition = next(
+        action
+        for action in poll.findall("Action")
+        if action.findtext("code") == "37"
+    ).find("ConditionList/Condition")
+    assert notify_condition is not None
+    assert notify_condition.findtext("op") == "4"
 
     test_task = tasks["Screen-off Drain Test"]
     test_vals = next(
@@ -402,6 +409,13 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     assert test_vals.findtext("com.termux.execute.arguments") == (
         "poll --dry-run --force --min-mah 5"
     )
+    test_condition = next(
+        action
+        for action in test_task.findall("Action")
+        if action.findtext("code") == "37"
+    ).find("ConditionList/Condition")
+    assert test_condition is not None
+    assert test_condition.findtext("op") == "4"
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
@@ -462,6 +476,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     assert actions[1].findtext("Str[@sr='arg1']") == "%stdout"
     assert actions[2].findtext("Str[@sr='arg0']") == "%WAKE_GUARD_LAST"
     assert actions[3].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[3].findtext("ConditionList/Condition/op") == "4"
     assert actions[3].findtext("ConditionList/Condition/rhs") == "^block"
 
     sleep_vals = actions[4].find("Bundle/Vals")
@@ -469,6 +484,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     assert sleep_vals.findtext("com.termux.execute.arguments") == "sleep"
 
     assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[6].findtext("ConditionList/Condition/op") == "4"
     notify = actions[7]
     assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
     assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
@@ -487,6 +503,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
         "classify --local --report"
     )
     assert test_actions[1].findtext("ConditionList/Condition/lhs") == "%stdout"
+    assert test_actions[1].findtext("ConditionList/Condition/op") == "4"
     assert test_actions[2].findtext("Str[@sr='arg1']") == "%stdout"
 
     project = root.find("Project[@sr='proj0']")
@@ -902,6 +919,23 @@ def test_music_tasks_no_longer_set_media_volume() -> None:
             for action in task.findall("Action")
             if action.findtext("code") == "307"
         ] == [], name
+
+
+def test_delivery_alert_stops_only_when_the_notification_lacks_delivered() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "Package Delivery Alert"
+    )
+    condition = next(
+        condition
+        for condition in task.findall("Action/ConditionList/Condition")
+        if condition.findtext("lhs") == "%par1 %pd_text"
+    )
+
+    assert condition.findtext("op") == "5"
+    assert condition.findtext("rhs") == r"(?i)\bdelivered\b"
 
 
 def test_delivery_volume_is_untouched_while_bluetooth_is_connected() -> None:

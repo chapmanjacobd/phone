@@ -3396,7 +3396,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
-					<op>5</op>
+					<op>4</op>
 					<rhs>\S</rhs>
 				</Condition>
 			</ConditionList>
@@ -3490,7 +3490,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
-					<op>5</op>
+					<op>4</op>
 					<rhs>\S</rhs>
 				</Condition>
 			</ConditionList>
@@ -3626,7 +3626,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%wake_decision</lhs>
-					<op>5</op>
+					<op>4</op>
 					<rhs>^block</rhs>
 				</Condition>
 			</ConditionList>
@@ -3691,7 +3691,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%wake_decision</lhs>
-					<op>5</op>
+					<op>4</op>
 					<rhs>\S</rhs>
 				</Condition>
 			</ConditionList>
@@ -3785,7 +3785,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
-					<op>5</op>
+					<op>4</op>
 					<rhs>\S</rhs>
 				</Condition>
 			</ConditionList>
