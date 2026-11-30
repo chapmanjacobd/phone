@@ -751,17 +751,22 @@ The tracked config contains:
 - Task `Tailnet Watchdog Check`
 - Task `Tailnet Watchdog Test`
 
-`sshd` listens only on the Tailscale address (`99-lockdown.conf`), so losing
-that address also breaks SSH. When Tailscale comes back, `sshd` can be left
-holding a dead listener; killing it manually and letting runsv start it again
-fixes that. The watchdog does both checks in one pass:
+`sshd` listens on the address in `tasker/tailnet-ip` (added by
+`bin/sshd-wait-tailscale`), so losing that address also breaks SSH. When
+Tailscale comes back, `sshd` can be left holding a dead listener; killing it
+manually and letting runsv start it again fixes that. The watchdog does both
+checks in one pass:
 
-- If `ifconfig` no longer shows `100.114.32.4`, it sends
+- If `ifconfig` no longer shows the address in `tasker/tailnet-ip`, it sends
   `com.tailscale.ipn.CONNECT_VPN` to Tailscale's exported `IPNReceiver`.
 - If the address is present but port 8022 refuses a TCP connection, it finds
   the `sshd` daemon by its executable name and sends `SIGTERM`. runsv restarts
   it through `bin/sshd-wait-tailscale`. `sshd-session` children are left alone,
   so existing sessions survive.
+
+`tasker/tailnet-ip` is the single tracked source for the address. Update it,
+rerun `.github/setup.sh` to install the sshd config, and restart the `sshd`
+service. `TAILNET_IP` and `--tailnet-ip` remain temporary overrides.
 
 The helper prints `ok`, `reconnect`, `restart`, or `error` lines. Tasker posts
 a `Tailnet watchdog` notification only when an error line appears. The profile

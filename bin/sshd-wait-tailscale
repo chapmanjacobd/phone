@@ -1,13 +1,22 @@
 #!/data/data/com.termux/files/usr/bin/sh
 # Start sshd, but first wait for the tailnet address it binds to.
-# sshd_config.d/99-lockdown.conf sets ListenAddress to this tailnet IP, which
-# does not exist at boot until Tailscale has created its tun interface.
-# After 5 minutes, try anyway; runsv restarts this script if it still fails.
+# sshd_config.d/99-lockdown.conf keeps the loopback listener; this script adds
+# the tailnet listener from tasker/tailnet-ip, which does not exist at boot
+# until Tailscale has created its tun interface. After 5 minutes, try anyway;
+# runsv restarts this script if it still fails.
 prefix=/data/data/com.termux/files/usr
 # sshd passes its environment on to login sessions. Keep Termux's bin on PATH
 # even when the service is started from a shell that only has Android's PATH.
 export PATH=$prefix/bin:$PATH
-tailnet_ip=${TAILNET_IP:-100.114.32.4}
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+tailnet_ip=${TAILNET_IP:-}
+if [ -z "$tailnet_ip" ]; then
+    tailnet_ip=$(sed -n '1p' "$repo_root/tasker/tailnet-ip" 2>/dev/null | tr -d '[:space:]')
+fi
+if [ -z "$tailnet_ip" ]; then
+    echo "no tailnet address in $repo_root/tasker/tailnet-ip" >&2
+    exit 1
+fi
 i=0
 while [ "$i" -lt 300 ]; do
     if "$prefix"/bin/ifconfig 2>/dev/null | "$prefix"/bin/grep -qw -- "inet $tailnet_ip"; then
@@ -16,4 +25,4 @@ while [ "$i" -lt 300 ]; do
     i=$((i + 1))
     "$prefix"/bin/sleep 1
 done
-exec "$prefix"/bin/sshd -D -e 2>&1
+exec "$prefix"/bin/sshd -D -e -o "ListenAddress=$tailnet_ip" 2>&1

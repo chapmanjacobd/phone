@@ -19,16 +19,16 @@ It prints one or more Tasker-friendly lines::
 
     ok|tailscale up|sshd listening
     reconnect|tailscale|com.tailscale.ipn.CONNECT_VPN
-    restart|sshd|100.114.32.4:8022
-    error|sshd|sshd did not listen on 100.114.32.4:8022 within 20s
+    restart|sshd|100.64.0.1:8022
+    error|sshd|sshd did not listen on 100.64.0.1:8022 within 20s
 
 ``--dry-run`` reports what it would do without connecting or restarting.
 
 Examples
 --------
->>> tailnet_up("100.114.32.4", "inet 100.114.32.4  netmask 255.255.255.255")
+>>> tailnet_up("100.64.0.1", "inet 100.64.0.1  netmask 255.255.255.255")
 True
->>> tailnet_up("100.114.32.4", "inet 127.0.0.1  netmask 255.0.0.0")
+>>> tailnet_up("100.64.0.1", "inet 127.0.0.1  netmask 255.0.0.0")
 False
 """
 
@@ -48,12 +48,26 @@ from pathlib import Path
 
 LOGGER = logging.getLogger("tailnet_watchdog")
 
-DEFAULT_TAILNET_IP = os.environ.get("TAILNET_IP", "100.114.32.4")
+TAILNET_IP_FILE = Path(__file__).with_name("tailnet-ip")
 DEFAULT_PORT = 8022
 DEFAULT_WAIT = 20.0
 DEFAULT_PROBE_TIMEOUT = 2.0
 CONNECT_ACTION = "com.tailscale.ipn.CONNECT_VPN"
 CONNECT_COMPONENT = "com.tailscale.ipn/com.tailscale.ipn.IPNReceiver"
+
+
+def default_tailnet_ip() -> str:
+    """Return the tracked tailnet address, with an optional env override."""
+    override = os.environ.get("TAILNET_IP", "").strip()
+    if override:
+        return override
+    try:
+        value = TAILNET_IP_FILE.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise SystemExit(f"cannot read {TAILNET_IP_FILE}: {error}") from error
+    if not value:
+        raise SystemExit(f"{TAILNET_IP_FILE} is empty")
+    return value
 
 
 def _binary(name: str, fallback: str) -> str:
@@ -83,7 +97,7 @@ def tailnet_up(ip: str, text: str) -> bool:
 
     Examples
     --------
-    >>> tailnet_up("100.114.32.4", "inet 100.114.32.4 netmask 255.255.255.255")
+    >>> tailnet_up("100.64.0.1", "inet 100.64.0.1 netmask 255.255.255.255")
     True
     """
     pattern = re.compile(rf"(?<![\d.]){re.escape(ip)}(?![\d.])")
@@ -258,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     check = subparsers.add_parser("check", help="run one watchdog pass")
-    check.add_argument("--tailnet-ip", default=DEFAULT_TAILNET_IP)
+    check.add_argument("--tailnet-ip", default=default_tailnet_ip())
     check.add_argument("--port", type=int, default=DEFAULT_PORT)
     check.add_argument(
         "--wait",
