@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -473,6 +474,200 @@ def test_cli_sleep_uses_the_shell_fallback(
 
     assert result == 0
     assert capsys.readouterr().out.strip() == "slept"
+
+
+def test_unreadable_wake_is_logged_on_every_event(tmp_path: Path) -> None:
+    state, log = _state(tmp_path)
+
+    first, _ = _decide(state, log, None)
+    second, _ = _decide(state, log, None, now=1_001)
+
+    assert first == ["error|android|logcat|wake reason unavailable"]
+    assert second == []
+    records = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [record["kind"] for record in records] == ["unreadable", "unreadable"]
+    assert [record["action"] for record in records] == [
+        "failed-open",
+        "failed-open",
+    ]
+    assert records[0]["reason"] == "unreadable"
+
+
+def test_cli_classify_stdin_logs_unreadable_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+    monkeypatch.setattr(
+        "sys.stdin",
+        type("FakeStdin", (), {"read": lambda self: "no wake here"})(),
+    )
+
+    result = swg.main(
+        [
+            "--state",
+            str(state_path),
+            "--log",
+            str(log_path),
+            "classify",
+            "--stdin",
+        ]
+    )
+
+    assert result == 0
+    record = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert record["reason"] == "unreadable"
+    assert record["kind"] == "unreadable"
+
+
+def test_week_label_uses_iso_weeks() -> None:
+    assert swg.week_label(datetime(2026, 11, 29, 23, 0)) == "2026-W48"
+    assert swg.week_label(datetime(2026, 11, 30, 0, 1)) == "2026-W49"
+
+
+def _record(
+    at: datetime,
+    reason: str,
+    details: str,
+    kind: str,
+) -> dict[str, object]:
+    return {
+        "at": at.timestamp(),
+        "reason": reason,
+        "details": details,
+        "kind": kind,
+        "action": "slept",
+    }
+
+
+def test_weekly_wake_summary_counts_non_user_wakes_per_week() -> None:
+    monday = datetime(2026, 11, 23, 12, 0)
+    records = [
+        _record(
+            monday,
+            "WAKE_REASON_PLUGGED_IN",
+            "android.server.power:PLUGGED:true",
+            "machine",
+        ),
+        _record(
+            monday + timedelta(minutes=5),
+            "WAKE_REASON_PLUGGED_IN",
+            "android.server.power:PLUGGED:true",
+            "machine",
+        ),
+        _record(
+            monday + timedelta(minutes=10),
+            "WAKE_REASON_APPLICATION",
+            "PowerManagerShellCommand",
+            "application",
+        ),
+        _record(
+            monday + timedelta(minutes=15),
+            "WAKE_REASON_POWER_BUTTON",
+            "android.policy:POWER",
+            "user",
+        ),
+        _record(
+            monday + timedelta(days=7),
+            "WAKE_REASON_GESTURE",
+            "android.policy:GESTURE",
+            "machine",
+        ),
+    ]
+
+    summary = swg.weekly_wake_summary(records)
+
+    assert [week.week for week in summary] == ["2026-W49", "2026-W48"]
+    assert summary[0].total == 1
+    assert summary[0].wakes[0].reason == "WAKE_REASON_GESTURE"
+    assert summary[1].total == 3
+    assert [(tally.reason, tally.count) for tally in summary[1].wakes] == [
+        ("WAKE_REASON_PLUGGED_IN", 2),
+        ("WAKE_REASON_APPLICATION", 1),
+    ]
+
+
+def test_weekly_wake_summary_limits_to_recent_weeks() -> None:
+    monday = datetime(2026, 11, 16, 12, 0)
+    records = [
+        _record(monday, "WAKE_REASON_LID", "LID", "machine"),
+        _record(monday + timedelta(days=7), "WAKE_REASON_TILT", "TILT", "machine"),
+    ]
+
+    summary = swg.weekly_wake_summary(records, weeks=1)
+
+    assert [week.week for week in summary] == ["2026-W48"]
+
+
+def test_cli_stats_prints_only_non_user_wakes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log_path = tmp_path / "wake-reasons.jsonl"
+    monday = datetime(2026, 11, 23, 12, 0)
+    records = [
+        _record(monday, "WAKE_REASON_PLUGGED_IN", "PLUGGED:true", "machine"),
+        _record(monday, "WAKE_REASON_POWER_BUTTON", "POWER", "user"),
+    ]
+    log_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+    result = swg.main(["--log", str(log_path), "stats"])
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "2026-W48  1 non-user wake" in output
+    assert "WAKE_REASON_PLUGGED_IN" in output
+    assert "WAKE_REASON_POWER_BUTTON" not in output
+
+
+def test_cli_stats_json_groups_counts_per_week(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_path = tmp_path / "wake-reasons.jsonl"
+    monday = datetime(2026, 11, 23, 12, 0)
+    records = [
+        _record(monday, "WAKE_REASON_PLUGGED_IN", "PLUGGED:true", "machine"),
+        _record(monday, "WAKE_REASON_PLUGGED_IN", "PLUGGED:true", "machine"),
+        _record(
+            monday,
+            "WAKE_REASON_APPLICATION",
+            "PowerManagerShellCommand",
+            "application",
+        ),
+    ]
+    log_path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+    assert swg.main(["--log", str(log_path), "stats", "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "weeks": [
+            {
+                "week": "2026-W48",
+                "total": 3,
+                "wakes": [
+                    {
+                        "reason": "WAKE_REASON_PLUGGED_IN",
+                        "details": "PLUGGED:true",
+                        "count": 2,
+                    },
+                    {
+                        "reason": "WAKE_REASON_APPLICATION",
+                        "details": "PowerManagerShellCommand",
+                        "count": 1,
+                    },
+                ],
+            }
+        ]
+    }
 
 
 def test_allow_reason_and_block_unknown_round_trip(tmp_path: Path) -> None:

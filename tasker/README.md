@@ -92,17 +92,18 @@ uv run --with pytest --with hypothesis pytest -q tasker/tests
 
 ## Running Tasks notification
 
-Time-scheduled profiles set `Hide In Notification` (`flags` 11) and the tasks
-they run set `Show In Notification` to false, so routine work such as the
-nightly imports, battery checks, and morning restore does not flash in Tasker's
-Running Tasks notification. The covered profiles are `Quiet Hours Start`,
-`Upload Steps`, `Night Charge Airplane`, `Nightly BasicSync`,
-`Morning Restore`, `Late Morning Brightness`, `Notification Import`,
-`Battery Protection`, `Night Charge ExtraDim`, and `Screen-off Drain`.
-The `Screen-off Drain Arm` and `Screen Wake Guard` event profiles are
-hidden too. The `ADB Stay Awake`, `ADB Wi-Fi Stay Awake`, and
-`ADB Stay Awake Off` profiles are hidden as well. Bluetooth and media profiles
-stay visible.
+Tasker automations are hidden from the Running Tasks notification by default:
+profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
+Notification` to false. That covers the nightly imports, battery checks,
+morning restore, package delivery, ADB stay awake, Sunrise Google Home, and
+the screen-off drain and wake guard work.
+
+The only visible tasks are the Bluetooth music playback actions:
+`CarMusic`, `OtherMusic`, `lt pause`, `MusicOff`, `Next Music`, and
+`SSH Music Next`. Their profiles (`CarMusic`, `TravelMusic`, `Pause Music`,
+`NextMusic`, and `SSH NextMusic`) stay visible too. Add `showinnot` and
+`flags` back only when a notification from another automation is explicitly
+wanted.
 
 ## Fast full restore with a UUID trigger
 
@@ -214,9 +215,11 @@ The tracked config contains:
 - Profile `Package Delivery Test` (manual intent trigger)
 - Task `Package Delivery Test` (sample `USPS` / delivered alert)
 
-It only reacts to Gmail notifications whose title + text contain the whole word
-`delivered`. `out for delivery` and subjects that merely contain `delivery` do
-not match. On a match it plays a generated `Truck reversing beep` warning on the
+It only reacts to Gmail notifications between 08:00 and 23:00, any day of the
+week. Outside that window the profile stays inactive, so a late-night delivery
+email does not play the alert. Within the window it only matches Gmail
+notifications whose title + text contain the whole word `delivered`. `out for
+delivery` and subjects that merely contain `delivery` do not match. On a match it plays a generated `Truck reversing beep` warning on the
 media stream, temporarily raising media volume to maximum and restoring the
 previous level afterward.
 
@@ -471,10 +474,12 @@ instead.
 tap/lift reasons but blocks `WAKE_REASON_GESTURE`; turn those system settings
 off if you do not want the gestures at all.
 
-Every decision is appended to
-`/data/data/com.termux/files/home/.local/state/tasker/wake-reasons.jsonl`.
-The Tasker action defaults to the repo at `$HOME`; set `WAKE_GUARD_REPO` if the
-checkout lives somewhere else.
+Every wake is appended to
+`/data/data/com.termux/files/home/.local/state/tasker/wake-reasons.jsonl`,
+including the application wakes that stay on and the wakes whose reason could
+not be read. User wakes are recorded too so the log shows what the guard saw
+and what it did. The Tasker action defaults to the repo at `$HOME`; set
+`WAKE_GUARD_REPO` if the checkout lives somewhere else.
 
 Inspect and tune the guard from the phone:
 
@@ -485,6 +490,25 @@ python3 tasker/screen_wake_guard.py allow-reason WAKE_REASON_GESTURE
 python3 tasker/screen_wake_guard.py block-unknown false
 python3 tasker/screen_wake_guard.py enable false
 ```
+
+See which non-user wakes happen most often each week:
+
+```sh
+# All recorded weeks, ten most common reasons per week.
+python3 tasker/screen_wake_guard.py stats
+
+# The last four weeks, five reasons per week.
+python3 tasker/screen_wake_guard.py stats --weeks 4 --limit 5
+
+# Machine-readable counts for other tooling.
+python3 tasker/screen_wake_guard.py stats --json
+```
+
+`stats` uses local ISO weeks, Monday through Sunday. It excludes power-button,
+tap, lift, camera, biometric, and other user wakes, but keeps application wakes
+because an alarm, call, or app started them. Wakes whose reason could not be
+read appear as `unreadable`, which shows how often the logcat or Shizuku read
+failed instead of a real wake cause.
 
 The test intent runs the same local classifier with `--report` and shows the
 result. Trigger it after a wake:

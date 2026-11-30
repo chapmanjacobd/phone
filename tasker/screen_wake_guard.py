@@ -24,8 +24,10 @@ Tasker-friendly line::
     error|android|logcat|logcat is unavailable (is Shizuku running?)
 
 It fails open. If the wake reason cannot be read, the screen stays on and an
-error is reported at most once per hour. Every decision is appended to
-``~/.local/state/tasker/wake-reasons.jsonl`` for auditing.
+error is reported at most once per hour. Every wake is appended to
+``~/.local/state/tasker/wake-reasons.jsonl`` for auditing, including the
+non-user wakes that are allowed and the wakes whose reason could not be read.
+The ``stats`` command groups those non-user wakes by local ISO week and reason.
 
 Examples
 --------
@@ -56,8 +58,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 LOGGER = logging.getLogger("screen_wake_guard")
@@ -71,6 +75,7 @@ DEFAULT_ERROR_REPEAT_SECONDS = 60 * 60.0
 DEFAULT_MAX_SCREEN_OFFS = 5
 DEFAULT_SCREEN_OFF_WINDOW_SECONDS = 60.0
 DEFAULT_RATE_NOTICE_SECONDS = 5 * 60.0
+DEFAULT_STATS_LIMIT = 10
 SLEEP_KEYCODE = 223
 
 # Reasons that require the user to touch or physically move the phone.
@@ -124,6 +129,24 @@ class GuardConfig:
     enabled: bool = True
     max_screen_offs: int = DEFAULT_MAX_SCREEN_OFFS
     screen_off_window: float = DEFAULT_SCREEN_OFF_WINDOW_SECONDS
+
+
+@dataclass(frozen=True)
+class WakeTally:
+    """How often one wake reason and detail appeared during a week."""
+
+    reason: str
+    details: str
+    count: int
+
+
+@dataclass(frozen=True)
+class WeekTally:
+    """The non-user wakes recorded during one local ISO week."""
+
+    week: str
+    total: int
+    wakes: tuple[WakeTally, ...]
 
 
 def parse_sections(text: str) -> dict[str, str]:
@@ -284,6 +307,104 @@ def append_log(path: Path, record: dict[str, object]) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
     path.chmod(0o600)
+
+
+def read_records(path: Path) -> list[dict[str, object]]:
+    """Read the JSONL wake log, skipping blank and malformed lines."""
+    if not path.exists():
+        return []
+    records: list[dict[str, object]] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            LOGGER.warning("ignoring malformed line %d in %s", number, path)
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def week_label(when: datetime) -> str:
+    """Return the local ISO year-week for a datetime.
+
+    Examples
+    --------
+    >>> week_label(datetime(2026, 11, 29, 23, 0))
+    '2026-W48'
+    >>> week_label(datetime(2026, 11, 30, 0, 1))
+    '2026-W49'
+    """
+    iso = when.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def weekly_wake_summary(
+    records: Iterable[dict[str, object]],
+    *,
+    weeks: int = 0,
+) -> list[WeekTally]:
+    """Count non-user wakes by ISO week, reason, and details, newest first.
+
+    Wakes started by the user are excluded. Application wakes are kept because
+    they were not started by the user, and unreadable wakes are kept because
+    they could not be attributed either way.
+
+    Examples
+    --------
+    >>> records = [
+    ...     {"at": 0.0, "reason": "WAKE_REASON_PLUGGED_IN",
+    ...      "details": "PLUGGED:true", "kind": "machine"},
+    ...     {"at": 0.0, "reason": "WAKE_REASON_POWER_BUTTON",
+    ...      "details": "POWER", "kind": "user"},
+    ... ]
+    >>> weekly_wake_summary(records)[0].total
+    1
+    """
+    grouped: dict[str, Counter[tuple[str, str]]] = {}
+    for record in records:
+        if record.get("kind") == "user":
+            continue
+        at = record.get("at")
+        if not isinstance(at, (int, float)):
+            continue
+        reason = str(record.get("reason") or "unknown")
+        details = str(record.get("details") or "")
+        week = week_label(datetime.fromtimestamp(float(at)))
+        grouped.setdefault(week, Counter())[(reason, details)] += 1
+
+    ordered = sorted(grouped.items(), reverse=True)
+    if weeks > 0:
+        ordered = ordered[:weeks]
+    return [
+        WeekTally(
+            week=week,
+            total=sum(counts.values()),
+            wakes=tuple(
+                WakeTally(reason, details, count)
+                for (reason, details), count in sorted(
+                    counts.items(), key=lambda item: (-item[1], item[0])
+                )
+            ),
+        )
+        for week, counts in ordered
+    ]
+
+
+def format_week_tally(week: WeekTally, *, limit: int) -> list[str]:
+    """Render one week as a heading and one line per wake reason."""
+    noun = "wake" if week.total == 1 else "wakes"
+    shown = week.wakes if limit <= 0 else week.wakes[:limit]
+    lines = [f"{week.week}  {week.total} non-user {noun}"]
+    lines.extend(
+        f"  {tally.count:6d}  {tally.reason}  {tally.details}" for tally in shown
+    )
+    hidden = len(week.wakes) - len(shown)
+    if hidden > 0:
+        lines.append(f"  ... {hidden} more")
+    return lines
 
 
 def event_field(value: str) -> str:
@@ -466,7 +587,7 @@ def decide(
         return []
 
     kind = classify(wake, config)
-    reason = wake.reason if wake else "unknown"
+    reason = wake.reason if wake else "unreadable"
     details = wake.details if wake else ""
     record: dict[str, object] = {
         "at": now,
@@ -485,6 +606,9 @@ def decide(
         return []
 
     if kind == "unreadable":
+        record["action"] = "failed-open"
+        record["diagnostic"] = diagnostic
+        append_log(log_path, record)
         last_error = state.get("last_error_at")
         last_error = (
             float(last_error) if isinstance(last_error, (int, float)) else 0.0
@@ -607,14 +731,48 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    """Print non-user wakes grouped by week and reason."""
+    summaries = weekly_wake_summary(read_records(args.log), weeks=args.weeks)
+    if args.json:
+        payload = {
+            "weeks": [
+                {
+                    "week": week.week,
+                    "total": week.total,
+                    "wakes": [
+                        {
+                            "reason": tally.reason,
+                            "details": tally.details,
+                            "count": tally.count,
+                        }
+                        for tally in (
+                            week.wakes if args.limit <= 0 else week.wakes[: args.limit]
+                        )
+                    ],
+                }
+                for week in summaries
+            ]
+        }
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    if not summaries:
+        print("no non-user wakes logged")
+        return 0
+    for week in summaries:
+        print("\n".join(format_week_tally(week, limit=args.limit)))
+    return 0
+
+
 def cmd_classify(args: argparse.Namespace) -> int:
     """Classify a wake line from stdin or from the local logcat buffer."""
     state = load_state(args.state)
     now = args.now if args.now is not None else time.time()
+    diagnostic = ""
     if args.stdin:
         text = sys.stdin.read()
     elif args.local:
-        text, _ = collect(
+        text, diagnostic = collect(
             collection_script(args.lookback),
             shell=args.shell,
             timeout=args.shell_timeout,
@@ -626,7 +784,7 @@ def cmd_classify(args: argparse.Namespace) -> int:
     wake = parse_wake(text)
     config = guard_config(state)
     kind = classify(wake, config)
-    reason = wake.reason if wake else "unknown"
+    reason = wake.reason if wake else "unreadable"
     details = wake.details if wake else ""
     record: dict[str, object] = {
         "at": now,
@@ -666,6 +824,9 @@ def cmd_classify(args: argparse.Namespace) -> int:
         )
         return 0
     if kind == "unreadable":
+        record["action"] = "failed-open"
+        record["diagnostic"] = diagnostic
+        append_log(args.log, record)
         last_error = state.get("last_error_at")
         last_error = (
             float(last_error) if isinstance(last_error, (int, float)) else 0.0
@@ -802,6 +963,26 @@ def build_parser() -> argparse.ArgumentParser:
     history = subparsers.add_parser("history", help="show recent wake records")
     history.add_argument("count", nargs="?", type=int, default=20)
     history.set_defaults(func=cmd_history)
+
+    stats = subparsers.add_parser(
+        "stats", help="count non-user wakes by week and reason"
+    )
+    stats.add_argument(
+        "--weeks",
+        type=int,
+        default=0,
+        help="most recent weeks to show, 0 for all (default: %(default)s)",
+    )
+    stats.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_STATS_LIMIT,
+        help="wake rows per week, 0 for all (default: %(default)s)",
+    )
+    stats.add_argument(
+        "--json", action="store_true", help="print the counts as JSON"
+    )
+    stats.set_defaults(func=cmd_stats)
 
     classify_cmd = subparsers.add_parser(
         "classify", help="classify a wake line from stdin"
