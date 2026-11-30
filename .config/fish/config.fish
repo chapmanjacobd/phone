@@ -5,6 +5,14 @@ if not set -q TMPDIR[1]; and set -q PREFIX[1]; and test -d "$PREFIX/tmp"
     set --global --export TMPDIR "$PREFIX/tmp"
 end
 
+# Keep the user command paths available in non-login shells too. The tracked
+# fish_variables file used to carry these, but universal state is machine-local.
+fish_add_path --global \
+    $HOME/bin \
+    $HOME/.shortcuts/tasks \
+    $HOME/go/bin \
+    $HOME/.opencode/bin
+
 # crond is supervised by termux-services; do not start a second daemon from
 # non-interactive shells.
 
