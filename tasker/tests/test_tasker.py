@@ -333,6 +333,18 @@ def test_tasker_shortcut_executables_exist() -> None:
     assert not missing, "Tasker references missing shortcuts: " + ", ".join(missing)
 
 
+def test_termux_executables_are_absolute() -> None:
+    relative = [
+        f"{task}: {executable}"
+        for task, executable, _ in _termux_actions()
+        if not executable.startswith("/")
+    ]
+
+    assert not relative, "Tasker uses relative Termux executables: " + ", ".join(
+        relative
+    )
+
+
 def test_screen_off_drain_profiles_and_tasks() -> None:
     root = ET.parse(_TRACKED).getroot()
     profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
