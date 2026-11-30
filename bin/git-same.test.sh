@@ -44,29 +44,29 @@ check_status () {
 }
 
 # Content equivalence is the default: different commits, same tree.
-check_status 0 git equiv "$first" "$second"
-check_status 0 git equiv v1 "$first"
-check_status 1 git equiv "$first" "$other"
-check_status 1 git equiv HEAD "$other"
+check_status 0 git same "$first" "$second"
+check_status 0 git same v1 "$first"
+check_status 1 git same "$first" "$other"
+check_status 1 git same HEAD "$other"
 
 # One ref compares with HEAD, which is the empty commit.
-check_status 0 git equiv "$first"
-check_status 1 git equiv "$other"
+check_status 0 git same "$first"
+check_status 1 git same "$other"
 
 # --commit compares history instead, so the empty commit is not equivalent.
-check_status 0 git equiv --commit HEAD "$second"
-check_status 1 git equiv --commit HEAD "$first"
+check_status 0 git same --commit HEAD "$second"
+check_status 1 git same --commit HEAD "$first"
 
 # --tree is the explicit form of the default.
-check_status 0 git equiv --tree HEAD "$first"
+check_status 0 git same --tree HEAD "$first"
 
-check_status 2 git equiv
-check_status 2 git equiv HEAD missing-ref
-check_status 2 git equiv HEAD "$first" "$other"
+check_status 2 git same
+check_status 2 git same HEAD missing-ref
+check_status 2 git same HEAD "$first" "$other"
 
 # --quiet prints nothing on either outcome.
 for refs in "$first" "$other"; do
-    out=$(git equiv --quiet HEAD "$refs" 2>&1) || true
+    out=$(git same --quiet HEAD "$refs" 2>&1) || true
     if [ -n "$out" ]; then
         echo "FAIL: --quiet printed '$out'" >&2
         exit 1
@@ -74,17 +74,17 @@ for refs in "$first" "$other"; do
 done
 
 # The human-readable result names the outcome.
-out=$(git equiv HEAD "$first") || true
+out=$(git same HEAD "$first") || true
 case $out in
     *'same content'*) ;;
     *) echo "FAIL: unexpected same-content output '$out'" >&2; exit 1 ;;
 esac
-out=$(git equiv HEAD "$other") || true
+out=$(git same HEAD "$other") || true
 case $out in
     *'different content'*) ;;
     *) echo "FAIL: unexpected different-content output '$out'" >&2; exit 1 ;;
 esac
-out=$(git equiv --commit HEAD "$first") || true
+out=$(git same --commit HEAD "$first") || true
 case $out in
     *'different commits'*) ;;
     *) echo "FAIL: unexpected different-commit output '$out'" >&2; exit 1 ;;
