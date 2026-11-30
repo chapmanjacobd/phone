@@ -46,6 +46,8 @@ function fish_prompt_postexec --on-event fish_postexec
         return
     end
 
+    set -l pipestatus_string (fish_postexec_pipestatus $last_pipestatus)
+
     printf (random.block)
     printf (random.block)
     printf (random.block)
@@ -53,10 +55,14 @@ function fish_prompt_postexec --on-event fish_postexec
     printf ' '
 
     if set -q CMD_DURATION; and test $CMD_DURATION -gt 300
-        printf '%s %s\n' (math -s1 $CMD_DURATION / 1000)s (__fish_print_pipestatus $last_pipestatus)
+        printf '%s' (math -s1 $CMD_DURATION / 1000)s
+        if test -n "$pipestatus_string"
+            printf ' %s' $pipestatus_string
+        end
+        printf '\n'
         set -e CMD_DURATION
     else
-        printf '%s\n' (__fish_print_pipestatus $last_pipestatus)
+        printf '%s\n' $pipestatus_string
     end
 end
 
