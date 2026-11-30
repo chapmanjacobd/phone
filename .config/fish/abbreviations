@@ -874,3 +874,4 @@ abbr -a -- battery_percent battery.percent
 abbr -a -- low_battery_percent battery.percent.low
 abbr -a -- vol termux-volume
 abbr -a -- batt battery.percent
+abbr -a -- adbpair 'fakeroot adb pair 192.168.1.242:45492 263695'
