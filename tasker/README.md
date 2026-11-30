@@ -47,11 +47,12 @@ and deletes the rendered backup from the phone. Pass `--keep-backup` to leave
 the rendered file in place.
 
 Tasker also exports a `<Variable>` record for each global that currently holds
-a value. Those are runtime state, not configuration: date guards and last-run
-markers change constantly, and Tasker does not export the same set every time.
-`capture`, `diff`, `apply`, and `sanitize` drop the records, so the tracked file
-only describes profiles, scenes, and tasks. The actions still refer to the
-variables by name and recreate them on the phone.
+a value and `<Setting>` records for its own preferences. Those are runtime and
+version-dependent state, not automation configuration: date guards, last-run
+markers, and preference ordering change constantly, and Tasker does not export
+the same set every time. `capture`, `diff`, `apply`, and `sanitize` drop both
+record types, so the tracked file only describes profiles, scenes, and tasks.
+The actions still refer to variables by name and recreate them on the phone.
 
 To sanitize a local copy instead:
 
@@ -75,7 +76,7 @@ python3 tasker/tasker.py --no-refresh diff
 # Verify that the tracked file contains no device secrets.
 python3 tasker/tasker.py check
 
-# Render the tracked config and import it as a project instead.
+# Render the tracked config, import it as a project, and delete the render.
 python3 tasker/tasker.py push
 
 # Same, but over USB with adb instead of ssh.
@@ -83,9 +84,11 @@ python3 tasker/tasker.py --transport adb push
 ```
 
 Tasker cannot import a full data backup from an exported activity. `push`
-therefore renders a project export (`.prj.xml`) and imports that. `apply` uses
-the on-device `Restore Tasker Config` task instead, which is the fast path for
-replacing the full configuration.
+therefore renders a project export (`.prj.xml`), imports it, and deletes the
+rendered file so the real identifiers do not stay on shared storage. Use
+`--keep-project` to leave it for inspection or `--no-import` to only upload it.
+`apply` uses the on-device `Restore Tasker Config` task instead, which is the
+fast path for replacing the full configuration.
 
 A fresh Tasker install does not have that task or its UUID trigger yet, so
 `setup-tasker.sh` runs `has-restore-trigger` first: without the trigger it
@@ -95,7 +98,8 @@ filters from `dumpsys`, so it does not need Tasker's external access setting.
 
 `diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
-wait after triggering a Tasker action (default 5 seconds).
+wait after triggering a Tasker action (default 5 seconds). `apply` waits at
+least 10 seconds because the full restore takes longer than a backup.
 
 `apply`, `diff`, and `capture` read Termux app-private files, so they
 need the default `--transport ssh`. `push` still works over adb because project
@@ -151,10 +155,12 @@ python3 tasker/tasker.py apply
 ```
 
 `apply` renders the tracked config, uploads it, broadcasts the UUID action,
-waits for Tasker to restart, then triggers a fresh backup and compares it with
-the tracked config. On success it deletes the rendered restore and backup files
-from the phone. If the task is not installed yet, bootstrap it with
-`restore.py`.
+waits at least 10 seconds, then triggers a fresh backup and compares it with
+the tracked config. Tasker reloads the configuration in its existing process,
+so there is no process restart to poll. On success it deletes the rendered
+restore and backup files from the phone. If verification fails it keeps the
+private rendered restore and prints its path, so the result can be inspected
+and retried. If the task is not installed yet, bootstrap it with `restore.py`.
 
 ## Bootstrap full restore with rish
 
@@ -173,7 +179,8 @@ on the phone; it needs `rish` in `PATH` and Shizuku running. It sets
 `svc power stayon true` while restoring and restores the previous value
 afterward. Pass `--no-stay-awake` to skip that. The copied restore file is
 deleted after the restore; pass `--keep-backup` to leave it on shared storage
-for debugging.
+for debugging. `--dry-run` renders to a private file under
+`~/.local/state/tasker/` instead of shared storage.
 
 ## ADB stay awake
 
@@ -441,8 +448,11 @@ the interval that delta covers, for example `12.4 mAh in 31m`. Android can
 defer the 15-minute tick in deep doze; the helper uses the real screen-off
 duration from `dumpsys power`, so it acts at the next wake instead of
 restarting the wait. If a build does not expose per-state estimates, the poll
-prints an `error` line and stops nothing. The task clears `%stdout` before the
-plugin action so a quiet poll does not post a literal `%stdout` notification.
+prints an `error` line and stops nothing. The same fail-closed rule applies when
+`dumpsys battery` has no charger flags or `dumpsys audio` has no player state;
+a partial read is reported instead of being treated as unplugged or media-free.
+The task clears `%stdout` before the plugin action so a quiet poll does not post
+a literal `%stdout` notification.
 
 `am force-stop` needs Shizuku and `rish`
 just like the airplane-mode action. `.github/setup-tasker.sh` adds Shizuku,
@@ -523,11 +533,12 @@ PowerManagerService: Waking up from Dozing (uid=1000,
 
 The profile is a Display On event. The task runs
 `.shortcuts/tasks/wake-guard.sh classify --local --record-only`, which reads the
-newest `PowerManagerService` line from the system log and maps the reason.
+newest wake line from the system log and maps the reason. It reads the whole
+buffer rather than filtering on one log tag because HyperOS logs wake reasons
+under `PowerManagerServiceImpl` as well as `PowerManagerService`.
 `.github/setup-tasker.sh` grants Termux `READ_LOGS`, so the helper reads the log
-with the local shell. If the grant is missing it falls back to `rish`. In
-record-only mode a machine wake is logged as `would-block` and the screen is
-left alone.
+with the local shell. If the read fails it falls back to `rish`. In record-only
+mode a machine wake is logged as `would-block` and the screen is left alone.
 
 Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
 key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
@@ -597,8 +608,9 @@ alarm or call wakes, but keeps other application wakes because an app started
 them. Wakes whose reason could not be read appear as `unreadable`, which shows
 how often the logcat read failed instead of a real wake cause.
 
-The test intent runs the same local classifier with `--report` and shows the
-result. Trigger it after a wake:
+The test intent runs the same local classifier with `--report --record-only`
+and shows the result without consuming the screen-off rate limit. Trigger it
+after a wake:
 
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.WAKE_GUARD_TEST

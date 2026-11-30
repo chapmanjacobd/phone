@@ -158,6 +158,11 @@ def test_redact_drops_runtime_variables() -> None:
         "\t\t<n>%MORNING_DATE</n>\n"
         "\t\t<v>11-29-26</v>\n"
         "\t</Variable>\n"
+        '\t<Setting sr="prefs0">\n'
+        "\t\t<n>lang</n>\n"
+        "\t\t<t>s</t>\n"
+        "\t\t<v>en</v>\n"
+        "\t</Setting>\n"
         "</TaskerData>\n"
     )
 
@@ -380,6 +385,102 @@ def test_apply_uploads_broadcasts_and_verifies(
         f"/storage/emulated/0/tasker-restore-{restore_temp_id}.xml",
         f"/storage/emulated/0/tasker-backup-{backup_temp_id}.xml",
     }
+
+
+def _apply_args(
+    tmp_path: Path,
+    tracked: Path,
+    secrets: Path,
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        secrets=secrets,
+        tracked=tracked,
+        phone="phone",
+        remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
+        restore_remote="/data/data/com.termux/files/home/.local/state/tasker/restore.xml",
+        transport="ssh",
+        adb_serial=None,
+        allow_missing=False,
+        wait=0,
+        no_verify=False,
+        keep_backup=False,
+    )
+
+
+def test_apply_keeps_the_rendered_restore_when_verification_differs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "backup-action",
+            "{{TASKER_BACKUP_TEMP_ID}}": "backup-temp",
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc, "broadcast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        tc, "pull", lambda *args, **kwargs: '<TaskerData sr="" dvi="1">\n</TaskerData>\n'
+    )
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: calls.append(("remove", (remote,))),
+    )
+
+    assert tc.cmd_apply(_apply_args(tmp_path, tracked, secrets)) == 1
+
+    removed = {arguments[0] for name, arguments in calls if name == "remove"}
+    assert (
+        "/data/data/com.termux/files/home/.local/state/tasker/restore.xml"
+        not in removed
+    )
+    assert "/storage/emulated/0/tasker-restore-restore-temp.xml" in removed
+
+
+def test_push_removes_the_rendered_project_after_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {})
+    args = tc.build_parser().parse_args(
+        [
+            "--tracked",
+            str(tracked),
+            "--secrets",
+            str(secrets),
+            "--project-remote",
+            "/storage/emulated/0/phone.prj.xml",
+            "push",
+        ]
+    )
+    removed: list[str] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc, "import_xml", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: removed.append(remote),
+    )
+
+    assert args.func(args) == 0
+
+    assert removed == ["/storage/emulated/0/phone.prj.xml"]
 
 
 def test_has_restore_trigger_finds_the_receiver_filter(
@@ -628,7 +729,7 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     ).find("ConditionList/Condition")
     assert notify_condition is not None
     assert notify_condition.findtext("op") == "4"
-    assert notify_condition.findtext("rhs") == r"^(?!%stdout$)\S"
+    assert notify_condition.findtext("rhs") == r"^(?!\%stdout$)\S"
 
     test_task = tasks["Screen-off Drain Test"]
     test_vals = next(
@@ -647,7 +748,7 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     ).find("ConditionList/Condition")
     assert test_condition is not None
     assert test_condition.findtext("op") == "4"
-    assert test_condition.findtext("rhs") == r"^(?!%stdout$)\S"
+    assert test_condition.findtext("rhs") == r"^(?!\%stdout$)\S"
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
@@ -714,7 +815,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
 
     assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
     assert actions[6].findtext("ConditionList/Condition/op") == "4"
-    assert actions[6].findtext("ConditionList/Condition/rhs") == r"^(?!%stdout$)\S"
+    assert actions[6].findtext("ConditionList/Condition/rhs") == "^error"
     notify = actions[7]
     assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
     assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
@@ -731,7 +832,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     test_vals = test_actions[1].find("Bundle/Vals")
     assert test_vals is not None
     assert test_vals.findtext("com.termux.execute.arguments") == (
-        "classify --local --report"
+        "classify --local --report --record-only"
     )
     assert test_actions[2].findtext("ConditionList/Condition/lhs") == "%stdout"
     assert test_actions[2].findtext("ConditionList/Condition/op") == "4"

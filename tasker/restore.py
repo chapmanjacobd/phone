@@ -35,6 +35,7 @@ from pathlib import Path
 TASKER_DIR = Path(__file__).resolve().parent
 TRACKED = TASKER_DIR / "tasker.xml"
 DEFAULT_BACKUP = Path("/storage/emulated/0/tasker-restore.xml")
+DRY_RUN_BACKUP = Path.home() / ".local/state/tasker/tasker-restore-dry-run.xml"
 UI_DUMP = Path("/sdcard/window.xml")
 TASKER_PACKAGE = "net.dinglisch.android.taskerm"
 TASKER_MAIN = f"{TASKER_PACKAGE}/net.dinglisch.android.taskerm.Tasker"
@@ -212,8 +213,10 @@ def prepare_backup(
     if "<TaskerData" not in text:
         raise SystemExit(f"{source or TRACKED} is not a full Tasker data backup")
 
-    if source is None or source.resolve() != destination.resolve():
+    if source is not None and source.resolve() != destination.resolve():
+        destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text, encoding="utf-8")
+    destination.chmod(0o600)
     return destination
 
 
@@ -531,7 +534,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{source} does not exist")
     if not args.dry_run:
         check_rish(args.rish)
-    backup = prepare_backup(source)
+    destination = DRY_RUN_BACKUP if args.dry_run else DEFAULT_BACKUP
+    backup = prepare_backup(source, destination)
     if args.dry_run:
         print(backup)
         return 0

@@ -1,544 +1,4 @@
 <TaskerData sr="" dvi="1" tv="6.7.9">
-	<Setting sr="prefs0">
-		<n>leEnle</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs1">
-		<n>PREF_USE_2024_TASKER</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs10">
-		<n>apn</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs100">
-		<n>stroutdf</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs101">
-		<n>qst0</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs102">
-		<n>hideStatusBar</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs103">
-		<n>clock_alarm</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs104">
-		<n>lPdta</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs105">
-		<n>sbl</n>
-		<t>i</t>
-		<v>0</v>
-	</Setting>
-	<Setting sr="prefs106">
-		<n>cape</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs107">
-		<n>cmdTs</n>
-		<t>i</t>
-		<v>17</v>
-	</Setting>
-	<Setting sr="prefs11">
-		<n>PREF_IS_USING_TEST_SERVER</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs12">
-		<n>usirsbdf</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs13">
-		<n>magnetWhenOff</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs14">
-		<n>humidityWhenOff</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs15">
-		<n>lperiod</n>
-		<t>l</t>
-		<v>1500</v>
-	</Setting>
-	<Setting sr="prefs16">
-		<n>bkcuva</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs17">
-		<n>aExt</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs18">
-		<n>btpiod</n>
-		<t>l</t>
-		<v>120</v>
-	</Setting>
-	<Setting sr="prefs19">
-		<n>hardwareAccel</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs2">
-		<n>sows</n>
-		<t>l</t>
-		<v>60</v>
-	</Setting>
-	<Setting sr="prefs20">
-		<n>workForLoc</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs21">
-		<n>adbwp</n>
-		<t>s</t>
-		<v>5555</v>
-	</Setting>
-	<Setting sr="prefs22">
-		<n>wfpiod</n>
-		<t>l</t>
-		<v>120</v>
-	</Setting>
-	<Setting sr="prefs23">
-		<n>gupt</n>
-		<t>l</t>
-		<v>90</v>
-	</Setting>
-	<Setting sr="prefs24">
-		<n>aigene</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs25">
-		<n>listMarginWidthPercent</n>
-		<t>i</t>
-		<v>20</v>
-	</Setting>
-	<Setting sr="prefs26">
-		<n>uathusap</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs27">
-		<n>lightWhenOff</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs28">
-		<n>lfdd</n>
-		<t>l</t>
-		<v>600</v>
-	</Setting>
-	<Setting sr="prefs29">
-		<n>csnipD</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs3">
-		<n>oss</n>
-		<t>i</t>
-		<v>0</v>
-	</Setting>
-	<Setting sr="prefs30">
-		<n>saena</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs31">
-		<n>mqt</n>
-		<t>i</t>
-		<v>10</v>
-	</Setting>
-	<Setting sr="prefs32">
-		<n>PREF_KEEP_ACCESSIBILITY_SERVICES_ENABLED</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs33">
-		<n>shTDnoAPr</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs34">
-		<n>accelWhenOff</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs35">
-		<n>nfcda</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs36">
-		<n>stepsWhenOff</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs37">
-		<n>tEnable</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs38">
-		<n>accentIndex</n>
-		<t>i</t>
-		<v>-1</v>
-	</Setting>
-	<Setting sr="prefs39">
-		<n>asactions</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs4">
-		<n>pTs</n>
-		<t>i</t>
-		<v>17</v>
-	</Setting>
-	<Setting sr="prefs40">
-		<n>bttp</n>
-		<t>l</t>
-		<v>15</v>
-	</Setting>
-	<Setting sr="prefs41">
-		<n>newCellApi</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs42">
-		<n>kcph</n>
-		<t>s</t>
-		<v>PBEWithMD5And128BitAES-CBC-OpenSSL</v>
-	</Setting>
-	<Setting sr="prefs43">
-		<n>accMR</n>
-		<t>f</t>
-		<v>3.5</v>
-	</Setting>
-	<Setting sr="prefs44">
-		<n>lph</n>
-		<t>i</t>
-		<v>0</v>
-	</Setting>
-	<Setting sr="prefs45">
-		<n>PREF_ADVANCED_EXPORT_DESCRIPTION</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs46">
-		<n>dvcownen</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs47">
-		<n>saveMemory</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs48">
-		<n>uiori</n>
-		<t>i</t>
-		<v>0</v>
-	</Setting>
-	<Setting sr="prefs49">
-		<n>tpEn</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs5">
-		<n>lEnable</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs50">
-		<n>lockIconColour</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs51">
-		<n>sExps</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs52">
-		<n>IS_USING_TASKY</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs53">
-		<n>guped</n>
-		<t>l</t>
-		<v>120</v>
-	</Setting>
-	<Setting sr="prefs54">
-		<n>pressureWhenOff</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs55">
-		<n>custntaskthree</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs56">
-		<n>lae</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs57">
-		<n>adbLogcat</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs58">
-		<n>custntasktwo</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs59">
-		<n>shInAPr</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs6">
-		<n>mFn</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs60">
-		<n>dsten</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs61">
-		<n>appcheckMethod</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs62">
-		<n>proxWhenOff</n>
-		<t>i</t>
-		<v>1</v>
-	</Setting>
-	<Setting sr="prefs63">
-		<n>acrmd</n>
-		<t>l</t>
-		<v>1200</v>
-	</Setting>
-	<Setting sr="prefs64">
-		<n>mSi</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs65">
-		<n>sHapt</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs66">
-		<n>PREF_EXPORT_LIGHT</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs67">
-		<n>themeMaterial</n>
-		<t>i</t>
-		<v>10</v>
-	</Setting>
-	<Setting sr="prefs68">
-		<n>gcfb</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs69">
-		<n>lcD</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs7">
-		<n>pen</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs70">
-		<n>acMSr</n>
-		<t>l</t>
-		<v>300</v>
-	</Setting>
-	<Setting sr="prefs71">
-		<n>wakeForLoc</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs72">
-		<n>dsd</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs73">
-		<n>PREF_ALLOW_INSECURE_TASK_RUN_REQUESTS</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs74">
-		<n>custntaskone</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs75">
-		<n>PREF_ASK_FOR_PERMISSIONS_ON_APP_EXIT</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs76">
-		<n>ast1</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs77">
-		<n>dragModeNew</n>
-		<t>i</t>
-		<v>4</v>
-	</Setting>
-	<Setting sr="prefs78">
-		<n>ast0</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs79">
-		<n>lPEna</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs8">
-		<n>gcsa</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs80">
-		<n>notactions</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs81">
-		<n>sigmotion</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs82">
-		<n>luped</n>
-		<t>l</t>
-		<v>30</v>
-	</Setting>
-	<Setting sr="prefs83">
-		<n>cmdTmnuw</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs84">
-		<n>PREF_START_MONITOR_ON_APP_OPEN</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs85">
-		<n>gak</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs86">
-		<n>googleDriveBackups</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs87">
-		<n>cust_notification</n>
-		<t>s</t>
-		<v>cust_notification</v>
-	</Setting>
-	<Setting sr="prefs88">
-		<n>qst2</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs89">
-		<n>fExtCache</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs9">
-		<n>apl</n>
-		<t>i</t>
-		<v>4</v>
-	</Setting>
-	<Setting sr="prefs90">
-		<n>kit</n>
-		<t>i</t>
-		<v>1001</v>
-	</Setting>
-	<Setting sr="prefs91">
-		<n>avo</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs92">
-		<n>tempWhenOff</n>
-		<t>i</t>
-		<v>2</v>
-	</Setting>
-	<Setting sr="prefs93">
-		<n>lang</n>
-		<t>s</t>
-		<v>en</v>
-	</Setting>
-	<Setting sr="prefs94">
-		<n>ast3</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs95">
-		<n>ast2</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
-	<Setting sr="prefs96">
-		<n>snopin</n>
-		<t>b</t>
-		<v>true</v>
-	</Setting>
-	<Setting sr="prefs97">
-		<n>wip</n>
-		<t>l</t>
-		<v>10</v>
-	</Setting>
-	<Setting sr="prefs98">
-		<n>anm</n>
-		<t>b</t>
-		<v>false</v>
-	</Setting>
-	<Setting sr="prefs99">
-		<n>qst1</n>
-		<t>s</t>
-		<v></v>
-	</Setting>
 	<Profile sr="prof17" ve="2">
 		<cdate>1665101576521</cdate>
 		<edate>1790522362054</edate>
@@ -3522,7 +2982,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^(?!\%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
@@ -3630,7 +3090,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^(?!\%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
@@ -3781,7 +3241,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%wake_decision</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^error</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
@@ -3828,7 +3288,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
-					<com.termux.execute.arguments>classify --local --report</com.termux.execute.arguments>
+					<com.termux.execute.arguments>classify --local --report --record-only</com.termux.execute.arguments>
 					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
@@ -3846,7 +3306,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
 					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
 					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
-					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh classify --local --report
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh classify --local --report --record-only
 
 Working Directory ✕
 Stdin ✕
@@ -3882,7 +3342,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^(?!\%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
@@ -4195,7 +3655,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^(?!\%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
@@ -4481,7 +3941,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>^(?!%stdout$)\S</rhs>
+					<rhs>^(?!\%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>

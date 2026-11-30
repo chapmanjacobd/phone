@@ -120,12 +120,12 @@ MUST_REDACT = {
     "UUID",
 }
 
-# Tasker writes a <Variable> record for each global variable that currently has
-# a value. The set and the values change while the phone runs, so they are
-# runtime state rather than configuration and are dropped before comparison.
-RUNTIME_VARIABLE_RE = re.compile(
-    r"\n[ \t]*<Variable\b[^>]*/>"  # self-closing form
-    r"|\n[ \t]*<Variable\b[^>]*>.*?</Variable>",
+# Tasker writes <Variable> records for globals and <Setting> records for its
+# own preferences. Both sets and their values change with runtime state and
+# Tasker versions, so they are not part of the tracked automation config.
+RUNTIME_RECORD_RE = re.compile(
+    r"\n[ \t]*<(?:Variable|Setting)\b[^>]*/>"  # self-closing form
+    r"|\n[ \t]*<(?:Variable|Setting)\b[^>]*>.*?</(?:Variable|Setting)>",
     re.DOTALL,
 )
 
@@ -251,26 +251,27 @@ def _next_token(kind: str, values: dict[str, str]) -> str:
     return f"{{{{{kind}_{max(numbers, default=0) + 1}}}}}"
 
 
-def strip_runtime_variables(text: str) -> str:
-    """Remove Tasker's global-variable records from a data backup.
+def strip_runtime_records(text: str) -> str:
+    """Remove Tasker's global-variable and preference records.
 
-    Tasker persists the globals that currently hold a value. Date guards and
-    last-run markers change constantly, and the exported set is not stable, so
-    tracking them would make every ``capture`` and ``diff`` noisy. Profiles,
-    scenes, and tasks still reference the variables by name.
+    Tasker persists the globals that currently hold a value and its own
+    preference records. Date guards, last-run markers, and Tasker versions
+    change constantly, and the exported set is not stable, so tracking them
+    would make every ``capture``, ``diff``, and ``apply`` noisy. Profiles,
+    scenes, and tasks still reference variables by name.
 
     Examples
     --------
-    >>> strip_runtime_variables('<TaskerData>\\n\\t<Variable sr="vars0">\\n\\t\\t<n>%DATE</n>\\n\\t</Variable>\\n</TaskerData>\\n')
+    >>> strip_runtime_records('<TaskerData>\\n\\t<Variable sr="vars0">\\n\\t\\t<n>%DATE</n>\\n\\t</Variable>\\n\\t<Setting sr="prefs0">\\n\\t\\t<n>lang</n>\\n\\t</Setting>\\n</TaskerData>\\n')
     '<TaskerData>\\n</TaskerData>\\n'
     """
-    return RUNTIME_VARIABLE_RE.sub("", text)
+    return RUNTIME_RECORD_RE.sub("", text)
 
 
 def redact(text: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
     """Replace secrets in *text* with stable tokens.
 
-    Runtime variables are dropped first so their values are never recorded as
+    Runtime records are dropped first so their values are never recorded as
     secrets and the sanitized backup only describes configuration.
 
     Parameters
@@ -285,7 +286,7 @@ def redact(text: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
     tuple[str, dict[str, str]]
         Sanitized text and an updated mapping.
     """
-    text = strip_runtime_variables(text)
+    text = strip_runtime_records(text)
     updated = dict(values)
     reverse = {value: token for token, value in updated.items()}
 
@@ -413,8 +414,9 @@ def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
 
 def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     """Run a command and return stdout, raising on failure."""
+    arguments = list(command)
     result = subprocess.run(
-        list(command),
+        arguments,
         input=input_text,
         text=True,
         capture_output=True,
@@ -422,7 +424,7 @@ def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     )
     if result.returncode != 0:
         raise SystemExit(
-            f"command failed ({result.returncode}): {' '.join(command)}\n"
+            f"command failed ({result.returncode}): {' '.join(arguments)}\n"
             f"{result.stderr.strip()}"
         )
     return result.stdout
@@ -540,7 +542,7 @@ def pull(
     check_private_remote(remote, transport)
     if transport == "adb":
         return _adb(phone, adb_serial, "shell", "cat", remote)
-    return _run(["ssh", phone, "cat", remote])
+    return _run(["ssh", phone, f"cat {shlex.quote(remote)}"])
 
 
 def upload(
@@ -749,13 +751,21 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_output(path: Path, text: str, *, private: bool = False) -> None:
+    """Write a file, creating its parent and optionally restricting access."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if private:
+        path.chmod(0o600)
+
+
 def cmd_sanitize(args: argparse.Namespace) -> int:
     """Sanitize a local file."""
     raw = Path(args.input).read_text(encoding="utf-8")
     sanitized, values = redact(raw, load_secrets(args.secrets))
     assert_clean(sanitized)
     save_secrets(args.secrets, values)
-    Path(args.output).write_text(sanitized, encoding="utf-8")
+    write_output(Path(args.output), sanitized)
     print(f"wrote {args.output} ({len(values)} secret values in {args.secrets})")
     return 0
 
@@ -769,7 +779,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     if args.output == "-":
         sys.stdout.write(rendered)
     else:
-        Path(args.output).write_text(rendered, encoding="utf-8")
+        write_output(Path(args.output), rendered, private=True)
         print(f"wrote {args.output}")
     return 0
 
@@ -780,7 +790,9 @@ def cmd_project(args: argparse.Namespace) -> int:
     rendered = render(
         text, load_secrets(args.secrets), allow_missing=args.allow_missing
     )
-    Path(args.output).write_text(project_xml(rendered, args.name), encoding="utf-8")
+    write_output(
+        Path(args.output), project_xml(rendered, args.name), private=True
+    )
     print(f"wrote {args.output}")
     return 0
 
@@ -806,8 +818,15 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
-def cleanup_restore(args: argparse.Namespace) -> None:
-    """Remove the rendered restore file and its shared-storage handoff."""
+def cleanup_restore(
+    args: argparse.Namespace, *, remove_rendered: bool = True
+) -> None:
+    """Remove the shared-storage handoff and optionally the rendered restore.
+
+    The shared handoff always goes away because it contains secrets. The
+    private rendered file is kept after a failed verification so the restore
+    can be inspected or retried without rendering it again.
+    """
     values = load_secrets(args.secrets)
     if RESTORE_TEMP_ID_TOKEN in values:
         remove_remote(
@@ -816,12 +835,13 @@ def cleanup_restore(args: argparse.Namespace) -> None:
             transport=args.transport,
             adb_serial=args.adb_serial,
         )
-    remove_remote(
-        args.phone,
-        args.restore_remote,
-        transport=args.transport,
-        adb_serial=args.adb_serial,
-    )
+    if remove_rendered:
+        remove_remote(
+            args.phone,
+            args.restore_remote,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
 
 
 def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
@@ -869,8 +889,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
         transport=args.transport,
         adb_serial=args.adb_serial,
     )
-    print(f"restore triggered; waiting {args.wait:g}s")
-    time.sleep(args.wait)
+    restore_wait = max(args.wait, 10.0)
+    print(f"restore triggered; waiting {restore_wait:g}s")
+    time.sleep(restore_wait)
 
     if args.no_verify:
         if not args.keep_backup:
@@ -878,6 +899,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"uploaded {args.restore_remote}; restore not verified")
         return 0
 
+    verified = False
+    diff: list[str] = []
     try:
         trigger_backup(args)
         raw = pull_backup(args)
@@ -891,12 +914,17 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 tofile=f"{args.phone}:{args.remote}",
             )
         )
+        verified = not diff
     finally:
         if not args.keep_backup:
-            cleanup_restore(args)
+            cleanup_restore(args, remove_rendered=verified)
 
     if diff:
         sys.stdout.writelines(diff)
+        print(
+            f"restore verification failed; kept {args.restore_remote}",
+            file=sys.stderr,
+        )
         return 1
 
     print("applied; phone config matches tracked config")
@@ -916,19 +944,6 @@ def cmd_push(args: argparse.Namespace) -> int:
     rendered = render(
         text, load_secrets(args.secrets), allow_missing=args.allow_missing
     )
-    if args.full:
-        upload(
-            args.phone,
-            args.restore_remote,
-            rendered,
-            transport=args.transport,
-            adb_serial=args.adb_serial,
-        )
-        print(
-            f"uploaded {args.restore_remote}; run `tasker.py apply` "
-            "to trigger the UUID restore"
-        )
-        return 0
     project = project_xml(rendered, args.name)
     upload(
         args.phone,
@@ -940,13 +955,22 @@ def cmd_push(args: argparse.Namespace) -> int:
     if args.no_import:
         print(f"uploaded {args.project_remote}")
         return 0
-    import_xml(
-        args.phone,
-        args.project_remote,
-        transport=args.transport,
-        adb_serial=args.adb_serial,
-    )
-    print(f"imported {args.project_remote}")
+    try:
+        import_xml(
+            args.phone,
+            args.project_remote,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
+        print(f"imported {args.project_remote}")
+    finally:
+        if not args.keep_project:
+            remove_remote(
+                args.phone,
+                args.project_remote,
+                transport=args.transport,
+                adb_serial=args.adb_serial,
+            )
     return 0
 
 
@@ -1003,7 +1027,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--wait",
         type=float,
         default=5.0,
-        help="seconds to wait after triggering a Tasker action (default: %(default)s)",
+        help="seconds to wait after triggering a Tasker action; apply waits "
+        "at least 10 (default: %(default)s)",
     )
     parser.add_argument(
         "--keep-backup",
@@ -1063,11 +1088,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     push = sub.add_parser("push", help="render and import the tracked config")
     push.add_argument(
-        "--full",
-        action="store_true",
-        help="upload a full backup instead of importing a project",
+        "--no-import", action="store_true", help="only upload the project"
     )
-    push.add_argument("--no-import", action="store_true", help="only upload")
+    push.add_argument(
+        "--keep-project",
+        action="store_true",
+        help="leave the rendered project on the phone after import",
+    )
     push.set_defaults(func=cmd_push)
 
     return parser
@@ -1079,7 +1106,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (MissingSecretsError, ValueError, OSError) as error:
+    except (MissingSecretsError, ET.ParseError, ValueError, OSError) as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
         return 2
 

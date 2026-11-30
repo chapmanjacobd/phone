@@ -141,6 +141,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$repo_root/tasker/tasker.xml" ]; 
     if python3 "$repo_root/tasker/tasker.py" \
         --tracked "$repo_root/tasker/tasker.xml" \
         render "$repo_root/tasker/tasker.xml" -o /storage/emulated/0/tasker-restore.xml; then
+        chmod 600 /storage/emulated/0/tasker-restore.xml 2>/dev/null || true
         echo "Tasker: rendered tracked config to /storage/emulated/0/tasker-restore.xml"
     else
         echo "Tasker: could not render the tracked config; restore a raw backup with restore.py or copy secrets.json from private storage" >&2
@@ -150,7 +151,11 @@ fi
 # Tasker's import/restore intents are app-only, so the final import is done
 # from the host over USB debugging. Run this script on the host after setup.
 if command -v adb >/dev/null 2>&1 && adb get-state >/dev/null 2>&1; then
-    bash "$repo_root/.github/setup-tasker.sh" || true
+    if bash "$repo_root/.github/setup-tasker.sh"; then
+        # setup-tasker.sh imports the project, which does not need this
+        # bootstrap file. Do not leave rendered identifiers on shared storage.
+        rm -f /storage/emulated/0/tasker-restore.xml
+    fi
 else
     echo "Tasker: run .github/setup-tasker.sh from the host with USB debugging to import tasker/tasker.xml"
 fi
