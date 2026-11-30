@@ -1,13 +1,12 @@
-function cd --description 'Change directory'
+# localization: tier1
+#
+# Wrap the builtin cd command to maintain directory history.
+#
+function cd --description "Change directory"
     set -l MAX_DIR_HIST 1000
 
-    if test (count $argv) -gt (test "$argv[1]" = "--" && echo 2 || echo 1)
-        printf "%s\n" (_ "Too many args for cd command")
-        return 1
-    end
-
     # Skip history in subshells.
-    if status --is-command-substitution
+    if status is-command-substitution
         builtin cd $argv
         return $status
     end
@@ -24,20 +23,16 @@ function cd --description 'Change directory'
         return $status
     end
 
-    # allow explicit "cd ." if the mount-point became stale in the meantime
-    if test "$argv" = "."
-        cd "$PWD"
-        return $status
-    end
-
     builtin cd $argv
+    set -l cd_status $status
 
-    set curcmd (status current-command)
-    if [ "$curcmd" = cd ]
+    # List the new directory after an interactive `cd`, but not when zoxide
+    # runs this implementation as `__zoxide_cd_internal`.
+    if test $cd_status -eq 0
+        and status is-interactive
+        and test (status current-command) = cd
         ls
     end
-
-    set -l cd_status $status
 
     if test $cd_status -eq 0 -a "$PWD" != "$previous"
         set -q dirprev
