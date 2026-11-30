@@ -403,12 +403,112 @@ check_status 1 git copy --stop-on-conflict --exists \
 git -C "$root/stop-on-conflict" am --abort >/dev/null 2>&1 ||
     fail 'stop-on-conflict am session could not be aborted'
 
+# A commit that needs a file the destination never had can pull in the commit
+# that added it, and names both commits and the added path.
+printf 'dep\n' >"$src/dep"
+git -C "$src" add dep
+git -C "$src" commit -qm 'add dep'
+dep_add=$(git -C "$src" rev-parse HEAD)
+printf 'dep v2\n' >"$src/dep"
+git -C "$src" commit -qam 'update dep'
+dep_update=$(git -C "$src" rev-parse HEAD)
+
+new_dst missing-include
+if ! out=$(git copy --missing=include "$dep_update" "$root/missing-include" 2>&1); then
+    fail "missing-include failed: $out"
+fi
+want='base
+add dep
+update dep'
+[ "$(subjects "$root/missing-include")" = "$want" ] ||
+    fail "missing-include subjects: $(subjects "$root/missing-include")"
+[ "$(cat "$root/missing-include/dep")" = 'dep v2' ] ||
+    fail 'missing-include did not update dep'
+case $out in
+    *'A dep'*) ;;
+    *) fail "missing-include did not preview the addition: $out" ;;
+esac
+case $out in
+    *"added by $(git -C "$src" show -s --format='%h %s' "$dep_add")"*) ;;
+    *) fail "missing-include did not name the provider: $out" ;;
+esac
+
+# --missing=skip leaves the commit out and says why.
+new_dst missing-skip
+head_before=$(git -C "$root/missing-skip" rev-parse HEAD)
+if out=$(git copy --missing=skip "$dep_update" "$root/missing-skip" 2>&1); then
+    fail 'missing-skip copied a commit with a missing dependency'
+fi
+[ ! -e "$root/missing-skip/dep" ] ||
+    fail 'missing-skip added the missing file'
+[ "$(git -C "$root/missing-skip" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'missing-skip changed the destination'
+case $out in
+    *'update dep'*) ;;
+    *) fail "missing-skip did not report the skipped commit: $out" ;;
+esac
+
+# The filters still win: an addition they drop is not pulled in.
+new_dst missing-filtered
+if out=$(git copy --diff-filter=M --missing=include "$dep_update" \
+    "$root/missing-filtered" 2>&1); then
+    fail 'missing-filtered copied a filtered addition'
+fi
+[ ! -e "$root/missing-filtered/dep" ] ||
+    fail 'missing-filtered added dep'
+case $out in
+    *'--diff-filter excludes'*) ;;
+    *) fail "missing-filtered did not blame the filter: $out" ;;
+esac
+
+# Deleting a path the destination never had is already done; it must not pull
+# in the commit that added the file just to delete it again.
+printf 'gone\n' >"$src/gone"
+git -C "$src" add gone
+git -C "$src" commit -qm 'add gone'
+git -C "$src" rm -q gone
+git -C "$src" commit -qm 'remove gone'
+gone_remove=$(git -C "$src" rev-parse HEAD)
+new_dst delete-absent
+check_status 0 git copy --missing=include "$gone_remove" "$root/delete-absent"
+[ ! -e "$root/delete-absent/gone" ] ||
+    fail 'delete-absent created a file it should not have'
+want='base'
+[ "$(subjects "$root/delete-absent")" = "$want" ] ||
+    fail "delete-absent subjects: $(subjects "$root/delete-absent")"
+
+# The default asks; without an answer it skips rather than hanging.
+new_dst missing-ask
+if out=$(git copy "$dep_update" "$root/missing-ask" </dev/null 2>&1); then
+    fail 'missing-ask copied without an answer'
+fi
+[ ! -e "$root/missing-ask/dep" ] ||
+    fail 'missing-ask added dep without an answer'
+case $out in
+    *'Include it and continue?'*) ;;
+    *) fail "missing-ask did not prompt: $out" ;;
+esac
+
+# Answering yes copies the provider and the waiting commit.
+new_dst missing-ask-yes
+if ! out=$(printf 'y\n' | git copy "$dep_update" "$root/missing-ask-yes" 2>&1); then
+    fail "missing-ask-yes failed: $out"
+fi
+want='base
+add dep
+update dep'
+[ "$(subjects "$root/missing-ask-yes")" = "$want" ] ||
+    fail "missing-ask-yes subjects: $(subjects "$root/missing-ask-yes")"
+[ "$(cat "$root/missing-ask-yes/dep")" = 'dep v2' ] ||
+    fail 'missing-ask-yes did not update dep'
+
 # Usage errors.
 check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
 check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
 check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
+check_status 2 git copy --missing=bogus -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
 
 echo PASS

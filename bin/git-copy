@@ -28,6 +28,13 @@
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
 # of paths.
+#
+# When a commit needs a file the destination has never had, the commit that
+# added it can be pulled in at run time. The prompt names the adding commit and
+# the files it would copy. Filters still apply: an addition dropped by
+# --exists or --diff-filter is never pulled in, and a deletion of an absent
+# path is treated as already done rather than adding the file only to delete
+# it again. --missing=include|skip answers the prompt without a terminal.
 set -euo pipefail
 
 usage() {
@@ -56,6 +63,11 @@ Options:
       --diff-filter=FILTER
                    only copy the change kinds in FILTER, like git diff
                    --diff-filter; lowercase letters exclude them (default: all)
+      --missing=ask|include|skip
+                   when a commit needs a path the destination has never had:
+                   ask before copying the commit that added it (default),
+                   copy that commit, or skip the commit. The filters still
+                   apply; an addition they drop is never pulled in
       --stop-on-conflict
                    leave a commit that does not apply in place and stop, so it
                    can be resolved with git am --continue; by default such a
@@ -82,6 +94,7 @@ verbose=0
 keep_empty=0
 existing_only=0
 stop_on_conflict=0
+missing=ask
 diff_filter=''
 args=()
 paths=()
@@ -99,6 +112,12 @@ while (($#)); do
             diff_filter=$2
             shift
             ;;
+        --missing=*) missing=${1#*=} ;;
+        --missing)
+            (($# >= 2)) || die '--missing needs a value'
+            missing=$2
+            shift
+            ;;
         -h|--help) usage; exit 0 ;;
         --) shift; paths=("$@"); break ;;
         -[0-9]*) args+=("$1") ;;
@@ -113,6 +132,9 @@ done
 
 [[ $diff_filter =~ ^[ACDMRTUXB*acdmrtuxb]*$ ]] ||
     die "invalid --diff-filter: $diff_filter"
+
+[[ $missing == ask || $missing == include || $missing == skip ]] ||
+    die "invalid --missing: $missing (want ask, include, or skip)"
 
 destination=${args[-1]}
 unset 'args[-1]'
@@ -214,45 +236,58 @@ fi
 # none of the paths produces no patch at all, so it is skipped. The ^! range
 # names exactly one commit; a bare commit plus a pathspec would let format-patch
 # walk back to an ancestor that touches the path. --root does the same for a
-# commit without a parent. Each patch is kept separately so a commit that fails
-# to apply can be skipped without losing the ones after it.
-patched=()
-patch_files=()
-for sha in "${commits[@]}"; do
-    if git rev-parse --verify --quiet "$sha^" >/dev/null; then
-        rev_args=("$sha^!")
+# commit without a parent. The patches are generated again when they are
+# applied, because run-time dependency handling can adjust a commit's changes.
+set_rev_args() {
+    if git rev-parse --verify --quiet "$1^" >/dev/null; then
+        rev_args=("$1^!")
     else
-        rev_args=(--root "$sha")
+        rev_args=(--root "$1")
     fi
+}
 
+make_patch() {
+    local sha=$1 out=$2 kind p1 p2
+    local -a selected=()
+    set_rev_args "$sha"
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        selected+=("$p1")
+        [[ -n $p2 ]] && selected+=("$p2")
+    done <<<"${changes[$sha]}"
+
+    if ((${#selected[@]})); then
+        GIT_LITERAL_PATHSPECS=1 \
+            git format-patch --full-index --stdout "${rev_args[@]}" \
+            -- "${selected[@]}" >"$out"
+    elif ((${#paths[@]})) || ((existing_only)) || [[ -n $diff_filter ]]; then
+        # Nothing matched the pathspec or filters; an empty commit does not
+        # get a header either, as before.
+        : >"$out"
+    else
+        git format-patch --full-index --stdout "${rev_args[@]}" >"$out"
+    fi
+}
+
+# The ancestor that added a path, nearest first. Merge commits are skipped:
+# the copy cannot replay them, so a side-branch commit is a better provider.
+provider_for() {
+    git log --full-history --no-merges --diff-filter=A --format=%H \
+        --max-count=1 "$1" -- "$2"
+}
+
+patched=()
+scratch_patch=$patch_dir/scratch.patch
+for sha in "${commits[@]}"; do
     collect_changes "$sha"
 
     if ((existing_only)); then
         include_existing_changes "$sha"
     fi
 
-    one_patch=$patch_dir/patch
-    if ((existing_only)) || [[ -n $diff_filter ]]; then
-        selected_paths=()
-        while IFS=$'\t' read -r kind p1 p2; do
-            [[ -n $kind ]] || continue
-            selected_paths+=("$p1")
-            [[ -n $p2 ]] && selected_paths+=("$p2")
-        done <<<"${changes[$sha]}"
-        ((${#selected_paths[@]})) || continue
-        GIT_LITERAL_PATHSPECS=1 \
-            git format-patch --full-index --stdout "${rev_args[@]}" \
-            -- "${selected_paths[@]}" >"$one_patch"
-    elif ((${#paths[@]})); then
-        git format-patch --full-index --stdout "${rev_args[@]}" \
-            -- "${paths[@]}" >"$one_patch"
-    else
-        git format-patch --full-index --stdout "${rev_args[@]}" >"$one_patch"
-    fi
-    [[ -s $one_patch ]] || continue
+    make_patch "$sha" "$scratch_patch"
+    [[ -s $scratch_patch ]] || continue
     patched+=("$sha")
-    patch_files+=("$patch_dir/$(printf '%04d' "${#patched[@]}").patch")
-    mv "$one_patch" "${patch_files[-1]}"
 done
 
 if ((${#patched[@]} == 0)); then
@@ -356,7 +391,7 @@ print_plan() {
             need=${row#*$'\t'}
             printf '  %s needed by %s\n' "$need" "$(git show -s --format=%h "$sha")"
 
-            provider=$(git log --diff-filter=A --format=%H --max-count=1 "$sha" -- "$need")
+            provider=$(provider_for "$sha" "$need")
             if [[ -z $provider ]]; then
                 printf '    no ancestor of this commit adds it\n'
                 continue
@@ -409,16 +444,16 @@ fi
 # index line. Those blobs live in the source repository, so copy them into the
 # destination; without them am reports "sha1 information is lacking" instead
 # of merging against the destination's version of the file.
+declare -A imported_blob=()
 import_preimage_blobs() {
     local patch blob
     local -a blobs=()
-    declare -A seen_blob=()
-    for patch in "${patch_files[@]}"; do
+    for patch in "$@"; do
         while IFS= read -r blob; do
             [[ -n $blob ]] || continue
             [[ $blob =~ ^0+$ ]] && continue
-            [[ -z ${seen_blob[$blob]+set} ]] || continue
-            seen_blob[$blob]=1
+            [[ -z ${imported_blob[$blob]+set} ]] || continue
+            imported_blob[$blob]=1
             blobs+=("$blob")
         done < <(sed -n 's/^index \([0-9a-f][0-9a-f]*\)\.\..*/\1/p' "$patch")
     done
@@ -428,20 +463,126 @@ import_preimage_blobs() {
         git -C "$destination" unpack-objects -q
 }
 
-import_preimage_blobs
+dest_has() {
+    git -C "$destination" cat-file -e "HEAD:$1" 2>/dev/null
+}
 
-am_args=(-3)
-if ((keep_empty)); then
-    am_args+=(--empty=keep)
-else
-    am_args+=(--empty=drop)
-fi
+# Drop deletion records for paths the destination already lacks. Those changes
+# are already done; pulling in the commit that added the file only to delete it
+# again would be pointless. Returns 0 when a record was dropped.
+drop_satisfied_deletions() {
+    local sha=$1 kind p1 p2 out='' removed=0
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        if [[ $kind == D ]] && ! dest_has "$p1"; then
+            removed=1
+            continue
+        fi
+        out+=$kind$'\t'$p1$'\t'$p2$'\n'
+    done <<<"${changes[$sha]}"
+    if ((removed)); then
+        changes[$sha]=$out
+    fi
+    ((removed))
+}
 
+# The --exists filter against the destination as it stands right now, for a
+# commit looked up while applying rather than while planning.
+filter_existing_dest() {
+    local sha=$1 kind p1 p2 out=''
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        case $kind in
+            A|R|C) ;;
+            *)
+                if dest_has "$p1"; then
+                    out+=$kind$'\t'$p1$'\t'$p2$'\n'
+                fi
+                ;;
+        esac
+    done <<<"${changes[$sha]}"
+    changes[$sha]=$out
+}
+
+change_adds() {
+    local sha=$1 path=$2 kind p1 p2
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ $kind == A && $p1 == "$path" ]] && return 0
+    done <<<"${changes[$sha]}"
+    return 1
+}
+
+print_changes() {
+    local sha=$1 kind p1 p2
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        case $kind in
+            R|C) printf '    %s %s -> %s\n' "$kind" "$p1" "$p2" >&2 ;;
+            *) printf '    %s %s\n' "$kind" "$p1" >&2 ;;
+        esac
+    done <<<"${changes[$sha]}"
+}
+
+confirm_include() {
+    local answer
+    printf 'Include it and continue? [y/N] ' >&2
+    if ! IFS= read -r answer; then
+        printf '\n' >&2
+        return 1
+    fi
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
+}
+
+declare -A attempted=() skip_reason=()
 skipped=()
-for i in "${!patched[@]}"; do
-    sha=${patched[i]}
-    if git -C "$destination" am "${am_args[@]}" <"${patch_files[i]}"; then
-        continue
+
+record_skip() {
+    [[ -n ${skip_reason[$1]+set} ]] || skipped+=("$1")
+    skip_reason[$1]=$2
+}
+
+# Set missing_path and missing_kind to the first pre-image the destination
+# lacks. Added files need nothing.
+next_missing() {
+    local sha=$1 kind p1 p2
+    missing_path=''
+    missing_kind=''
+    while IFS=$'\t' read -r kind p1 p2; do
+        [[ -n $kind ]] || continue
+        [[ $kind == A ]] && continue
+        dest_has "$p1" && continue
+        missing_path=$p1
+        missing_kind=$kind
+        return 0
+    done <<<"${changes[$sha]}"
+    return 1
+}
+
+apply_with_deps() {
+    local sha=$1 depth=$2 patch
+    local dropped=0
+    if drop_satisfied_deletions "$sha"; then
+        dropped=1
+    fi
+    patch=$(mktemp "$patch_dir/apply.XXXXXX") || return 1
+    make_patch "$sha" "$patch"
+    if ((dropped)) && [[ -z ${changes[$sha]} ]]; then
+        : >"$patch"
+    fi
+    if [[ ! -s $patch ]]; then
+        return 2
+    fi
+
+    while next_missing "$sha"; do
+        if ! resolve_provider "$sha" "$missing_path" "$depth"; then
+            record_skip "$sha" "needs $missing_path"
+            return 1
+        fi
+    done
+
+    import_preimage_blobs "$patch"
+    if git -C "$destination" am "${am_args[@]}" <"$patch"; then
+        return 0
     fi
 
     if ((stop_on_conflict)); then
@@ -454,19 +595,104 @@ EOF
     fi
 
     git -C "$destination" am --abort >/dev/null 2>&1 || true
-    skipped+=("$sha")
     printf 'git copy: skipped %s\n' "$(git show -s --format='%h %s' "$sha")" >&2
+    record_skip "$sha" 'did not apply cleanly'
+    return 1
+}
+
+# Offer to copy the commit that added a path the consumer needs. Returns 0
+# when it was copied, 1 when it was skipped or the filters forbid it.
+resolve_provider() {
+    local consumer=$1 need=$2 depth=$3
+    local provider short consumer_desc rc
+    consumer_desc=$(git show -s --format='%h %s' "$consumer")
+
+    if ((depth > 100)); then
+        printf 'git copy: %s needs %s, but the dependency chain is too deep\n' \
+            "$consumer_desc" "$need" >&2
+        return 1
+    fi
+
+    provider=$(provider_for "$consumer" "$need")
+    if [[ -z $provider ]]; then
+        printf 'git copy: %s needs %s, but no ancestor adds it\n' \
+            "$consumer_desc" "$need" >&2
+        return 1
+    fi
+    short=$(git show -s --format='%h %s' "$provider")
+
+    if [[ -n ${attempted[$provider]+set} ]]; then
+        printf 'git copy: %s needs %s, added by %s, which was already skipped\n' \
+            "$consumer_desc" "$need" "$short" >&2
+        return 1
+    fi
+
+    collect_changes "$provider"
+    if ((existing_only)); then
+        filter_existing_dest "$provider"
+    fi
+
+    printf '\n%s needs %s, which the destination does not have.\n' \
+        "$consumer_desc" "$need" >&2
+    printf 'It was added by %s, which would copy:\n' "$short" >&2
+    if [[ -z ${changes[$provider]} ]]; then
+        printf '    (nothing under the current filters)\n' >&2
+    else
+        print_changes "$provider"
+    fi
+
+    if ! change_adds "$provider" "$need"; then
+        if ((existing_only)); then
+            printf 'git copy: --exists ignores added files, so this cannot supply %s.\n' \
+                "$need" >&2
+        else
+            printf 'git copy: --diff-filter excludes the addition of %s.\n' \
+                "$need" >&2
+        fi
+        return 1
+    fi
+
+    case $missing in
+        skip) return 1 ;;
+        include) ;;
+        *) confirm_include || return 1 ;;
+    esac
+
+    attempted[$provider]=1
+    apply_with_deps "$provider" $((depth + 1))
+    rc=$?
+    if ((rc == 0)); then
+        return 0
+    fi
+    if ((rc == 2)); then
+        printf 'git copy: %s has nothing to apply under the current filters\n' \
+            "$short" >&2
+    fi
+    return 1
+}
+
+am_args=(-3)
+if ((keep_empty)); then
+    am_args+=(--empty=keep)
+else
+    am_args+=(--empty=drop)
+fi
+
+for sha in "${patched[@]}"; do
+    attempted[$sha]=1
+    apply_with_deps "$sha" 0 || true
 done
 
 if ((${#skipped[@]})); then
-    printf '\ngit copy: skipped %d commit(s) that did not apply cleanly:\n' \
-        "${#skipped[@]}" >&2
+    printf '\ngit copy: skipped %d commit(s):\n' "${#skipped[@]}" >&2
     for sha in "${skipped[@]}"; do
-        git show -s --format='  %h %s' "$sha" >&2
+        printf '  %s (%s)\n' \
+            "$(git show -s --format='%h %s' "$sha")" "${skip_reason[$sha]}" >&2
     done
     cat >&2 <<EOF
 Changes that depend on a skipped commit were likely skipped too. Re-run the
-copy with -- <path>... to narrow it, or with --stop-on-conflict to resolve one.
+copy with -- <path>... to narrow it, with --stop-on-conflict to resolve one,
+or with --missing=include to pull in a needed commit automatically.
 EOF
     exit 1
 fi
