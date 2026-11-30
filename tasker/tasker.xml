@@ -1790,6 +1790,21 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>235</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">screen_brightness_mode</Str>
+			<Str sr="arg2" ve="3">0</Str>
+			<Int sr="arg3" val="0"/>
+			<Str sr="arg4" ve="3"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>810</code>
+			<Int sr="arg0" val="1"/>
+			<Int sr="arg1" val="1"/>
+			<Int sr="arg2" val="1"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>235</code>
 			<Int sr="arg0" val="1"/>
 			<Str sr="arg1" ve="3">reduce_bright_colors_activated</Str>
 			<Str sr="arg2" ve="3">1</Str>

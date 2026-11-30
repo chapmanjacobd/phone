@@ -1111,6 +1111,27 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
     assert (window.findtext("th"), window.findtext("tm")) == ("4", "0")
     assert profile.findtext("mid0") == "21"
 
+    task = next(
+        task
+        for task in root.findall("Task")
+        if task.findtext("nme") == "ExtraDimOn"
+    )
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == ["235", "810", "235"]
+
+    custom_off = actions[0]
+    assert custom_off.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
+    assert custom_off.findtext("Str[@sr='arg2']") == "0"
+
+    brightness = actions[1]
+    assert brightness.find("Int[@sr='arg0']").get("val") == "1"
+    assert brightness.find("Int[@sr='arg1']").get("val") == "1"
+    assert brightness.find("Int[@sr='arg2']").get("val") == "1"
+
+    custom_on = actions[2]
+    assert custom_on.findtext("Str[@sr='arg1']") == "reduce_bright_colors_activated"
+    assert custom_on.findtext("Str[@sr='arg2']") == "1"
+
     project = root.find("Project[@sr='proj0']")
     assert project is not None
     assert profile.findtext("id") in project.findtext("pids", "").split(",")

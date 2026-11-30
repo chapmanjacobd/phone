@@ -356,12 +356,18 @@ A date guard in `%BRIGHTNESS_DATE` prevents a second run that day.
 The tracked config contains:
 
 - Profile `Night Charge ExtraDim` (Power connected, 22:30-04:00)
-- Task `ExtraDimOn` (enables `reduce_bright_colors_activated`)
+- Task `ExtraDimOn` (minimum brightness and `reduce_bright_colors_activated`)
 
 The profile runs `ExtraDimOn` once when the phone starts charging inside the
 window. It also runs at 22:30 if the phone is already charging. Reconnecting
-inside the window reapplies the same setting. `Late Morning Brightness` turns
-Extra Dim off again at 10:00.
+inside the window reapplies the same setting. The task disables auto-brightness,
+sets the display brightness to 1, and enables Extra Dim. `Late Morning
+Brightness` turns Extra Dim off and re-enables auto-brightness at 10:00.
+
+Tasker's Display Brightness range is 0-255. Level 0 and level 1 both clamp to
+the panel's hardware minimum on this phone (about 0.00085 normalized), so the
+task uses 1: it is the ordinary minimum step and matches `Late Morning
+Brightness`.
 
 The profile is hidden from Tasker's Running Tasks notification. `ExtraDimOn`
 and `ExtraDimOff` are hidden there too, so the nightly dim and the morning
