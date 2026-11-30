@@ -12,6 +12,10 @@
 # but keep their authors, messages, and dates. Merge commits are skipped, and
 # commits that would add nothing (already applied, empty, or outside the
 # paths) are dropped unless --keep-empty is given.
+#
+# A --dry-run preview lists the commits, the files each one changes (-v), any
+# commit that supplies a needed file but is not in the copy, and the full list
+# of paths.
 set -euo pipefail
 
 usage() {
@@ -31,7 +35,8 @@ Arguments:
   -N               the last N non-merge commits of HEAD, e.g. -3
 
 Options:
-  -n, --dry-run    list the commits without copying them
+  -n, --dry-run    list the commits and files without copying them
+  -v, --verbose    with --dry-run, list the files each commit changes
       --keep-empty keep commits whose changes are empty or already applied
   -h, --help       show this help
 
@@ -49,6 +54,7 @@ die() {
 }
 
 dry_run=0
+verbose=0
 keep_empty=0
 args=()
 paths=()
@@ -56,6 +62,7 @@ paths=()
 while (($#)); do
     case $1 in
         -n|--dry-run) dry_run=1 ;;
+        -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; paths=("$@"); break ;;
@@ -139,10 +146,139 @@ if ((${#patched[@]} == 0)); then
     exit 1
 fi
 
-if ((dry_run)); then
+# Describe the copy without touching the destination: the commits in order,
+# the files each changes (verbose), any path a commit expects but the
+# destination does not have, and the full set of files at the end.
+print_plan() {
+    local sha row line kind status p1 p2 need result provider
+    local consumer_index provider_index
+    local -a changed=() all_paths=() missing=() unique=() show_args=()
+    declare -A have=() missing_seen=() commit_index=()
+    local i=0
+
     for sha in "${patched[@]}"; do
-        git show -s --format='%h %s' "$sha"
+        commit_index[$sha]=$i
+        i=$((i + 1))
     done
+
+    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
+        while IFS= read -r p1; do
+            have[$p1]=1
+        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
+    fi
+
+    if ((${#patched[@]} == 1)); then
+        printf 'Would copy 1 commit to %s:\n' "$destination"
+    else
+        printf 'Would copy %d commits to %s:\n' "${#patched[@]}" "$destination"
+    fi
+
+    for sha in "${patched[@]}"; do
+        git show -s --format='  %h %s' "$sha"
+        changed=()
+
+        show_args=(--name-status --format= -M "$sha")
+        if ((${#paths[@]})); then
+            show_args+=(-- "${paths[@]}")
+        fi
+
+        while IFS=$'\t' read -r status p1 p2; do
+            [[ -n $status ]] || continue
+            kind=${status:0:1}
+            need=''
+            result=''
+            case $kind in
+                R|C)
+                    need=$p1
+                    result=$p2
+                    line="$kind $p1 -> $p2"
+                    ;;
+                A)
+                    result=$p1
+                    line="A $p1"
+                    ;;
+                D)
+                    need=$p1
+                    line="D $p1"
+                    ;;
+                *)
+                    need=$p1
+                    result=$p1
+                    line="$kind $p1"
+                    ;;
+            esac
+
+            if [[ -n $need && -z ${have[$need]+set} ]]; then
+                row=$sha$'\t'$need
+                if [[ -z ${missing_seen[$row]+set} ]]; then
+                    missing_seen[$row]=1
+                    missing+=("$row")
+                fi
+            fi
+
+            [[ -n $result ]] && have[$result]=1
+            case $kind in
+                D|R) unset 'have[$need]' ;;
+            esac
+
+            changed+=("$line")
+            all_paths+=("$p1")
+            [[ -n $p2 ]] && all_paths+=("$p2")
+        done < <(git show "${show_args[@]}")
+
+        if ((verbose)); then
+            if ((${#changed[@]} == 0)); then
+                printf '    (empty)\n'
+            else
+                for line in "${changed[@]}"; do
+                    printf '    %s\n' "$line"
+                done
+            fi
+        fi
+    done
+
+    if ((${#missing[@]})); then
+        printf '\nMissing from destination:\n'
+        for row in "${missing[@]}"; do
+            sha=${row%%$'\t'*}
+            need=${row#*$'\t'}
+            printf '  %s needed by %s\n' "$need" "$(git show -s --format=%h "$sha")"
+
+            provider=$(git log --diff-filter=A --format=%H --max-count=1 "$sha" -- "$need")
+            if [[ -z $provider ]]; then
+                printf '    no ancestor of this commit adds it\n'
+                continue
+            fi
+
+            consumer_index=${commit_index[$sha]}
+            if [[ -n ${commit_index[$provider]+set} ]]; then
+                provider_index=${commit_index[$provider]}
+                if ((provider_index > consumer_index)); then
+                    printf '    added by %s (%s), which comes later in the copy\n' \
+                        "$(git show -s --format=%h "$provider")" \
+                        "$(git show -s --format=%s "$provider")"
+                else
+                    printf '    added by %s (%s), which is already in the copy\n' \
+                        "$(git show -s --format=%h "$provider")" \
+                        "$(git show -s --format=%s "$provider")"
+                fi
+            else
+                printf '    added by %s (%s), which is not in the copy\n' \
+                    "$(git show -s --format=%h "$provider")" \
+                    "$(git show -s --format=%s "$provider")"
+            fi
+        done
+    fi
+
+    if ((${#all_paths[@]})); then
+        mapfile -t unique < <(printf '%s\n' "${all_paths[@]}" | LC_ALL=C sort -u)
+        printf '\nFiles (%d):\n' "${#unique[@]}"
+        printf '  %s\n' "${unique[@]}"
+    fi
+}
+
+if ((dry_run)); then
+    print_plan
     exit 0
 fi
 

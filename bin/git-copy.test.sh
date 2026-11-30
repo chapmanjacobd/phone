@@ -41,9 +41,18 @@ subjects () {
     git -C "$1" log --reverse --format=%s
 }
 
-# src: a commit mixing two directories, three ordinary commits, and an empty
-# one. Alice authors the middle ordinary commit so a copy can be checked
-# against her.
+# src: a file add and rename, a commit mixing two directories, three ordinary
+# commits, and an empty one. Alice authors the middle ordinary commit so a
+# copy can be checked against her.
+echo old >"$src/old.txt"
+git -C "$src" add old.txt
+git -C "$src" commit -qm 'add old'
+old_add=$(git -C "$src" rev-parse HEAD)
+
+git -C "$src" mv old.txt new.txt
+git -C "$src" commit -qm 'rename old'
+renamed=$(git -C "$src" rev-parse HEAD)
+
 mkdir -p "$src/bin" "$src/notes"
 echo tool >"$src/bin/tool"
 echo skip >"$src/notes/skip"
@@ -137,6 +146,53 @@ out=$(git copy -n "$c2" "$root/dry-run")
 case $out in
     *'add two'*) ;;
     *) fail "dry-run output: $out" ;;
+esac
+
+# The verbose preview lists the files each commit changes.
+new_dst preview
+out=$(git copy -n -v "$mixed" "$root/preview")
+case $out in
+    *'A bin/tool'*) ;;
+    *) fail "verbose preview lacks per-commit path: $out" ;;
+esac
+case $out in
+    *'notes/skip'*) ;;
+    *) fail "verbose preview lacks second path: $out" ;;
+esac
+
+# Every preview ends with the full, deduplicated file list.
+out=$(git copy -n "$mixed" "$root/preview")
+case $out in
+    *'Files (2):'*'bin/tool'*'notes/skip'*) ;;
+    *) fail "preview file list: $out" ;;
+esac
+
+# The pathspec applies to the preview too.
+out=$(git copy -n -v "$mixed" "$root/preview" -- bin)
+case $out in
+    *'A bin/tool'*) ;;
+    *) fail "filtered preview lacks bin/tool: $out" ;;
+esac
+case $out in
+    *'notes/skip'*) fail "filtered preview mentions an excluded path: $out" ;;
+esac
+
+# The preview names a commit that supplies a path the copy needs.
+new_dst dependency
+renamed_short=$(git -C "$src" show -s --format=%h "$renamed")
+old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
+out=$(git copy -n "$renamed" "$root/dependency")
+case $out in
+    *'Missing from destination:'*) ;;
+    *) fail "dependency preview lacks the missing section: $out" ;;
+esac
+case $out in
+    *"old.txt needed by $renamed_short"*) ;;
+    *) fail "dependency preview lacks old.txt: $out" ;;
+esac
+case $out in
+    *"$old_add_short (add old), which is not in the copy"*) ;;
+    *) fail "dependency preview lacks the provider: $out" ;;
 esac
 
 # Copying an already-applied commit is a no-op, not an error.
