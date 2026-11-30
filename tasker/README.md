@@ -192,16 +192,16 @@ The tracked config contains:
 - Task `Sunrise Google Home Test` (opens the page without the date guard)
 
 Google Home does not expose an intent that starts a named automation, so the
-task opens the Automations page and leaves the `Sunrise` tile for you to tap.
-The task runs `.shortcuts/tasks/google-home.sh`, which force-stops Google Home
-and opens `googlehome://automations` through `rish`. Restarting the app avoids
-leaving a routine settings webview in front of the list.
+task opens the Automations page with Tasker's `Browse URL` action and leaves the
+`Sunrise` tile for you to tap. Browse URL reuses the running app; if Google Home
+is already showing a routine settings page, back out to the list. The task no
+longer force-stops the app.
 
-The `%SUNRISE_DATE` guard records the date the helper succeeded, not the date
+The `%SUNRISE_DATE` guard records the date the page was opened, not the date
 the tile was tapped. That keeps the 15-minute ticks from reopening the app all
 morning; if you miss it, clear `%SUNRISE_DATE` and the next tick will open the
 page again. The profile and task are hidden from the Running Tasks
-notification. Shizuku and `rish` must be running, same as the wake guard.
+notification. No Shizuku or `rish` is needed.
 
 Trigger the page without waiting for the weekend window:
 

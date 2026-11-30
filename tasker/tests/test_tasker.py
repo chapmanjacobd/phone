@@ -615,10 +615,8 @@ def test_sunrise_google_home_profile_and_tasks() -> None:
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
         "37",
-        "1256900802",
-        "37",
+        "104",
         "547",
-        "38",
         "38",
     ]
     condition = actions[0].find("ConditionList/Condition")
@@ -626,19 +624,9 @@ def test_sunrise_google_home_profile_and_tasks() -> None:
     assert condition.findtext("lhs") == "%SUNRISE_DATE"
     assert condition.findtext("op") == "1"
     assert condition.findtext("rhs") == "%DATE"
-    values = actions[1].find("Bundle/Vals")
-    assert values is not None
-    assert values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
-        "/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh"
-    )
-    assert values.findtext("com.termux.execute.arguments") == "<null>"
-    result = actions[2].find("ConditionList/Condition")
-    assert result is not None
-    assert result.findtext("lhs") == "%result"
-    assert result.findtext("op") == "0"
-    assert result.findtext("rhs") == "0"
-    assert actions[3].findtext("Str[@sr='arg0']") == "%SUNRISE_DATE"
-    assert actions[3].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[1].findtext("Str[@sr='arg0']") == "googlehome://automations"
+    assert actions[2].findtext("Str[@sr='arg0']") == "%SUNRISE_DATE"
+    assert actions[2].findtext("Str[@sr='arg1']") == "%DATE"
 
     test_profile = profiles["Sunrise Google Home Test"]
     assert (
@@ -646,50 +634,15 @@ def test_sunrise_google_home_profile_and_tasks() -> None:
         == "com.chapmanjacobd.phone.SUNRISE_TEST"
     )
     test_task = tasks["Sunrise Google Home Test"]
-    test_values = test_task.find("Action/Bundle/Vals")
-    assert test_values is not None
-    assert test_values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
-        "/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh"
+    assert test_task.find("Action").findtext("code") == "104"
+    assert test_task.find("Action").findtext("Str[@sr='arg0']") == (
+        "googlehome://automations"
     )
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
     assert {"90", "91"} <= set(project.findtext("pids", "").split(","))
     assert {"89", "90"} <= set(project.findtext("tids", "").split(","))
-
-
-def test_google_home_helper_is_tracked() -> None:
-    helper = _REPO / ".shortcuts" / "tasks" / "google-home.sh"
-    assert helper.is_file()
-    assert helper.stat().st_mode & 0o111
-
-
-def test_google_home_helper_opens_the_automations_page(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    log = tmp_path / "rish.txt"
-    fake_rish = tmp_path / "rish"
-    fake_rish.write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$2" >> {shlex.quote(str(log))}\n',
-        encoding="utf-8",
-    )
-    fake_rish.chmod(0o755)
-    monkeypatch.setenv("RISH", str(fake_rish))
-    helper = _REPO / ".shortcuts" / "tasks" / "google-home.sh"
-
-    result = subprocess.run(
-        ["/bin/sh", str(helper)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0
-    assert log.read_text(encoding="utf-8").splitlines() == [
-        "am force-stop com.google.android.apps.chromecast.app",
-        "am start -a android.intent.action.VIEW -d googlehome://automations",
-    ]
 
 
 def test_tracked_config_uses_secret_action_tokens() -> None:
