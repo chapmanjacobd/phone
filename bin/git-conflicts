@@ -6,7 +6,9 @@ Shows one conflict at a time and replaces it with the side you pick, like
 nothing is written until Enter confirms it.
 
 The default view is a base -> ours and base -> theirs diff with -/+ markers and
-changed words highlighted. Press d to see the raw conflict markers instead.
+changed words highlighted. The colors come from delta when it is installed;
+the built-in renderer is the fallback. Press d to see the raw conflict markers
+instead.
 
     git conflicts                  # every unmerged file
     git conflicts path ...         # specific files
@@ -142,10 +144,17 @@ def parse_conflicts(lines):
     return conflicts
 
 
+def blank_only(lines):
+    """Return whether every line is empty or only whitespace."""
+    return all(not bare(line).strip() for line in lines)
+
+
 def suggestion(conf):
     """git-mediate's trivial cases: name the side that is a no-op."""
     if not conf.ours and not conf.theirs:
         return "n", "both sides removed the lines"
+    if blank_only(conf.ours) and blank_only(conf.theirs):
+        return "n", "both sides only leave empty lines"
     if conf.ours == conf.theirs:
         return "o", "both sides are identical"
     if conf.base is not None:
@@ -249,7 +258,7 @@ def show(conf, display_path, index, total, full, diff_view, style):
     )
 
     def labelled(side):
-        label = conf.labels[side]
+        label = display_label(conf, side)
         return f" ({label})" if label and label.lower() != side else ""
 
     ours_label = labelled("ours")
@@ -265,7 +274,7 @@ def show(conf, display_path, index, total, full, diff_view, style):
 
     if diff_view:
         print()
-        show_diffs(conf, style, full)
+        show_diffs(conf, style, full, display_path)
         return
 
     # Fold identical context. An empty side (common with stash/diff3 bases)
@@ -376,15 +385,58 @@ def render_segments(parts, plain, changed):
     )
 
 
+FAKE_ANCESTOR_LABEL = "constructed fake ancestor"
+
+
+def display_label(conf, side):
+    """Return a side label, hiding git's reconstructed-base label.
+
+    `git am -3` names the base it rebuilds from the patch "constructed fake
+    ancestor". That says how git got the base, not which side it is, so every
+    heading shows a plain "base" instead.
+    """
+    label = conf.labels.get(side, "")
+    if side == "base" and label.strip().lower() == FAKE_ANCESTOR_LABEL:
+        return ""
+    return label
+
+
 def side_name(conf, side):
     """Name a side for a diff heading, adding its label when it says more."""
-    label = conf.labels.get(side, "")
+    label = display_label(conf, side)
     if label and label.lower() != side:
         return f"{side} ({label})"
     return side
 
 
-def show_diff(from_name, old_lines, to_name, new_lines, style, full):
+def delta_render(body, path):
+    """Render unified-diff *body* with delta, or return None if that fails.
+
+    The two git-style headers let delta infer the language from the path.
+    --color-only keeps the diff body intact, so delta only adds colors.
+    """
+    delta = shutil.which("delta")
+    if delta is None:
+        return None
+    diff = f"--- a/{path}\n+++ b/{path}\n" + "\n".join(body) + "\n"
+    result = subprocess.run(
+        [delta, "--no-gitconfig", "--paging=never", "--color-only"],
+        input=diff,
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout:
+        return None
+    lines = result.stdout.splitlines(keepends=True)
+    if len(lines) >= 2 and "--- " in lines[0] and "+++ " in lines[1]:
+        lines = lines[2:]
+    rendered = "".join(lines)
+    return rendered or None
+
+
+def show_diff(from_name, old_lines, to_name, new_lines, style, full, path=""):
     """Print a unified diff whose changed words are also highlighted."""
     print(style.bold(f"--- {from_name} → {to_name} ---"))
     context = max(len(old_lines) + len(new_lines), 1) if full else 3
@@ -402,6 +454,14 @@ def show_diff(from_name, old_lines, to_name, new_lines, style, full):
     if not body:
         print(style.dim("  (identical)"))
         return
+
+    if style.enabled:
+        rendered = delta_render(body, path)
+        if rendered is not None:
+            sys.stdout.write(rendered)
+            if not rendered.endswith("\n"):
+                sys.stdout.write("\n")
+            return
 
     i = 0
     while i < len(body):
@@ -445,13 +505,19 @@ def show_diff(from_name, old_lines, to_name, new_lines, style, full):
         i += 1
 
 
-def show_diffs(conf, style, full=False):
+def show_diffs(conf, style, full=False, path=""):
     ours = [bare(x) for x in conf.ours]
     theirs = [bare(x) for x in conf.theirs]
     if conf.base is not None:
         base = [bare(x) for x in conf.base]
         show_diff(
-            side_name(conf, "base"), base, side_name(conf, "ours"), ours, style, full
+            side_name(conf, "base"),
+            base,
+            side_name(conf, "ours"),
+            ours,
+            style,
+            full,
+            path,
         )
         show_diff(
             side_name(conf, "base"),
@@ -460,6 +526,7 @@ def show_diffs(conf, style, full=False):
             theirs,
             style,
             full,
+            path,
         )
     else:
         show_diff(
@@ -469,6 +536,7 @@ def show_diffs(conf, style, full=False):
             theirs,
             style,
             full,
+            path,
         )
 
 
