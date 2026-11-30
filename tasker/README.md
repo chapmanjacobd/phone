@@ -463,7 +463,7 @@ The tracked config contains:
 
 - Profile `Screen Wake Guard` (Display On event)
 - Profile `Screen Wake Guard Test` (manual intent trigger)
-- Task `Screen Wake Guard` (reads the wake reason, locks machine wakes)
+- Task `Screen Wake Guard` (reads the wake reason, records machine wakes)
 - Task `Screen Wake Guard Test` (reports the classification)
 
 Android logs why it left doze in the system log buffer:
@@ -475,11 +475,11 @@ PowerManagerService: Waking up from Dozing (uid=1000,
 ```
 
 The profile is a Display On event. The task runs
-`.shortcuts/tasks/wake-guard.sh classify --local`, which reads the newest
-`PowerManagerService` line from the system log and maps the reason. Android
-blocks ordinary app UIDs from the system log buffer, even with `READ_LOGS`, so
-the read goes through `rish`. After a machine wake the task sends
-`KEYCODE_SLEEP` through `rish`.
+`.shortcuts/tasks/wake-guard.sh classify --local --record-only`, which reads the
+newest `PowerManagerService` line from the system log and maps the reason.
+Android blocks ordinary app UIDs from the system log buffer, even with
+`READ_LOGS`, so the read goes through `rish`. In record-only mode a machine wake
+is logged as `would-block` and the screen is left alone.
 
 Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
 key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
@@ -492,14 +492,16 @@ machine wakes. Notification wakes are already disabled
 (`wakeup_for_keyguard_notification=0`). Always-on Display is off
 (`doze_always_on=0`).
 
-For a machine wake the task runs `wake-guard.sh sleep`, which sends
-`KEYCODE_SLEEP` through Shizuku/rish. If rish is unavailable the screen stays
-on and the task reports the failure. Logcat read errors are rate-limited to one
-notification per hour.
+Enforcement is paused while the wake reasons are collected. The sleep step is
+still in the task behind the `^block` condition; remove `--record-only` from the
+classify arguments to send `KEYCODE_SLEEP` through Shizuku/rish again. If rish
+is unavailable the screen stays on and the task reports the failure. Logcat
+read errors are rate-limited to one notification per hour.
 
-Tasker-initiated screen-offs are capped at five per minute. Any further
-machine wake inside that minute is left alone and logged, so an app that keeps
-waking the screen cannot turn the guard into a wake/sleep loop.
+When enforcement is on, Tasker-initiated screen-offs are capped at five per
+minute. Any further machine wake inside that minute is left alone and logged,
+so an app that keeps waking the screen cannot turn the guard into a wake/sleep
+loop. Record-only mode does not use the cap because it never sleeps.
 
 Tasker's Device Administrator is intentionally not enabled. It changed the lock
 screen and broke fingerprint unlock on this phone, so the sleep step uses rish
@@ -511,10 +513,11 @@ off if you do not want the gestures at all.
 
 Every wake is appended to
 `/data/data/com.termux/files/home/.local/state/tasker/wake-reasons.jsonl`,
-including the application wakes that stay on and the wakes whose reason could
-not be read. User wakes are recorded too so the log shows what the guard saw
-and what it did. The Tasker action defaults to the repo at `$HOME`; set
-`WAKE_GUARD_REPO` if the checkout lives somewhere else.
+including the application wakes that stay on, the machine wakes that were only
+recorded as `would-block`, and the wakes whose reason could not be read. User
+wakes are recorded too so the log shows what the guard saw and what it did. The
+Tasker action defaults to the repo at `$HOME`; set `WAKE_GUARD_REPO` if the
+checkout lives somewhere else.
 
 Inspect and tune the guard from the phone:
 

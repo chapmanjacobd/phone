@@ -3545,7 +3545,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
-					<com.termux.execute.arguments>classify --local</com.termux.execute.arguments>
+					<com.termux.execute.arguments>classify --local --record-only</com.termux.execute.arguments>
 					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
@@ -3563,7 +3563,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
 					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
 					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
-					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh classify --local
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh classify --local --record-only
 
 Working Directory ✕
 Stdin ✕

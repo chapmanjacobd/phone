@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: WTFPL
 
-"""Turn the screen back off when Android wakes it without the user.
+"""Record why Android woke the screen, and optionally turn it back off.
 
 Android records why it left doze in the system log:
 
@@ -24,6 +24,10 @@ Tasker-friendly line::
     blocked|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen off
     would-block|WAKE_REASON_PLUGGED_IN|android.server.power:PLUGGED:true|screen on
     error|android|logcat|logcat is unavailable (is Shizuku running?)
+
+The tracked Tasker task runs ``classify --local --record-only``, which logs
+each machine wake as ``would-block`` and leaves the screen on. Remove
+``--record-only`` to sleep machine wakes again.
 
 It fails open. If the wake reason cannot be read, the screen stays on and an
 error is reported at most once per hour. Every wake is appended to
@@ -826,6 +830,15 @@ def cmd_classify(args: argparse.Namespace) -> int:
         "action": "allowed",
     }
     if kind in ("machine", "application"):
+        if args.record_only:
+            record["action"] = "would-block"
+            append_log(args.log, record)
+            if args.report:
+                print(
+                    f"would-block|{event_field(format_reason(reason))}|"
+                    f"{event_field(details)}"
+                )
+            return 0
         if not screen_off_allowed(
             state,
             now,
@@ -1041,6 +1054,11 @@ def build_parser() -> argparse.ArgumentParser:
     classify_cmd.add_argument("--shell-timeout", type=float, default=15.0)
     classify_cmd.add_argument("--input", type=Path, help=argparse.SUPPRESS)
     classify_cmd.add_argument("--report", action="store_true")
+    classify_cmd.add_argument(
+        "--record-only",
+        action="store_true",
+        help="log the classification but leave the screen alone",
+    )
     classify_cmd.add_argument("--now", type=float, help=argparse.SUPPRESS)
     classify_cmd.set_defaults(func=cmd_classify)
 

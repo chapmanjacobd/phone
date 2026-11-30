@@ -482,6 +482,50 @@ def test_cli_classify_stdin_blocks_plugged_in(
     assert record["action"] == "block"
 
 
+def test_cli_classify_record_only_logs_each_wake_without_blocking(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+    wake_line = (
+        "PowerManagerService: Waking up from Dozing "
+        "(reason=WAKE_REASON_PLUGGED_IN, "
+        "details=android.server.power:PLUGGED:true)..."
+    )
+    monkeypatch.setattr(
+        "sys.stdin",
+        type("FakeStdin", (), {"read": lambda self: wake_line})(),
+    )
+
+    results = [
+        swg.main(
+            [
+                "--state",
+                str(state_path),
+                "--log",
+                str(log_path),
+                "classify",
+                "--stdin",
+                "--record-only",
+                "--now",
+                "1000",
+            ]
+        )
+        for _ in range(6)
+    ]
+
+    assert results == [0] * 6
+    assert capsys.readouterr().out == ""
+    records = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [record["action"] for record in records] == ["would-block"] * 6
+    assert {record["kind"] for record in records} == {"machine"}
+
+
 def test_cli_classify_stdin_reports_user_wake(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

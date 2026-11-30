@@ -394,7 +394,9 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     classify = actions[0]
     vals = classify.find("Bundle/Vals")
     assert vals is not None
-    assert vals.findtext("com.termux.execute.arguments") == "classify --local"
+    assert vals.findtext("com.termux.execute.arguments") == (
+        "classify --local --record-only"
+    )
     assert vals.findtext("com.termux.tasker.extra.STDIN") in ("", None)
     assert vals.findtext("com.termux.tasker.extra.EXECUTABLE") == (
         "/data/data/com.termux/files/home/.shortcuts/tasks/wake-guard.sh"
