@@ -21,4 +21,11 @@ case "$1" in
 esac
 
 prefix=${PREFIX:-/data/data/com.termux/files/usr}
-exec "$prefix/bin/service-daemon" "$@"
+target="$prefix/bin/service-daemon"
+self=$(readlink -f -- "$0" 2>/dev/null || printf '%s\n' "$0")
+target_resolved=$(readlink -f -- "$target" 2>/dev/null || printf '%s\n' "$target")
+if [ "$self" = "$target_resolved" ]; then
+    echo "service-daemon: refusing to execute itself; use the package binary" >&2
+    exit 1
+fi
+exec "$target" "$@"
