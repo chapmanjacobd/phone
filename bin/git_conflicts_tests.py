@@ -279,6 +279,30 @@ def test_resolving_stages_the_file_by_default(
     assert "conflict.txt" in repo.output("diff", "--cached", "--name-only", "HEAD^")
 
 
+def test_resolution_matching_head_is_noted(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Taking HEAD's side says the resolution leaves the file unchanged."""
+    conflicted_repo(git_repo)
+    scripted_keys(monkeypatch, ["o", ""], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert "matches HEAD" in capsys.readouterr().out
+
+
+def test_resolution_changing_head_has_no_note(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A resolution that changes the file says nothing about HEAD."""
+    conflicted_repo(git_repo)
+    scripted_keys(monkeypatch, ["t", ""], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert "matches HEAD" not in capsys.readouterr().out
+
+
 def resolve_path(
     tmp_path: Path, text: str, keys: list[str], monkeypatch: pytest.MonkeyPatch
 ):
