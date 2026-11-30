@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -690,6 +691,13 @@ def import_xml(
         _adb_confirm_import(phone, adb_serial)
     else:
         _run(["ssh", phone, "am", *args])
+        # The import dialog is in Tasker's UI on the phone. If this host also
+        # has adb, use it to tap through even though the launch used SSH.
+        if shutil.which("adb"):
+            try:
+                _adb_confirm_import(phone, adb_serial)
+            except SystemExit:
+                pass
 
 
 def trigger_backup(args: argparse.Namespace) -> None:

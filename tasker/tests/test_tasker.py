@@ -483,6 +483,36 @@ def test_push_removes_the_rendered_project_after_import(
     assert removed == ["/storage/emulated/0/phone.prj.xml"]
 
 
+def test_ssh_import_uses_adb_to_confirm_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(tc.shutil, "which", lambda name: "/usr/bin/adb")
+    monkeypatch.setattr(tc, "_run", lambda *args, **kwargs: calls.append("launch"))
+    monkeypatch.setattr(
+        tc, "_adb_confirm_import", lambda *args: calls.append("confirm")
+    )
+
+    tc.import_xml("phone", "/storage/emulated/0/import.prj.xml", transport="ssh")
+
+    assert calls == ["launch", "confirm"]
+
+
+def test_ssh_import_skips_confirmation_without_adb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(tc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tc, "_run", lambda *args, **kwargs: calls.append("launch"))
+    monkeypatch.setattr(
+        tc, "_adb_confirm_import", lambda *args: calls.append("confirm")
+    )
+
+    tc.import_xml("phone", "/storage/emulated/0/import.prj.xml", transport="ssh")
+
+    assert calls == ["launch"]
+
+
 def test_has_restore_trigger_finds_the_receiver_filter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

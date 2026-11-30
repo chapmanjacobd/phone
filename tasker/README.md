@@ -87,8 +87,9 @@ Tasker cannot import a full data backup from an exported activity. `push`
 therefore renders a project export (`.prj.xml`), imports it, and deletes the
 rendered file so the real identifiers do not stay on shared storage. Use
 `--keep-project` to leave it for inspection or `--no-import` to only upload it.
-`apply` uses the on-device `Restore Tasker Config` task instead, which is the
-fast path for replacing the full configuration.
+When adb is connected, `push` also taps through Tasker's import dialog even if
+the launch itself used SSH. `apply` uses the on-device `Restore Tasker Config`
+task instead, which is the fast path for replacing the full configuration.
 
 A fresh Tasker install does not have that task or its UUID trigger yet, so
 `setup-tasker.sh` runs `has-restore-trigger` first: without the trigger it
