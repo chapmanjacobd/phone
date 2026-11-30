@@ -156,15 +156,12 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     fi
 fi
 
-# On an already configured phone, only import profiles and tasks that are
-# missing because Tasker refuses to import a name that already exists. That
-# path reads the Termux-private backup, so it needs SSH. Without SSH, import
-# the whole project over adb instead.
+# `apply` replaces the full configuration through the UUID restore trigger, so
+# it works on a fresh install and on an already configured phone. It reads the
+# Termux-private backup and therefore needs SSH. Without SSH, import the whole
+# project over adb instead.
 if ssh -o BatchMode=yes -o ConnectTimeout=2 phone true 2>/dev/null; then
-    if ! python3 tasker/tasker.py --transport ssh --adb-serial "$adb_serial" add-new; then
-        echo "add-new failed; importing the whole project over adb instead" >&2
-        python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" push
-    fi
+    python3 tasker/tasker.py --transport ssh --adb-serial "$adb_serial" apply
 else
     python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" push
 fi

@@ -411,40 +411,6 @@ def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
     return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
 
 
-def _xml_root(text: str) -> ET.Element:
-    """Parse Tasker XML and verify its root element."""
-    root = ET.fromstring(text)
-    if root.tag != "TaskerData":
-        raise ValueError(f"expected TaskerData root, got {root.tag!r}")
-    return root
-
-
-def export_profile(
-    profile: ET.Element,
-    tasks: dict[str, ET.Element],
-    tv: str,
-) -> str:
-    """Serialize one profile plus its entry and exit tasks."""
-    output = ET.Element("TaskerData", {"sr": "", "dvi": "1", "tv": tv})
-    output.append(profile)
-    for key in ("mid0", "mid1"):
-        task_id = profile.findtext(key)
-        if task_id and task_id in tasks:
-            output.append(tasks[task_id])
-    ET.indent(output, space="\t")
-    body = ET.tostring(output, encoding="unicode")
-    return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
-
-
-def export_task(task: ET.Element, tv: str) -> str:
-    """Serialize one standalone task."""
-    output = ET.Element("TaskerData", {"sr": "", "dvi": "1", "tv": tv})
-    output.append(task)
-    ET.indent(output, space="\t")
-    body = ET.tostring(output, encoding="unicode")
-    return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
-
-
 def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     """Run a command and return stdout, raising on failure."""
     result = subprocess.run(
@@ -920,125 +886,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_add_new(args: argparse.Namespace) -> int:
-    """Import profiles and tasks that exist only in the tracked config.
-
-    Tasker refuses to import a profile or task when its name already exists.
-    This command therefore compares the tracked config with the phone's current
-    backup and imports only the new entries. It is the safe update path for an
-    already-configured phone; a fresh install should use ``push``.
-    """
-    values = load_secrets(args.secrets)
-    current_text, _ = redact(fresh_pull(args), values)
-    tracked_text = render(
-        args.tracked.read_text(encoding="utf-8"),
-        values,
-        allow_missing=args.allow_missing,
-    )
-
-    current_root = _xml_root(current_text)
-    tracked_root = _xml_root(tracked_text)
-    current_profiles = {p.findtext("nme") for p in current_root.findall("Profile")}
-    current_tasks = {t.findtext("nme") for t in current_root.findall("Task")}
-
-    tasks_by_id = {
-        task.findtext("id"): task
-        for task in tracked_root.findall("Task")
-        if task.findtext("id")
-    }
-    new_profiles = [
-        profile
-        for profile in tracked_root.findall("Profile")
-        if profile.findtext("nme") not in current_profiles
-    ]
-    new_tasks = [
-        task
-        for task in tracked_root.findall("Task")
-        if task.findtext("nme") not in current_tasks
-    ]
-
-    if args.only:
-        wanted = {name.strip() for name in args.only.split(",") if name.strip()}
-        new_profiles = [p for p in new_profiles if p.findtext("nme") in wanted]
-        new_tasks = [t for t in new_tasks if t.findtext("nme") in wanted]
-
-    if not new_profiles and not new_tasks:
-        print("phone already has every requested profile and task")
-        return 0
-
-    tv = tracked_root.get("tv", "")
-    imported: list[str] = []
-    remote_files: list[str] = []
-    tempdir = Path(tempfile.mkdtemp(prefix="tasker-add-"))
-    try:
-        for profile in new_profiles:
-            name = profile.findtext("nme") or profile.get("sr") or "profile"
-            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
-            local = tempdir / f"{slug}.prf.xml"
-            local.write_text(export_profile(profile, tasks_by_id, tv), encoding="utf-8")
-            remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
-            remote_files.append(remote)
-            upload(
-                args.phone,
-                remote,
-                local.read_text(encoding="utf-8"),
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
-            import_xml(
-                args.phone,
-                remote,
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
-            imported.append(f"profile {name!r}")
-
-        referenced = {
-            profile.findtext(key)
-            for profile in new_profiles
-            for key in ("mid0", "mid1")
-            if profile.findtext(key)
-        }
-        for task in new_tasks:
-            task_id = task.findtext("id")
-            if task_id in referenced:
-                continue
-            name = task.findtext("nme") or task.get("sr") or "task"
-            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
-            local = tempdir / f"{slug}.tsk.xml"
-            local.write_text(export_task(task, tv), encoding="utf-8")
-            remote = f"/storage/emulated/0/{args.import_prefix}-{local.name}"
-            remote_files.append(remote)
-            upload(
-                args.phone,
-                remote,
-                local.read_text(encoding="utf-8"),
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
-            import_xml(
-                args.phone,
-                remote,
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
-            imported.append(f"task {name!r}")
-    finally:
-        for remote in remote_files:
-            remove_remote(
-                args.phone,
-                remote,
-                transport=args.transport,
-                adb_serial=args.adb_serial,
-            )
-        for path in tempdir.iterdir():
-            path.unlink(missing_ok=True)
-        tempdir.rmdir()
-
-    print("imported " + ", ".join(imported))
-    return 0
-
-
 def cmd_push(args: argparse.Namespace) -> int:
     """Render the tracked config and import it into Tasker."""
     text = args.tracked.read_text(encoding="utf-8")
@@ -1112,11 +959,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tasker project name for project imports",
     )
     parser.add_argument(
-        "--import-prefix",
-        default="tasker-import",
-        help="filename prefix for temporary import files",
-    )
-    parser.add_argument(
         "--transport",
         choices=("ssh", "adb"),
         default="ssh",
@@ -1188,16 +1030,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="verify tracked config has no secrets")
     check.set_defaults(func=cmd_check)
-
-    add_new = sub.add_parser(
-        "add-new",
-        help="import only profiles and tasks missing from the phone",
-    )
-    add_new.add_argument(
-        "--only",
-        help="comma-separated profile or task names to import",
-    )
-    add_new.set_defaults(func=cmd_add_new)
 
     push = sub.add_parser("push", help="render and import the tracked config")
     push.add_argument(

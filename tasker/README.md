@@ -87,11 +87,11 @@ therefore renders a project export (`.prj.xml`) and imports that. `apply` uses
 the on-device `Restore Tasker Config` task instead, which is the fast path for
 replacing the full configuration.
 
-`diff`, `capture`, and `add-new` trigger a fresh backup by default and delete
+`diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
 wait after triggering a Tasker action (default 5 seconds).
 
-`apply`, `diff`, `capture`, and `add-new` read Termux app-private files, so they
+`apply`, `diff`, and `capture` read Termux app-private files, so they
 need the default `--transport ssh`. `push` still works over adb because project
 imports use shared storage.
 
