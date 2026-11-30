@@ -874,3 +874,4 @@ abbr -a -- ytdn 'ytdn (cb)'
 abbr -a -- battery_percent battery.percent
 abbr -a -- low_battery_percent battery.percent.low
 abbr -a -- vol termux-volume
+abbr -a -- batt battery.percent
