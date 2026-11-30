@@ -910,7 +910,7 @@ def test_delivery_alert_stops_only_when_the_notification_lacks_delivered() -> No
     assert condition.findtext("rhs") == r"(?i)\bdelivered\b"
 
 
-def test_delivery_volume_is_untouched_while_bluetooth_is_connected() -> None:
+def test_delivery_volume_is_only_changed_when_no_bluetooth_is_connected() -> None:
     root = ET.parse(_TRACKED).getroot()
     task = next(
         task
