@@ -124,7 +124,7 @@ class Observation:
     """One power/usage sample taken from the phone."""
 
     screen_off_seconds: float | None
-    charging: bool
+    charging: bool | None
     usage: dict[int, float]
     packages: dict[int, str]
     media_uids: set[int]
@@ -175,20 +175,26 @@ def parse_screen_off_seconds(text: str) -> float | None:
     return int(match.group(1)) / 1000.0 if match else None
 
 
-def parse_charging(text: str) -> bool:
-    """Return whether any charger is connected, from ``dumpsys battery``.
+def parse_charging(text: str) -> bool | None:
+    """Return whether any charger is connected, or None when unreadable.
 
     Battery protection can stop current at 80% while the charger stays
-    connected, so the powered flags are more reliable than ``status``.
+    connected, so the powered flags are more reliable than ``status``. An
+    empty or truncated dump must not look like an unplugged phone.
 
     Examples
     --------
     >>> parse_charging("AC powered: false\\nUSB powered: false")
     False
-    >>> parse_charging("Wireless powered: true")
+    >>> parse_charging("AC powered: false\\nWireless powered: true")
+    True
+    >>> parse_charging("") is None
     True
     """
-    return any(value == "true" for value in _POWER_RE.findall(text))
+    values = _POWER_RE.findall(text)
+    if len(values) < 2:
+        return None
+    return any(value == "true" for value in values)
 
 
 def uid_number(value: str) -> int | None:
@@ -458,8 +464,8 @@ def reset_window(state: dict[str, object]) -> None:
 
 
 def observation_is_idle(observation: Observation) -> bool:
-    """Return whether the screen is off and the charger is disconnected."""
-    return observation.screen_off_seconds is not None and not observation.charging
+    """Return whether the screen is off and the charger is known disconnected."""
+    return observation.screen_off_seconds is not None and observation.charging is False
 
 
 def window_needs_arming(
@@ -660,7 +666,16 @@ def usage_script() -> str:
         + "echo '##USAGE'\n"
         "dumpsys batterystats --usage 2>/dev/null || true\n"
         "echo '##PLAYERS'\n"
-        "dumpsys audio 2>/dev/null | grep 'AudioPlaybackConfiguration' || true\n"
+        "if audio=$(dumpsys audio 2>&1); then\n"
+        "  if printf '%s\\n' \"$audio\" | grep -q 'players:'; then\n"
+        "    printf '%s\\n' \"$audio\" | grep 'AudioPlaybackConfiguration' || true\n"
+        "    echo 'PLAYERS_OK'\n"
+        "  else\n"
+        "    echo 'PLAYERS_ERROR'\n"
+        "  fi\n"
+        "else\n"
+        "  echo 'PLAYERS_ERROR'\n"
+        "fi\n"
         "echo '##PKGS'\n"
         "pm list packages -3 -U 2>/dev/null || true"
     )
@@ -798,7 +813,13 @@ def collect_observation(
     """Collect state first, then the expensive usage dump only when needed."""
     if args.input:
         text = Path(args.input).read_text(encoding="utf-8")
-        return observation_from_sections(parse_sections(text)), ""
+        sections = parse_sections(text)
+        if "PLAYERS_ERROR" in sections.get("PLAYERS", ""):
+            return None, "no player state in dumpsys audio"
+        observation = observation_from_sections(sections)
+        if observation.charging is None:
+            return None, "no charger state in dumpsys battery"
+        return observation, ""
 
     state_text, diagnostic = collect(
         state_script(),
@@ -816,6 +837,8 @@ def collect_observation(
         else None
     )
     charging = parse_charging(sections.get("BATTERY", ""))
+    if charging is None:
+        return None, "no charger state in dumpsys battery"
     if not need_usage:
         return (
             Observation(
@@ -838,7 +861,11 @@ def collect_observation(
     if not usage_text.strip():
         return None, usage_diagnostic or "no battery usage data"
     sections.update(parse_sections(usage_text))
+    if "PLAYERS_ERROR" in sections.get("PLAYERS", ""):
+        return None, "no player state in dumpsys audio"
     observation = observation_from_sections(sections)
+    if observation.charging is None:
+        return None, "no charger state in dumpsys battery"
     if not observation.usage:
         return None, "no per-UID screen-off data in dumpsys batterystats --usage"
     if not observation.packages:

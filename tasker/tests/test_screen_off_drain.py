@@ -48,7 +48,9 @@ Current Battery Service state:
     assert sod.parse_wakefulness(power) == "Asleep"
     assert sod.parse_screen_off_seconds(power) == 1830.0
     assert sod.parse_charging(battery) is True
-    assert sod.parse_charging("  AC powered: false") is False
+    assert sod.parse_charging("  AC powered: false") is None
+    assert sod.parse_charging("AC powered: false\nUSB powered: false") is False
+    assert sod.parse_charging("") is None
 
 
 def test_parse_screen_off_usage_ignores_subcategories() -> None:
@@ -520,6 +522,7 @@ mWakefulness=Asleep
 mLastSleepTime=1 (600000 ms ago)
 ##BATTERY
 AC powered: false
+USB powered: false
 ##USAGE
     UID u0a450: 238
       (on battery, screen off/doze) cpu=12.5 wakelock=0.5
@@ -688,8 +691,11 @@ def test_collect_observation_skips_usage_for_a_cheap_poll(
     def fake_collect(script: str, **_kwargs) -> tuple[str, str]:
         calls.append("usage" if "##USAGE" in script else "state")
         return (
-            "##POWER\nmWakefulness=Asleep\nmLastSleepTime=1 (600000 ms ago)\n"
-            "##BATTERY\nAC powered: false\n",
+            (
+                "##POWER\nmWakefulness=Asleep\n"
+                "mLastSleepTime=1 (600000 ms ago)\n"
+                "##BATTERY\nAC powered: false\nUSB powered: false\n"
+            ),
             "",
         )
 
@@ -718,6 +724,74 @@ def test_dry_run_collector_failure_does_not_write_state(
     assert not state_path.exists()
 
 
+def test_collect_observation_rejects_missing_charger_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_collect(
+        script: str,
+        *,
+        shell: str | None = None,
+        timeout: float = 20.0,
+        marker: str = "",
+    ) -> tuple[str, str]:
+        return (
+            (
+                "##POWER\nmWakefulness=Asleep\n"
+                "mLastSleepTime=1 (600000 ms ago)\n"
+                "##BATTERY\n"
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(sod, "collect", fake_collect)
+    args = sod.build_parser().parse_args(["poll", "--shell", "sh -c"])
+
+    observation, diagnostic = sod.collect_observation(args, need_usage=False)
+
+    assert observation is None
+    assert "charger" in diagnostic
+
+
+def test_collect_observation_rejects_missing_player_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_collect(
+        script: str,
+        *,
+        shell: str | None = None,
+        timeout: float = 20.0,
+        marker: str = "",
+    ) -> tuple[str, str]:
+        if "##USAGE" in script:
+            return (
+                (
+                    "##USAGE\n"
+                    "    UID u0a450: 1\n"
+                    "      (on battery, screen off/doze) cpu=1\n"
+                    "##PLAYERS\n"
+                    "PLAYERS_ERROR\n"
+                    "##PKGS\n"
+                    "package:com.example.app uid:10450\n"
+                ),
+                "",
+            )
+        return (
+            (
+                "##POWER\nmWakefulness=Asleep\nmLastSleepTime=1 (600000 ms ago)\n"
+                "##BATTERY\nAC powered: false\nUSB powered: false\n"
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(sod, "collect", fake_collect)
+    args = sod.build_parser().parse_args(["poll", "--shell", "sh -c"])
+
+    observation, diagnostic = sod.collect_observation(args, need_usage=True)
+
+    assert observation is None
+    assert "player" in diagnostic
+
+
 def test_collect_observation_rejects_data_without_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -742,7 +816,7 @@ def test_collect_observation_rejects_data_without_packages(
         return (
             (
                 "##POWER\nmWakefulness=Asleep\nmLastSleepTime=1 (600000 ms ago)\n"
-                "##BATTERY\nAC powered: false\n"
+                "##BATTERY\nAC powered: false\nUSB powered: false\n"
             ),
             "",
         )
