@@ -505,11 +505,13 @@ def collect(
     shell: str | None = None,
     timeout: float = 15.0,
     marker: str = "",
+    error_marker: str = "",
 ) -> tuple[str, str]:
     """Run a collector script, returning its output and any diagnostic text.
 
     *marker* is the section header the script prints first. Output without it
-    is a failed read, not an empty log.
+    is a failed read, not an empty log. *error_marker* lets the script report a
+    read failure even when it still printed the section header.
     """
     diagnostics: list[str] = []
     for prefix in shell_prefixes(shell):
@@ -519,6 +521,9 @@ def collect(
             diagnostics.append(f"{' '.join(prefix)}: {error}")
             continue
         output = result.stdout
+        if error_marker and error_marker in output:
+            diagnostics.append(f"{' '.join(prefix)}: {output.strip()}")
+            continue
         if marker and marker not in output:
             message = output.strip() or (
                 f"exit code {result.returncode}; no logcat data "
@@ -538,19 +543,38 @@ def collect(
 
 
 def collection_script(lookback_seconds: int) -> str:
-    """Return the shell script that reads the newest wake reason."""
+    """Return the shell script that reads the newest wake reason.
+
+    Wake lines are not always logged under the exact ``PowerManagerService``
+    tag. HyperOS uses ``PowerManagerServiceImpl`` and also has vendor lines
+    with ``WakeUpreason``. Read the whole buffer and grep for both formats
+    instead of filtering by one tag.
+    """
     lookback = max(1, int(lookback_seconds))
     return (
         "if [ ! -x /system/bin/logcat ]; then\n"
         "  echo 'logcat is unavailable (is Termux READ_LOGS granted?)' >&2\n"
+        "  echo '##LOGCAT_ERROR' >&2\n"
         "  exit 1\n"
         "fi\n"
         "echo '##WAKE'\n"
         f"since=$(date -d @$(( $(date +%s) - {lookback} )) "
         "+'%m-%d %H:%M:%S.000')\n"
-        "/system/bin/logcat -d -b system -b main -s PowerManagerService:V "
-        '-T "$since" 2>/dev/null '
-        "| grep 'Waking up from' | tail -3 || true"
+        'if ! output=$(/system/bin/logcat -d -b system -b main -T "$since" '
+        "2>&1); then\n"
+        '  printf "%s\\n" "$output" >&2\n'
+        "  echo '##LOGCAT_ERROR' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "if printf '%s\\n' \"$output\" | grep -qiE "
+        "'permission denied|failed to clear output buffer|"
+        "unable to open log device'; then\n"
+        '  printf "%s\\n" "$output" >&2\n'
+        "  echo '##LOGCAT_ERROR' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "printf '%s\\n' \"$output\" "
+        "| grep -E 'Waking up from|WakeUpreason' | tail -3 || true"
     )
 
 
@@ -588,6 +612,7 @@ def read_observation(
         shell=args.shell,
         timeout=args.shell_timeout,
         marker="##WAKE",
+        error_marker="##LOGCAT_ERROR",
     )
     if not text.strip():
         return None, diagnostic or "no logcat data"
@@ -747,6 +772,8 @@ def rish_allowed(state: dict[str, object], now: float, shell: str | None) -> boo
 def cmd_check(args: argparse.Namespace) -> int:
     """Check the newest wake and act on it."""
     state = load_state(args.state)
+    if not bool(state.get("enabled", True)):
+        return 0
     now = args.now if args.now is not None else time.time()
     if args.shell is None and not rish_allowed(state, now, args.shell):
         args.shell = "sh -c"
@@ -823,6 +850,9 @@ def cmd_stats(args: argparse.Namespace) -> int:
 def cmd_classify(args: argparse.Namespace) -> int:
     """Classify a wake line from stdin or from the local logcat buffer."""
     state = load_state(args.state)
+    config = guard_config(state)
+    if not config.enabled:
+        return 0
     now = args.now if args.now is not None else time.time()
     diagnostic = ""
     if args.stdin:
@@ -833,15 +863,13 @@ def cmd_classify(args: argparse.Namespace) -> int:
             shell=args.shell,
             timeout=args.shell_timeout,
             marker="##WAKE",
+            error_marker="##LOGCAT_ERROR",
         )
     elif args.input:
         text = Path(args.input).read_text(encoding="utf-8")
     else:
         text = ""
     wake = parse_wake(text)
-    config = guard_config(state)
-    if not config.enabled:
-        return 0
     kind = classify(wake, config)
     reason = wake.reason if wake else "unreadable"
     details = wake.details if wake else ""
@@ -905,7 +933,8 @@ def cmd_classify(args: argparse.Namespace) -> int:
             return 0
         state["last_error_at"] = now
         save_state(args.state, state)
-        print("error|android|logcat|wake reason unavailable")
+        message = diagnostic or "wake reason unavailable"
+        print(f"error|android|logcat|{event_field(message)}")
         return 0
     append_log(args.log, record)
     if args.report:

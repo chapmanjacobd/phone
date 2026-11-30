@@ -41,6 +41,9 @@ def test_collection_script_uses_the_android_logcat() -> None:
 
     assert "/system/bin/logcat" in script
     assert "READ_LOGS" in script
+    assert "WakeUpreason" in script
+    assert "-s PowerManagerService:V" not in script
+    assert "##LOGCAT_ERROR" in script
 
 
 def test_collection_script_passes_logcat_a_time_string() -> None:
@@ -76,6 +79,18 @@ def test_collect_keeps_logcat_written_to_stderr() -> None:
 
     assert "WAKE_REASON_POWER_BUTTON" in output
     assert diagnostic == ""
+
+
+def test_collect_rejects_a_script_that_reports_a_read_error() -> None:
+    output, diagnostic = swg.collect(
+        "echo '##WAKE'; echo '##LOGCAT_ERROR permission denied' >&2",
+        shell="sh -c",
+        marker="##WAKE",
+        error_marker="##LOGCAT_ERROR",
+    )
+
+    assert output == ""
+    assert "permission denied" in diagnostic
 
 
 @pytest.mark.parametrize(
@@ -527,6 +542,36 @@ def test_cli_classify_honors_a_disabled_guard(
 
     assert result == 0
     assert capsys.readouterr().out == ""
+    assert not log_path.exists()
+
+
+def test_disabled_classify_does_not_read_the_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+    state = swg.new_state()
+    state["enabled"] = False
+    swg.save_state(state_path, state)
+
+    def unexpected_collect(*args: object, **kwargs: object) -> tuple[str, str]:
+        raise AssertionError("disabled guard read the log")
+
+    monkeypatch.setattr(swg, "collect", unexpected_collect)
+
+    result = swg.main(
+        [
+            "--state",
+            str(state_path),
+            "--log",
+            str(log_path),
+            "classify",
+            "--local",
+        ]
+    )
+
+    assert result == 0
     assert not log_path.exists()
 
 
