@@ -162,8 +162,8 @@ The tracked config contains:
 - Profile `ADB Stay Awake` (USB debugging on, 07:00-22:59)
 - Profile `ADB Wi-Fi Stay Awake` (wireless debugging on, 07:00-22:59)
 - Profile `ADB Stay Awake Off` (23:00-23:59)
-- Task `ADB Stay Awake On` (sets `svc power stayon true` through rish)
-- Task `ADB Stay Awake Off` (sets `svc power stayon false` through rish)
+- Task `ADB Stay Awake On` (sets `stay_on_while_plugged_in` to 15)
+- Task `ADB Stay Awake Off` (sets `stay_on_while_plugged_in` to 0)
 
 While `global adb_enabled` or `global adb_wifi_enabled` is 1 during the day,
 the phone keeps the screen on while it is plugged in. The flag does not wake a
@@ -172,23 +172,14 @@ and the 07:00 time window re-arms it the next morning if ADB is still enabled.
 Turning ADB off during the day does not clear the flag early; the nightly
 profile owns the reset.
 
-The tasks run `.shortcuts/tasks/stay-awake.sh`, which pipes
-`svc power stayon true|false` to `rish`. It uses `$RISH` when set, then `rish`
-from `PATH`, then `$HOME/bin/rish`. If rish is unavailable the task exits and
-leaves the setting unchanged.
-
-Run the helper directly from the phone to test it:
-
-```sh
-~/.shortcuts/tasks/stay-awake.sh true
-~/.shortcuts/tasks/stay-awake.sh false
-```
+The tasks use Tasker's `Custom Setting` action with the global setting, so they
+do not need Termux, `rish`, or Shizuku. `.github/setup-tasker.sh` grants
+`WRITE_SECURE_SETTINGS`, which the action needs.
 
 Inspect the result with:
 
 ```sh
 adb shell settings get global stay_on_while_plugged_in
-rish -c 'settings get global stay_on_while_plugged_in'
 ```
 
 ## Sunrise Google Home

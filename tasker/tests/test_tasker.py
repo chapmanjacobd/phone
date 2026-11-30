@@ -551,32 +551,23 @@ def test_adb_stay_awake_profiles_and_tasks() -> None:
         window.findtext(part) for part in ("fh", "fm", "th", "tm")
     ) == ("23", "0", "23", "59")
 
-    for name, argument in (
-        ("ADB Stay Awake On", "true"),
-        ("ADB Stay Awake Off", "false"),
+    for name, value in (
+        ("ADB Stay Awake On", "15"),
+        ("ADB Stay Awake Off", "0"),
     ):
         task = tasks[name]
         assert task.findtext("showinnot") == "false"
         action = task.find("Action")
         assert action is not None
-        assert action.findtext("code") == "1256900802"
-        values = action.find("Bundle/Vals")
-        assert values is not None
-        assert values.findtext("com.termux.execute.arguments") == argument
-        assert values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
-            "/data/data/com.termux/files/home/.shortcuts/tasks/stay-awake.sh"
-        )
+        assert action.findtext("code") == "235"
+        assert action.find("Int[@sr='arg0']").get("val") == "2"
+        assert action.findtext("Str[@sr='arg1']") == "stay_on_while_plugged_in"
+        assert action.findtext("Str[@sr='arg2']") == value
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
     assert {"87", "88", "89"} <= set(project.findtext("pids", "").split(","))
     assert {"87", "88"} <= set(project.findtext("tids", "").split(","))
-
-
-def test_stay_awake_helper_is_tracked() -> None:
-    helper = _REPO / ".shortcuts" / "tasks" / "stay-awake.sh"
-    assert helper.is_file()
-    assert helper.stat().st_mode & 0o111
 
 
 def test_sunrise_google_home_profile_and_tasks() -> None:
@@ -681,43 +672,6 @@ def test_google_home_helper_opens_the_automations_page(
         "am force-stop com.google.android.apps.chromecast.app",
         "am start -a android.intent.action.VIEW -d googlehome://automations",
     ]
-
-
-@pytest.mark.parametrize(
-    ("argument", "expected_rc"),
-    [
-        ("true", 0),
-        ("false", 0),
-        ("maybe", 2),
-    ],
-)
-def test_stay_awake_helper_sends_the_flag_through_rish(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    argument: str,
-    expected_rc: int,
-) -> None:
-    log = tmp_path / "rish.txt"
-    fake_rish = tmp_path / "rish"
-    fake_rish.write_text(
-        f'#!/bin/sh\ncat > {shlex.quote(str(log))}\n', encoding="utf-8"
-    )
-    fake_rish.chmod(0o755)
-    monkeypatch.setenv("RISH", str(fake_rish))
-    helper = _REPO / ".shortcuts" / "tasks" / "stay-awake.sh"
-
-    result = subprocess.run(
-        ["/bin/sh", str(helper), argument],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == expected_rc
-    if expected_rc == 0:
-        assert log.read_text() == f"svc power stayon {argument}\n"
-    else:
-        assert not log.exists()
 
 
 def test_tracked_config_uses_secret_action_tokens() -> None:
