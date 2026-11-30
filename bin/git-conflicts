@@ -2,16 +2,19 @@
 """Interactive, per-conflict merge resolver.
 
 Shows one conflict at a time and replaces it with the side you pick, like
-`git add -p` does for hunks. Nothing is resolved unless you choose a side.
+`git add -p` does for hunks. Nothing is written until you confirm a choice:
+an action key previews the replacement, then Enter confirms it.
 
     git conflicts                  # every unmerged file
     git conflicts path ...         # specific files
     git conflicts --no-stage ...   # leave files unstaged after resolving
 
 Keys:
-    o / t   take ours / theirs
-    b / B   take both (ours then theirs / theirs then ours)
-    n / a   take neither or the base version
+    o / t   preview taking ours / theirs
+    b / B   preview taking both (ours then theirs / theirs then ours)
+    n / a   preview taking neither or the base version
+    Enter   preview the suggested side, or the previous choice, when nothing
+            is previewed; otherwise confirm the previewed result
     e       edit the file in $EDITOR
     d       toggle diff-from-base view
     v       toggle full/base/unchanged context
@@ -293,6 +296,31 @@ def show(conf, display_path, index, total, full, diff_view, style):
     print(style.marker(f">>>>>>> theirs{theirs_label}"))
 
 
+RESULT_LABELS = {
+    "o": "ours",
+    "t": "theirs",
+    "b": "both (ours then theirs)",
+    "B": "both (theirs then ours)",
+    "n": "neither (remove the lines)",
+    "a": "base",
+}
+
+
+def show_result(conf, key, style):
+    """Preview the hunk that *key* would leave behind."""
+    result = resolution(conf, key)
+    print()
+    print(
+        f"{style.bold('result')} — take {style.bold(RESULT_LABELS[key])} "
+        f"{style.dim(f'({key})')}: {len(result)} line(s)"
+    )
+    if not result:
+        print(style.dim("  (the conflict disappears)"))
+        return
+    for line in result:
+        print(style.add("+ ") + bare(line))
+
+
 def show_diffs(conf, style):
     base = [bare(x) for x in (conf.base or [])]
     for name, side_lines in (("ours", conf.ours), ("theirs", conf.theirs)):
@@ -386,6 +414,7 @@ def edit_file(path, line_no):
 
 KEYS = (
     " o ours   t theirs   b both   B both-reversed   n neither   a base\n"
+    " Enter preview suggestion/previous, or confirm the preview\n"
     " e edit   d diff-from-base   v full view   s skip   S skip file   u undo\n"
     " ? help   q quit"
 )
@@ -426,6 +455,7 @@ class Options:
         self.stage = stage
         self.full = full
         self.diff = diff
+        self.last_action = None
 
 
 def resolve_file(root, abs_path, rel, display, opts, style):
@@ -435,6 +465,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
     undo = []
     cursor = 0
     resolved = 0
+    preview = None
     initial = parse_conflicts(lines)
     total_conflicts = len(initial)
     had_conflicts = bool(initial)
@@ -464,48 +495,79 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         position = total_conflicts - len(conflicts) + conflicts.index(conf) + 1
         show(conf, display, position, total_conflicts, opts.full, opts.diff, style)
         hint, why = suggestion(conf)
-        prompt = "\n" + style.dim(KEYS) + "\n"
-        if hint:
-            prompt += f" suggested: {style.bold(hint)} ({why}) — Enter accepts"
+        if preview is not None:
+            show_result(conf, preview, style)
+            prompt = (
+                "\n"
+                + style.dim(
+                    "Enter confirms the preview  ·  o t b B n a preview another side"
+                    "  ·  s skip  ·  q quit"
+                )
+                + "\n"
+            )
+        else:
+            prompt = "\n" + style.dim(KEYS) + "\n"
+            if hint:
+                prompt += f" suggested: {style.bold(hint)} ({why}) — Enter previews it"
         key = read_key(prompt + "\n > ")
 
         if key is None:
             return resolved, True, len(parse_conflicts(lines)), False
-        if key == "":
-            if hint:
-                key = hint
-            else:
-                continue
-        if key in "otbBna":
+
+        if key in ("o", "t", "b", "B", "n", "a"):
             if key == "a" and conf.base is None:
                 print(style.dim("no base version in this conflict (diff3 adds one)"))
                 continue
-            undo.append((list(lines), cursor))
-            new_lines = resolution(conf, key)
-            lines[conf.start : conf.end + 1] = new_lines
-            write_text(abs_path, "".join(lines))
-            cursor = conf.start + len(new_lines)
-            resolved += 1
-        elif key == "e":
+            preview = key
+            continue
+
+        if key == "":
+            if preview is not None:
+                chosen = preview
+                preview = None
+                undo.append((list(lines), cursor))
+                new_lines = resolution(conf, chosen)
+                lines[conf.start : conf.end + 1] = new_lines
+                write_text(abs_path, "".join(lines))
+                opts.last_action = chosen
+                cursor = conf.start + len(new_lines)
+                resolved += 1
+            elif hint:
+                preview = hint
+            elif opts.last_action:
+                preview = opts.last_action
+            else:
+                print(
+                    style.dim(
+                        "no suggested side and no previous choice: pick o/t/b/B/n/a"
+                    )
+                )
+            continue
+
+        if key == "e":
             undo.append((list(lines), cursor))
             edit_file(abs_path, conf.start + 1)
             new_text = read_text(abs_path)
             if new_text != "".join(lines):
                 lines = split_lines(new_text)
             cursor = 0
+            preview = None
         elif key == "d":
             opts.diff = not opts.diff
         elif key == "v":
             opts.full = not opts.full
         elif key == "u":
+            preview = None
             if undo:
                 lines, cursor = undo.pop()
                 write_text(abs_path, "".join(lines))
             else:
                 print(style.dim("nothing to undo"))
         elif key == "s":
+            preview = None
             cursor = conf.end + 1
         elif key == "S":
+            preview = None
             cursor = len(lines) + 1
         elif key == "?":
             print("\n" + KEYS + "\n")
