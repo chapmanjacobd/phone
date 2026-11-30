@@ -595,6 +595,7 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     ).find("ConditionList/Condition")
     assert notify_condition is not None
     assert notify_condition.findtext("op") == "4"
+    assert notify_condition.findtext("rhs") == r"^(?!%stdout$)\S"
 
     test_task = tasks["Screen-off Drain Test"]
     test_vals = next(
@@ -613,6 +614,7 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     ).find("ConditionList/Condition")
     assert test_condition is not None
     assert test_condition.findtext("op") == "4"
+    assert test_condition.findtext("rhs") == r"^(?!%stdout$)\S"
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
@@ -679,6 +681,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
 
     assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
     assert actions[6].findtext("ConditionList/Condition/op") == "4"
+    assert actions[6].findtext("ConditionList/Condition/rhs") == r"^(?!%stdout$)\S"
     notify = actions[7]
     assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
     assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
