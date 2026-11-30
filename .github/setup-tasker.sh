@@ -54,8 +54,9 @@ for package in com.termux "$tasker_package"; do
     adb shell dumpsys deviceidle whitelist +"$package" >/dev/null 2>&1 || true
 done
 
-# Tasker's Airplane Mode action uses Shizuku, ADB Wi-Fi, or root. Starting
-# Shizuku over USB makes the tracked airplane-mode profile work without root.
+# Shizuku is used by the Termux helpers for screen-off drain and the wake
+# guard's system log read. Tasker's Airplane Mode action can use
+# WRITE_SECURE_SETTINGS, but Tasker also treats Shizuku as a fallback.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     # Keep Shizuku reachable from Termux. Without the whitelist entry rish can
     # wait for a timeout before reporting that the connection was blocked.
@@ -67,7 +68,7 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
         shizuku_start=/storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh
         if adb shell test -f "$shizuku_start"; then
             adb shell sh "$shizuku_start" ||
-                echo "Shizuku did not start; airplane mode may need Shizuku running" >&2
+                echo "Shizuku did not start; the drain and wake helpers may fail" >&2
         else
             echo "Shizuku is installed but not running; start it from the Shizuku app" >&2
         fi

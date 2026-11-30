@@ -224,11 +224,11 @@ Backup and full-restore triggers use random UUID actions from
 `tasker/secrets.json`. Use `tasker.py` to fire them instead of typing an action
 name.
 
-Tasker's Airplane Mode action needs Shizuku, ADB Wi-Fi, or root.
-`.github/setup-tasker.sh` starts Shizuku over USB when it is installed. It also
-grants `WRITE_SECURE_SETTINGS` for other settings actions. If the phone reboots,
-make sure Shizuku is running again; otherwise the airplane action fails and the
-profile leaves radios alone.
+Tasker can toggle Airplane Mode with `WRITE_SECURE_SETTINGS`, which
+`.github/setup-tasker.sh` grants. It may also use Shizuku or ADB Wi-Fi when one
+is available. Shizuku is still started for the screen-off drain and the
+wake-guard logcat read. If the airplane action fails, check the
+`WRITE_SECURE_SETTINGS` grant first, then restart Shizuku.
 
 ## Package delivery alert
 
