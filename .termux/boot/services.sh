@@ -18,4 +18,7 @@ termux-wake-lock
 
 # Start the termux-services supervisor. It starts every enabled service
 # (sshd and crond are enabled with sv-enable; check with: sv status sshd).
+# Termux:Boot runs this through TermuxService, so the supervisor inherits the
+# app process's `everybody` group and can traverse /storage. Running this via
+# `run-as` instead would start daemons that cannot reach /sdcard.
 "$prefix"/bin/service-daemon start

@@ -1,0 +1,24 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Refuse to start termux-services from a process that cannot traverse /storage.
+#
+# termux-services starts its supervisor from every login shell. When sshd was
+# started through Termux:Boot's run-as path, or manually from a run-as shell,
+# the login shell lacks Android's `everybody` group and /storage (mode 710)
+# is not traversable. A supervisor started there keeps that group set forever,
+# so every daemon it runs is denied access to /sdcard.
+#
+# Start the supervisor from the Termux app or the boot script instead; both
+# run in the app process and have the group. This wrapper is bypassed by the
+# boot script, which calls $PREFIX/bin/service-daemon directly.
+
+case "$1" in
+    start|restart)
+        if ! test -x /storage; then
+            echo "service-daemon: refusing to start the supervisor without access to /storage; open Termux or reboot" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+prefix=${PREFIX:-/data/data/com.termux/files/usr}
+exec "$prefix/bin/service-daemon" "$@"
