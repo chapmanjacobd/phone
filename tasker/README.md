@@ -90,7 +90,8 @@ replacing the full configuration.
 A fresh Tasker install does not have that task or its UUID trigger yet, so
 `setup-tasker.sh` runs `has-restore-trigger` first: without the trigger it
 imports the project with `push`, and with the trigger it replaces the whole
-configuration with `apply`.
+configuration with `apply`. The probe reads Tasker's registered broadcast
+filters from `dumpsys`, so it does not need Tasker's external access setting.
 
 `diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to

@@ -832,6 +832,9 @@ def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
     tracked project has been imported once. Match only the receiver filter
     line: the action also appears in broadcast history, which can outlive the
     Tasker configuration.
+
+    This does not use Tasker's content provider, so it works with external
+    access disabled.
     """
     action = secret_value(load_secrets(args.secrets), RESTORE_ACTION_TOKEN)
     dump = _adb(
