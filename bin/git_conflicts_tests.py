@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -221,6 +222,30 @@ def test_marker_pattern_matches_width_and_label() -> None:
         (["a\n"], ["a\n", "b\n"], None, ("t", "theirs only adds lines to ours")),
         (["a\n", "b\n"], ["a\n"], None, ("o", "ours only adds lines to theirs")),
         ([], [], ["base\n"], ("n", "both sides removed the lines")),
+        (
+            ["\n"],
+            [],
+            ["skippedCherryPicks = false\n"],
+            ("n", "both sides only leave empty lines"),
+        ),
+        (
+            [],
+            ["\n"],
+            ["skippedCherryPicks = false\n"],
+            ("n", "both sides only leave empty lines"),
+        ),
+        (
+            [" \n"],
+            ["\t\n"],
+            ["skippedCherryPicks = false\n"],
+            ("n", "both sides only leave empty lines"),
+        ),
+        (
+            ["\n"],
+            ["\n"],
+            ["skippedCherryPicks = false\n"],
+            ("n", "both sides only leave empty lines"),
+        ),
         (["a\n"], ["b\n"], None, (None, "")),
     ],
 )
@@ -421,6 +446,77 @@ def test_inline_segments_mark_only_the_changed_words() -> None:
     assert "".join(text for text, _ in new_parts) == "a xx c"
     assert [text for text, changed in old_parts if changed] == ["bb"]
     assert [text for text, changed in new_parts if changed] == ["xx"]
+
+
+def test_constructed_base_label_is_hidden(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """git's reconstructed-base label stays out of both views."""
+    conflict = make_conflict(["ours\n"], ["theirs\n"], ["base\n"])
+    conflict.labels = {
+        "ours": "HEAD",
+        "base": "constructed fake ancestor",
+        "theirs": "side",
+    }
+
+    gc.show(conflict, "conflict.txt", 1, 1, False, True, gc.Style(False))
+    diff_out = capsys.readouterr().out
+    assert "constructed fake ancestor" not in diff_out
+    assert "--- base → ours (HEAD) ---" in diff_out
+
+    gc.show(conflict, "conflict.txt", 1, 1, False, False, gc.Style(False))
+    raw_out = capsys.readouterr().out
+    assert "constructed fake ancestor" not in raw_out
+    assert "||||||| base" in raw_out
+
+
+def test_delta_renders_the_diff_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A delta on PATH supplies the colored diff instead of the built-in one."""
+    delta = tmp_path / "delta"
+    delta.write_text("#!/bin/sh\nprintf 'delta-output\\n'\ncat\n")
+    delta.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    conflict = make_conflict(["old\n"], ["new\n"])
+    gc.show(conflict, "conflict.txt", 1, 1, False, True, gc.Style(True))
+    out = capsys.readouterr().out
+
+    assert "delta-output" in out
+    assert "-old" in out
+    assert "+new" in out
+
+
+def test_builtin_diff_is_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without delta, the built-in renderer still colors the diff."""
+    monkeypatch.setattr(gc.shutil, "which", lambda name: None)
+
+    conflict = make_conflict(["old\n"], ["new\n"])
+    gc.show(conflict, "conflict.txt", 1, 1, False, True, gc.Style(True))
+    out = capsys.readouterr().out
+
+    assert "\033[31m- " in out
+    assert "\033[32m+ " in out
+
+
+def test_failed_delta_falls_back_to_the_builtin_renderer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A delta that errors does not lose the diff."""
+    delta = tmp_path / "delta"
+    delta.write_text("#!/bin/sh\nexit 1\n")
+    delta.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    conflict = make_conflict(["old\n"], ["new\n"])
+    gc.show(conflict, "conflict.txt", 1, 1, False, True, gc.Style(True))
+    out = capsys.readouterr().out
+
+    assert "\033[31m- " in out
+    assert "\033[32m+ " in out
 
 
 def test_undo_cancels_a_preview_without_undoing(
