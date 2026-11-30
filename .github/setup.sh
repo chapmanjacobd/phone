@@ -70,6 +70,16 @@ if [ -e "$crond_run" ] && ! dpkg-divert --list "$crond_run" | grep -q .; then
         --divert "$crond_run.distrib" --add "$crond_run" >/dev/null
 fi
 
+# openssh owns var/service/sshd/run and recreates sshd/down on upgrade. Divert
+# both so the weekly pkg upgrade cannot disable the tailnet-only sshd service.
+for name in run down; do
+    path="$SVDIR/sshd/$name"
+    if ! dpkg-divert --list "$path" | grep -q .; then
+        dpkg-divert --package openssh \
+            --divert "$path.distrib" --add "$path" >/dev/null 2>&1 || true
+    fi
+done
+
 # Git checkouts do not preserve 700 modes, but service run scripts should not
 # be world-readable.
 [ -f "$SVDIR/crond/run" ] && chmod 700 "$SVDIR/crond/run"
