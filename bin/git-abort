@@ -3,3 +3,4 @@
 git cherry-pick --abort
 or git rebase --abort
 or git merge --abort
+or git am --abort
