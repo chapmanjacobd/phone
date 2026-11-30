@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Exit 0 when two refs have the same content, regardless of history.
+#
+#   git equiv HEAD 7038c1b       # same tree as that commit?
+#   git equiv 7038c1b            # same check, HEAD implied
+#   git equiv --commit HEAD v1   # same commit object instead
+#
+# Default compares trees, so rebased or cherry-picked commits count as
+# equivalent. Exit status: 0 equivalent, 1 different, 2 usage or resolution
+# error.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+usage: git equiv [--commit] [--quiet] <ref> [<ref>]
+
+With one ref, compare it with HEAD. By default the trees are compared, so
+commits with identical content are equivalent even when their hashes differ.
+
+Options:
+  --commit     compare commit hashes instead of content
+  --tree       compare content (the default)
+  -q, --quiet  print nothing, use the exit status
+  -h, --help   show this help
+
+Exit status: 0 equivalent, 1 different, 2 usage or resolution error.
+EOF
+}
+
+kind=tree
+quiet=0
+refs=()
+
+while (($#)); do
+    case $1 in
+        --commit) kind=commit ;;
+        --tree) kind=tree ;;
+        -q|--quiet) quiet=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; refs+=("$@"); break ;;
+        -*) echo "git equiv: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+        *) refs+=("$1") ;;
+    esac
+    shift
+done
+
+if ((${#refs[@]} == 1)); then
+    refs=("HEAD" "${refs[0]}")
+elif ((${#refs[@]} != 2)); then
+    usage >&2
+    exit 2
+fi
+
+# The commit or tree a ref names, or empty when it names neither.
+resolve() {
+    local ref=$1 sha
+    sha=$(git rev-parse --verify --quiet "${ref}^{$kind}" 2>/dev/null) || sha=''
+    if [[ -z $sha ]]; then
+        echo "git equiv: cannot resolve '$ref' to a $kind" >&2
+        return 1
+    fi
+    printf '%s\n' "$sha"
+}
+
+left=$(resolve "${refs[0]}") || exit 2
+right=$(resolve "${refs[1]}") || exit 2
+
+if [[ $left == "$right" ]]; then
+    if ((quiet)); then
+        :
+    elif [[ $kind == tree ]]; then
+        printf '%s and %s have the same content: %s\n' \
+            "${refs[0]}" "${refs[1]}" "$(git rev-parse --short "$left")"
+    else
+        printf '%s and %s are the same commit: %s\n' \
+            "${refs[0]}" "${refs[1]}" "$(git rev-parse --short "$left")"
+    fi
+    exit 0
+fi
+
+if ((quiet)); then
+    :
+elif [[ $kind == tree ]]; then
+    printf '%s (%s) and %s (%s) have different content.\n' \
+        "${refs[0]}" "$(git rev-parse --short "$left")" \
+        "${refs[1]}" "$(git rev-parse --short "$right")"
+else
+    printf '%s (%s) and %s (%s) are different commits.\n' \
+        "${refs[0]}" "$(git rev-parse --short "$left")" \
+        "${refs[1]}" "$(git rev-parse --short "$right")"
+fi
+exit 1
