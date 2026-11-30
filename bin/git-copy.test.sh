@@ -96,6 +96,30 @@ git -C "$src" mv existing renamed-existing
 git -C "$src" commit -qm 'rename existing'
 existing_rename=$(git -C "$src" rev-parse HEAD)
 
+# A file the destination has with different content, and a commit that changes
+# a line whose context covers that difference: applying verbatim fails, but a
+# 3-way merge against the destination can combine the two.
+printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n' >"$src/merge-me"
+git -C "$src" add merge-me
+git -C "$src" commit -qm 'add merge-me'
+printf 'ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n' >"$src/merge-me"
+git -C "$src" commit -qam 'capitalize the first line'
+merge_commit=$(git -C "$src" rev-parse HEAD)
+
+# A commit that conflicts with the destination, followed by one that does not.
+printf 'one\ntwo\nthree\n' >"$src/clash"
+git -C "$src" add clash
+git -C "$src" commit -qm 'add clash'
+printf 'one\nTWO\nthree\n' >"$src/clash"
+git -C "$src" commit -qam 'change the middle line'
+clash_commit=$(git -C "$src" rev-parse HEAD)
+printf 'old\n' >"$src/other"
+git -C "$src" add other
+git -C "$src" commit -qm 'add other'
+printf 'new\n' >"$src/other"
+git -C "$src" commit -qam 'update other'
+other_update=$(git -C "$src" rev-parse HEAD)
+
 echo one >"$src/one"
 git -C "$src" add one
 git -C "$src" commit -qm 'add one'
@@ -336,6 +360,48 @@ want='base
 empty commit'
 [ "$(subjects "$root/keep-empty")" = "$want" ] ||
     fail "keep-empty subjects: $(subjects "$root/keep-empty")"
+
+# A destination file that differs from the source pre-image is 3-way merged,
+# so changes to other lines still arrive even though a verbatim apply fails.
+new_dst_file merge-3way merge-me "$(printf 'one\ntwo\nTHREE\nfour\nfive\nsix\nseven')"
+check_status 0 git copy --exists "$merge_commit" "$root/merge-3way"
+want=$(printf 'ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven')
+[ "$(cat "$root/merge-3way/merge-me")" = "$want" ] ||
+    fail "merge-3way content: $(cat "$root/merge-3way/merge-me")"
+
+# A conflicting commit is skipped, the commits after it still apply, and the
+# destination is not left in the middle of an am session.
+new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
+printf 'old\n' >"$root/clash-skip/other"
+git -C "$root/clash-skip" add other
+git -C "$root/clash-skip" commit -qm 'add other'
+check_status 1 git copy --exists "$clash_commit^..$other_update" "$root/clash-skip"
+want='base
+add clash
+add other
+update other'
+[ "$(subjects "$root/clash-skip")" = "$want" ] ||
+    fail "clash-skip subjects: $(subjects "$root/clash-skip")"
+[ "$(cat "$root/clash-skip/clash")" = "$(printf 'one\ndos\nthree')" ] ||
+    fail 'clash-skip applied part of the conflicting commit'
+[ "$(cat "$root/clash-skip/other")" = new ] ||
+    fail 'clash-skip did not copy the commit after the conflict'
+[ ! -d "$(git -C "$root/clash-skip" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'clash-skip left an am session'
+
+# --stop-on-conflict keeps the failed commit in place for manual resolution.
+new_dst_file stop-on-conflict clash "$(printf 'one\ndos\nthree')"
+printf 'old\n' >"$root/stop-on-conflict/other"
+git -C "$root/stop-on-conflict" add other
+git -C "$root/stop-on-conflict" commit -qm 'add other'
+check_status 1 git copy --stop-on-conflict --exists \
+    "$clash_commit^..$other_update" "$root/stop-on-conflict"
+[ -d "$(git -C "$root/stop-on-conflict" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'stop-on-conflict did not leave an am session'
+[ "$(cat "$root/stop-on-conflict/other")" = old ] ||
+    fail 'stop-on-conflict copied a later commit'
+git -C "$root/stop-on-conflict" am --abort >/dev/null 2>&1 ||
+    fail 'stop-on-conflict am session could not be aborted'
 
 # Usage errors.
 check_status 2 git copy "$root/dry-run"

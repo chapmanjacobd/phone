@@ -17,6 +17,14 @@
 # gains a path it did not already have. --diff-filter selects which kinds of
 # change are copied, using the same letters as git diff --diff-filter.
 #
+# Applying is automatic. The source pre-image blobs are copied into the
+# destination first, so a patch that does not apply verbatim is 3-way merged
+# against the destination's version of each file instead of failing with
+# "sha1 information is lacking". A commit that still conflicts is skipped and
+# the remaining commits are applied; the skipped commits are listed at the
+# end. Use --stop-on-conflict to leave a conflicted commit in place for
+# manual resolution instead.
+#
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
 # of paths.
@@ -48,6 +56,10 @@ Options:
       --diff-filter=FILTER
                    only copy the change kinds in FILTER, like git diff
                    --diff-filter; lowercase letters exclude them (default: all)
+      --stop-on-conflict
+                   leave a commit that does not apply in place and stop, so it
+                   can be resolved with git am --continue; by default such a
+                   commit is skipped and the rest are applied
   -h, --help       show this help
 
 Examples:
@@ -69,6 +81,7 @@ dry_run=0
 verbose=0
 keep_empty=0
 existing_only=0
+stop_on_conflict=0
 diff_filter=''
 args=()
 paths=()
@@ -79,6 +92,7 @@ while (($#)); do
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
         -e|--exists|--existing-only) existing_only=1 ;;
+        --stop-on-conflict) stop_on_conflict=1 ;;
         --diff-filter=*) diff_filter=${1#*=} ;;
         --diff-filter)
             (($# >= 2)) || die '--diff-filter needs a value'
@@ -135,9 +149,8 @@ for rev in "${args[@]}"; do
     add_rev "$rev"
 done
 
-patches=$(mktemp)
-one_patch=$(mktemp)
-trap 'rm -f "$patches" "$one_patch"' EXIT
+patch_dir=$(mktemp -d)
+trap 'rm -rf "$patch_dir"' EXIT
 
 # Record the changes each commit makes, after the pathspec. Newline-separated
 # kind/p1/p2 records are enough to drive both the patch filtering below and
@@ -201,8 +214,10 @@ fi
 # none of the paths produces no patch at all, so it is skipped. The ^! range
 # names exactly one commit; a bare commit plus a pathspec would let format-patch
 # walk back to an ancestor that touches the path. --root does the same for a
-# commit without a parent.
+# commit without a parent. Each patch is kept separately so a commit that fails
+# to apply can be skipped without losing the ones after it.
 patched=()
+patch_files=()
 for sha in "${commits[@]}"; do
     if git rev-parse --verify --quiet "$sha^" >/dev/null; then
         rev_args=("$sha^!")
@@ -216,6 +231,7 @@ for sha in "${commits[@]}"; do
         include_existing_changes "$sha"
     fi
 
+    one_patch=$patch_dir/patch
     if ((existing_only)) || [[ -n $diff_filter ]]; then
         selected_paths=()
         while IFS=$'\t' read -r kind p1 p2; do
@@ -225,16 +241,18 @@ for sha in "${commits[@]}"; do
         done <<<"${changes[$sha]}"
         ((${#selected_paths[@]})) || continue
         GIT_LITERAL_PATHSPECS=1 \
-            git format-patch --stdout "${rev_args[@]}" -- "${selected_paths[@]}" \
-            >"$one_patch"
+            git format-patch --full-index --stdout "${rev_args[@]}" \
+            -- "${selected_paths[@]}" >"$one_patch"
     elif ((${#paths[@]})); then
-        git format-patch --stdout "${rev_args[@]}" -- "${paths[@]}" >"$one_patch"
+        git format-patch --full-index --stdout "${rev_args[@]}" \
+            -- "${paths[@]}" >"$one_patch"
     else
-        git format-patch --stdout "${rev_args[@]}" >"$one_patch"
+        git format-patch --full-index --stdout "${rev_args[@]}" >"$one_patch"
     fi
     [[ -s $one_patch ]] || continue
     patched+=("$sha")
-    cat "$one_patch" >>"$patches"
+    patch_files+=("$patch_dir/$(printf '%04d' "${#patched[@]}").patch")
+    mv "$one_patch" "${patch_files[-1]}"
 done
 
 if ((${#patched[@]} == 0)); then
@@ -381,6 +399,37 @@ if ! git -C "$destination" diff --quiet ||
     die "destination has uncommitted changes: $destination"
 fi
 
+git_dir=$(git -C "$destination" rev-parse --absolute-git-dir)
+if [[ -d $git_dir/rebase-apply ]]; then
+    die "destination has an am session in progress: $destination
+Run 'git -C $destination am --abort' first, or finish it by hand."
+fi
+
+# git am -3 reconstructs the pre-image from the blob named on each patch's
+# index line. Those blobs live in the source repository, so copy them into the
+# destination; without them am reports "sha1 information is lacking" instead
+# of merging against the destination's version of the file.
+import_preimage_blobs() {
+    local patch blob
+    local -a blobs=()
+    declare -A seen_blob=()
+    for patch in "${patch_files[@]}"; do
+        while IFS= read -r blob; do
+            [[ -n $blob ]] || continue
+            [[ $blob =~ ^0+$ ]] && continue
+            [[ -z ${seen_blob[$blob]+set} ]] || continue
+            seen_blob[$blob]=1
+            blobs+=("$blob")
+        done < <(sed -n 's/^index \([0-9a-f][0-9a-f]*\)\.\..*/\1/p' "$patch")
+    done
+    ((${#blobs[@]})) || return 0
+    printf '%s\n' "${blobs[@]}" |
+        git pack-objects --stdout -q |
+        git -C "$destination" unpack-objects -q
+}
+
+import_preimage_blobs
+
 am_args=(-3)
 if ((keep_empty)); then
     am_args+=(--empty=keep)
@@ -388,14 +437,37 @@ else
     am_args+=(--empty=drop)
 fi
 
-status=0
-git -C "$destination" am "${am_args[@]}" <"$patches" || status=$?
-if ((status != 0)); then
-    cat >&2 <<EOF
+skipped=()
+for i in "${!patched[@]}"; do
+    sha=${patched[i]}
+    if git -C "$destination" am "${am_args[@]}" <"${patch_files[i]}"; then
+        continue
+    fi
+
+    if ((stop_on_conflict)); then
+        cat >&2 <<EOF
 git copy: stopped while copying into $destination.
-If a commit changes files that the destination has never had, include the
-commit that added them or narrow the copy with -- <path>...
-Resolve the conflicts and run 'git am --continue' there, or 'git am --abort'.
+The failed commit is left in place; resolve it and run
+'git -C $destination am --continue', or 'git -C $destination am --abort'.
 EOF
+        exit 1
+    fi
+
+    git -C "$destination" am --abort >/dev/null 2>&1 || true
+    skipped+=("$sha")
+    printf 'git copy: skipped %s\n' "$(git show -s --format='%h %s' "$sha")" >&2
+done
+
+if ((${#skipped[@]})); then
+    printf '\ngit copy: skipped %d commit(s) that did not apply cleanly:\n' \
+        "${#skipped[@]}" >&2
+    for sha in "${skipped[@]}"; do
+        git show -s --format='  %h %s' "$sha" >&2
+    done
+    cat >&2 <<EOF
+Changes that depend on a skipped commit were likely skipped too. Re-run the
+copy with -- <path>... to narrow it, or with --stop-on-conflict to resolve one.
+EOF
+    exit 1
 fi
-exit "$status"
+exit 0
