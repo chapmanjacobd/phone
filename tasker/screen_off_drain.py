@@ -9,12 +9,24 @@ Android and HyperOS already keep per-UID power estimates in batterystats. The
 with a snapshot taken when the screen turned off, and force-stops third-party
 apps that added more than a configurable number of mAh since then.
 
+Each check compares the current estimates with the previous check and then
+moves the baseline forward, so every window only sees recent drain. The
+reported duration is the interval the delta actually covers. A check is only
+run once the baseline is at least ``min_idle_seconds`` old and
+``min_window_seconds`` have passed since the last one.
+
 The helper is meant to be called from Tasker. It prints zero or more
 Tasker-friendly lines and exits quietly when there is nothing to do::
 
     killed|com.example.app|screen-off|12.4 mAh in 31m
     would-kill|com.example.app|screen-off|12.4 mAh in 31m
+    would-kill|com.example.app|screen-off|12.4 mAh cumulative
     error|android|collector|rish is not running
+
+``--force`` is a dry-run diagnostic: it skips the timing guards and has no
+baseline to compare against, so it prints the phone's cumulative estimate and
+labels it ``cumulative``. The command line refuses ``--force`` without
+``--dry-run``.
 
 Only packages listed by ``pm list packages -3`` are considered, so system apps
 are never stopped. Termux, Tasker, BasicSync, Tailscale, and any package with
@@ -54,7 +66,7 @@ from pathlib import Path
 
 LOGGER = logging.getLogger("screen_off_drain")
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 DEFAULT_STATE = Path.home() / ".local/state/tasker/screen-off-drain.json"
 DEFAULT_ALLOWLIST = (
     "com.android.deskclock",
@@ -116,6 +128,7 @@ class Observation:
     usage: dict[int, float]
     packages: dict[int, str]
     media_uids: set[int]
+    sampled: bool = True
 
 
 def parse_sections(text: str) -> dict[str, str]:
@@ -301,12 +314,18 @@ def active_media_uids(text: str) -> set[int]:
     return uids
 
 
+def seconds(value: object) -> float | None:
+    """Return *value* as seconds when it is a number."""
+    return float(value) if isinstance(value, (int, float)) else None
+
+
 def new_state() -> dict[str, object]:
     """Return an empty state document."""
     return {
         "version": STATE_VERSION,
         "allowlist": [],
-        "idle_since": None,
+        "sleep_started_at": None,
+        "baseline_at": None,
         "baseline": {},
         "last_check_at": None,
         "last_error_at": 0.0,
@@ -315,7 +334,7 @@ def new_state() -> dict[str, object]:
 
 
 def load_state(path: Path) -> dict[str, object]:
-    """Load the state file, tolerating a missing or partial document."""
+    """Load the state file, tolerating a missing, partial, or older document."""
     if not path.exists():
         return new_state()
     try:
@@ -327,6 +346,14 @@ def load_state(path: Path) -> dict[str, object]:
         return new_state()
     state = new_state()
     state.update(data)
+    state["version"] = STATE_VERSION
+    if "baseline_at" not in data:
+        # Version 1 kept one timestamp for the screen-off start and the
+        # baseline, which was recorded at the first poll of the window.
+        state["baseline_at"] = data.get("idle_since")
+        state["sleep_started_at"] = data.get("idle_since")
+    state.pop("idle_since", None)
+    state.pop("last_poll", None)
     if not isinstance(state.get("allowlist"), list):
         state["allowlist"] = []
     baseline_values = state.get("baseline")
@@ -343,7 +370,10 @@ def load_state(path: Path) -> dict[str, object]:
 def save_state(path: Path, state: dict[str, object]) -> None:
     """Write state atomically with private permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        LOGGER.debug("could not restrict %s", path.parent)
     payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=path.parent, delete=False
@@ -426,6 +456,102 @@ def error_event(state: dict[str, object], now: float, message: str) -> str | Non
     return f"error|android|collector|{event_field(message)}"
 
 
+def reset_window(state: dict[str, object]) -> None:
+    """Forget the current screen-off window and its baseline."""
+    state["sleep_started_at"] = None
+    state["baseline_at"] = None
+    state["baseline"] = {}
+    state["last_check_at"] = None
+
+
+def observation_is_idle(observation: Observation) -> bool:
+    """Return whether the screen is off and the charger is disconnected."""
+    return observation.screen_off_seconds is not None and not observation.charging
+
+
+def window_needs_arming(
+    state: dict[str, object],
+    observation: Observation,
+    *,
+    now: float,
+    config: Configuration,
+) -> bool:
+    """Return whether a new screen-off window must start at this poll.
+
+    The inferred screen-off start is compared with the phone's own screen-off
+    counter, which catches a screen cycle that happened between two polls.
+    """
+    started = seconds(state.get("sleep_started_at"))
+    screen_off = observation.screen_off_seconds
+    if started is None or screen_off is None:
+        return True
+    return abs((now - started) - screen_off) > config.reconcile_seconds
+
+
+def window_elapsed(state: dict[str, object], now: float) -> float | None:
+    """Return how long ago the baseline was recorded, if it was."""
+    started = seconds(state.get("baseline_at"))
+    return None if started is None else now - started
+
+
+def window_is_due(
+    state: dict[str, object], *, now: float, config: Configuration
+) -> bool:
+    """Return whether the baseline is old enough and no recent check ran."""
+    elapsed = window_elapsed(state, now)
+    if elapsed is None or elapsed < config.min_idle_seconds:
+        return False
+    last_check = seconds(state.get("last_check_at"))
+    return last_check is None or now - last_check >= config.min_window_seconds
+
+
+def needs_usage_sample(
+    state: dict[str, object],
+    observation: Observation,
+    *,
+    now: float,
+    config: Configuration,
+) -> bool:
+    """Return whether the expensive usage dump can lead to an action.
+
+    The cheap poll only reads power and charger state. This decides whether
+    paying for ``dumpsys batterystats --usage`` is worthwhile on this tick.
+    """
+    if not observation_is_idle(observation):
+        return False
+    if window_needs_arming(state, observation, now=now, config=config):
+        return True
+    return window_is_due(state, now=now, config=config)
+
+
+def arm_window(
+    state: dict[str, object], observation: Observation, *, now: float
+) -> None:
+    """Start a window and record its baseline at this poll."""
+    state["sleep_started_at"] = now - (observation.screen_off_seconds or 0.0)
+    state["baseline_at"] = now
+    state["baseline"] = current_mah(observation.usage, observation.packages)
+    state["last_check_at"] = None
+    LOGGER.debug("armed a new screen-off window at %.0f", now)
+
+
+def format_delta(
+    delta: float,
+    baseline: dict[str, object],
+    window_start: float | None,
+    now: float,
+) -> str:
+    """Describe a delta together with the interval it actually covers.
+
+    A force run without a baseline diffs against the phone's cumulative
+    counters, which start at the last battery stats reset, so no interval can
+    be claimed for it.
+    """
+    if not baseline or window_start is None:
+        return f"{delta:.1f} mAh cumulative"
+    return f"{delta:.1f} mAh in {format_duration(now - window_start)}"
+
+
 def decide(
     state: dict[str, object],
     observation: Observation,
@@ -439,17 +565,21 @@ def decide(
     """Update tracking state and return events for this poll.
 
     Without *force*, the helper only acts while the screen has been off and the
-    charger disconnected for at least ``min_idle_seconds``. The first poll after
-    that point records a baseline; later polls compare against it and then move
-    the baseline forward, so each window only sees recent drain.
+    charger disconnected for at least ``min_idle_seconds``. The first poll of
+    that window records the baseline; each later check compares the current
+    estimates with the previous check and then moves the baseline forward, so
+    every window only sees recent drain.
+
+    *force* is a diagnostic that skips the timing guards. The command line only
+    allows it with ``--dry-run`` because there is no window to measure.
     """
-    screen_off = observation.screen_off_seconds
-    idle = screen_off is not None and not observation.charging
-    if not idle and not force:
-        state["idle_since"] = None
-        state["baseline"] = {}
-        state["last_check_at"] = None
+    if not observation_is_idle(observation) and not force:
+        reset_window(state)
         return []
+
+    if observation.sampled and (not observation.usage or not observation.packages):
+        message = error_event(state, now, "incomplete battery usage data")
+        return [message] if message else []
 
     protected = allowlist(state) | {
         observation.packages[uid]
@@ -459,37 +589,18 @@ def decide(
     current = current_mah(observation.usage, observation.packages)
     baseline = state.get("baseline")
     assert isinstance(baseline, dict)
-    idle_since = state.get("idle_since")
-    idle_since = float(idle_since) if isinstance(idle_since, (int, float)) else None
-    last_check = state.get("last_check_at")
-    last_check = float(last_check) if isinstance(last_check, (int, float)) else None
+    last_check = seconds(state.get("last_check_at"))
 
-    if force:
-        idle_since = now - config.min_idle_seconds
-        if not baseline:
-            baseline = {}
-    elif idle_since is None or (
-        screen_off is not None
-        and abs((now - idle_since) - screen_off) > config.reconcile_seconds
-    ):
-        # The screen was turned on and off again without a poll in between, or
-        # this is the first poll of the session. Start the window now.
-        state["idle_since"] = now - (screen_off or 0.0)
-        state["baseline"] = current
-        state["last_check_at"] = None
-        LOGGER.debug("started a new screen-off window at %.0f", now - (screen_off or 0))
-        return []
+    if not force:
+        if window_needs_arming(state, observation, now=now, config=config):
+            arm_window(state, observation, now=now)
+            return []
+        if not window_is_due(state, now=now, config=config):
+            return []
 
-    elapsed = now - float(idle_since)
-    if not force and elapsed < config.min_idle_seconds:
-        return []
-    if (
-        not force
-        and last_check is not None
-        and now - last_check < config.min_window_seconds
-    ):
-        return []
-
+    window_start = (
+        last_check if last_check is not None else seconds(state.get("baseline_at"))
+    )
     deltas = {
         package: round(mah - float(baseline.get(package, 0.0)), 3)
         for package, mah in current.items()
@@ -504,7 +615,7 @@ def decide(
 
     events: list[str] = []
     for delta, package in selected:
-        detail = f"{delta:.1f} mAh in {format_duration(elapsed)}"
+        detail = format_delta(delta, baseline, window_start, now)
         if dry_run:
             events.append(
                 f"would-kill|{event_field(package)}|screen-off|{event_field(detail)}"
@@ -523,14 +634,10 @@ def decide(
             )
 
     if force and dry_run and not events:
-        events.append(
-            f"ok|screen-off|no candidate above {config.min_mah:g} mAh"
-        )
+        events.append(f"ok|screen-off|no candidate above {config.min_mah:g} mAh")
 
     state["baseline"] = current
     state["last_check_at"] = now
-    if not dry_run:
-        state["idle_since"] = idle_since
     return events
 
 
@@ -560,7 +667,7 @@ def usage_script() -> str:
         + "echo '##USAGE'\n"
         "dumpsys batterystats --usage 2>/dev/null || true\n"
         "echo '##PLAYERS'\n"
-        "dumpsys audio 2>/dev/null | grep '^  AudioPlaybackConfiguration' || true\n"
+        "dumpsys audio 2>/dev/null | grep 'AudioPlaybackConfiguration' || true\n"
         "echo '##PKGS'\n"
         "pm list packages -3 -U 2>/dev/null || true"
     )
@@ -705,6 +812,7 @@ def collect_observation(
                 usage={},
                 packages={},
                 media_uids=set(),
+                sampled=False,
             ),
             "",
         )
@@ -715,7 +823,12 @@ def collect_observation(
     if not usage_text.strip():
         return None, usage_diagnostic or "no battery usage data"
     sections.update(parse_sections(usage_text))
-    return observation_from_sections(sections), ""
+    observation = observation_from_sections(sections)
+    if not observation.usage:
+        return None, "no per-UID screen-off data in dumpsys batterystats --usage"
+    if not observation.packages:
+        return None, "pm list packages -3 returned no third-party packages"
+    return observation, ""
 
 
 def rish_allowed(state: dict[str, object], now: float, shell: str | None) -> bool:
@@ -735,6 +848,9 @@ def rish_allowed(state: dict[str, object], now: float, shell: str | None) -> boo
 
 def cmd_poll(args: argparse.Namespace) -> int:
     """Run one poll and print events for Tasker."""
+    if args.force and not args.dry_run:
+        print("error|android|config|--force is diagnostic only; add --dry-run")
+        return 2
     state = load_state(args.state)
     now = args.now if args.now is not None else time.time()
     config = Configuration(
@@ -750,37 +866,10 @@ def cmd_poll(args: argparse.Namespace) -> int:
         observation, diagnostic = collect_observation(args, need_usage=True)
     else:
         observation, diagnostic = collect_observation(args, need_usage=False)
-        if (
-            observation is not None
-            and observation.screen_off_seconds is not None
-            and not observation.charging
+        if observation is not None and needs_usage_sample(
+            state, observation, now=now, config=config
         ):
-            idle_since = state.get("idle_since")
-            idle_since = (
-                float(idle_since)
-                if isinstance(idle_since, (int, float))
-                else None
-            )
-            last_check = state.get("last_check_at")
-            last_check = (
-                float(last_check)
-                if isinstance(last_check, (int, float))
-                else None
-            )
-            need_usage = idle_since is None or (
-                abs((now - idle_since) - observation.screen_off_seconds)
-                > config.reconcile_seconds
-            )
-            if not need_usage:
-                elapsed = now - idle_since
-                need_usage = elapsed >= config.min_idle_seconds and (
-                    last_check is None
-                    or now - last_check >= config.min_window_seconds
-                )
-            if need_usage:
-                observation, diagnostic = collect_observation(
-                    args, need_usage=True
-                )
+            observation, diagnostic = collect_observation(args, need_usage=True)
 
     if observation is None:
         if args.shell is None:
@@ -810,7 +899,6 @@ def cmd_poll(args: argparse.Namespace) -> int:
         force=args.force,
         dry_run=args.dry_run,
     )
-    state["last_poll"] = now
     if not args.dry_run:
         save_state(args.state, state)
     for event in events:
@@ -836,7 +924,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     state = load_state(args.state)
     summary = {
         "allowlist": sorted(allowlist(state)),
-        "idle_since": state["idle_since"],
+        "sleep_started_at": state["sleep_started_at"],
+        "baseline_at": state["baseline_at"],
         "last_check_at": state["last_check_at"],
         "rish_retry_at": state["rish_retry_at"],
         "baseline": state["baseline"],
@@ -876,9 +965,7 @@ def cmd_unallow(args: argparse.Namespace) -> int:
 def cmd_reset(args: argparse.Namespace) -> int:
     """Forget the current screen-off window and baseline."""
     state = load_state(args.state)
-    state["idle_since"] = None
-    state["baseline"] = {}
-    state["last_check_at"] = None
+    reset_window(state)
     save_state(args.state, state)
     print("cleared the screen-off drain window")
     return 0
@@ -934,7 +1021,7 @@ def build_parser() -> argparse.ArgumentParser:
     poll.add_argument(
         "--force",
         action="store_true",
-        help="ignore screen, charger, and timing guards (for testing)",
+        help="report the cumulative estimate, ignoring timing guards (needs --dry-run)",
     )
     poll.add_argument(
         "--dry-run",

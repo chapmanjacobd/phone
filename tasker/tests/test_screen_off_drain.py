@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.machinery
 import importlib.util
 import json
@@ -200,6 +201,7 @@ def _observation(
     usage: dict[int, float] | None = None,
     packages: dict[int, str] | None = None,
     media_uids: set[int] | None = None,
+    sampled: bool = True,
 ) -> sod.Observation:
     return sod.Observation(
         screen_off_seconds=screen_off_seconds,
@@ -207,10 +209,18 @@ def _observation(
         usage=usage or {},
         packages=packages or {},
         media_uids=media_uids or set(),
+        sampled=sampled,
     )
 
 
-def _killed(state: dict[str, object], observation: sod.Observation, now: float):
+def _killed(
+    state: dict[str, object],
+    observation: sod.Observation,
+    now: float,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+) -> tuple[list[str], list[str]]:
     calls: list[str] = []
 
     def killer(package: str) -> tuple[bool, str]:
@@ -223,6 +233,8 @@ def _killed(state: dict[str, object], observation: sod.Observation, now: float):
         now=now,
         config=sod.Configuration(),
         killer=killer,
+        force=force,
+        dry_run=dry_run,
     )
     return events, calls
 
@@ -242,14 +254,16 @@ def test_first_screen_off_poll_records_a_baseline() -> None:
 
     assert events == []
     assert calls == []
-    assert state["idle_since"] == 9_400
+    assert state["sleep_started_at"] == 9_400
+    assert state["baseline_at"] == 10_000
     assert state["baseline"] == {"com.example.app": 2.0}
     assert state["last_check_at"] is None
 
 
 def test_charging_and_screen_on_clear_the_window() -> None:
     state = sod.new_state()
-    state["idle_since"] = 9_400.0
+    state["sleep_started_at"] = 9_400.0
+    state["baseline_at"] = 9_400.0
     state["baseline"] = {"com.example.app": 2.0}
 
     events, calls = _killed(
@@ -260,10 +274,12 @@ def test_charging_and_screen_on_clear_the_window() -> None:
 
     assert events == []
     assert calls == []
-    assert state["idle_since"] is None
+    assert state["sleep_started_at"] is None
+    assert state["baseline_at"] is None
     assert state["baseline"] == {}
 
-    state["idle_since"] = 9_400.0
+    state["sleep_started_at"] = 9_400.0
+    state["baseline_at"] = 9_400.0
     state["baseline"] = {"com.example.app": 2.0}
     events, calls = _killed(
         state,
@@ -273,20 +289,28 @@ def test_charging_and_screen_on_clear_the_window() -> None:
 
     assert events == []
     assert calls == []
-    assert state["idle_since"] is None
+    assert state["sleep_started_at"] is None
 
 
 def test_waits_for_thirty_minutes_before_counting() -> None:
     state = sod.new_state()
     _killed(
         state,
-        _observation(screen_off_seconds=0, usage={10450: 1.0}),
+        _observation(
+            screen_off_seconds=0,
+            usage={10450: 1.0},
+            packages={10450: "com.example.app"},
+        ),
         now=10_000,
     )
 
     events, calls = _killed(
         state,
-        _observation(screen_off_seconds=600, usage={10450: 20.0}),
+        _observation(
+            screen_off_seconds=600,
+            usage={10450: 20.0},
+            packages={10450: "com.example.app"},
+        ),
         now=10_600,
     )
 
@@ -439,7 +463,8 @@ def test_below_threshold_and_unmapped_uids_are_ignored() -> None:
 
 def test_a_missed_screen_on_resets_the_window_instead_of_killing() -> None:
     state = sod.new_state()
-    state["idle_since"] = 0.0
+    state["sleep_started_at"] = 0.0
+    state["baseline_at"] = 0.0
     state["baseline"] = {"com.example.app": 100.0}
     state["last_check_at"] = 0.0
 
@@ -455,7 +480,8 @@ def test_a_missed_screen_on_resets_the_window_instead_of_killing() -> None:
 
     assert events == []
     assert calls == []
-    assert state["idle_since"] == 9_700
+    assert state["sleep_started_at"] == 9_700
+    assert state["baseline_at"] == 10_000
     assert state["baseline"] == {"com.example.app": 200.0}
     assert state["last_check_at"] is None
 
@@ -499,7 +525,7 @@ package:com.example.app uid:10450
     )
 
     assert result == 0
-    assert "would-kill|com.example.app|screen-off|13.0 mAh in 30m" in (
+    assert "would-kill|com.example.app|screen-off|13.0 mAh cumulative" in (
         capsys.readouterr().out
     )
     assert not state_path.exists()
@@ -528,10 +554,233 @@ def test_allow_and_reset_round_trip(tmp_path: Path) -> None:
 
     assert sod.main(["--state", str(state_path), "reset"]) == 0
     state = sod.load_state(state_path)
-    assert state["idle_since"] is None
+    assert state["sleep_started_at"] is None
+    assert state["baseline_at"] is None
     assert state["baseline"] == {}
 
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved["allowlist"] == ["com.example.app"]
     assert "com.example.app" in sod.allowlist(state)
     assert set(sod.DEFAULT_ALLOWLIST) <= sod.allowlist(state)
+
+
+def test_later_checks_report_only_the_measured_window() -> None:
+    state = sod.new_state()
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={10450: 0.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=10_000,
+    )
+
+    events, _ = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1800,
+            usage={10450: 6.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=11_800,
+    )
+    assert events == ["killed|com.example.app|screen-off|6.0 mAh in 30m"]
+
+    events, _ = _killed(
+        state,
+        _observation(
+            screen_off_seconds=3600,
+            usage={10450: 12.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=13_600,
+    )
+
+    assert events == ["killed|com.example.app|screen-off|6.0 mAh in 30m"]
+
+
+def test_force_requires_dry_run(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+
+    assert sod.main(["--state", str(state_path), "poll", "--force"]) == 2
+
+    assert "add --dry-run" in capsys.readouterr().out
+    assert not state_path.exists()
+
+
+def test_force_with_a_baseline_reports_the_last_check_window() -> None:
+    state = sod.new_state()
+    state["baseline_at"] = 10_000.0
+    state["baseline"] = {"com.example.app": 10.0}
+    state["last_check_at"] = 11_000.0
+
+    events, _ = _killed(
+        state,
+        _observation(
+            screen_off_seconds=2000,
+            usage={10450: 16.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=11_300,
+        force=True,
+        dry_run=True,
+    )
+
+    assert events == ["would-kill|com.example.app|screen-off|6.0 mAh in 5m"]
+
+
+def test_incomplete_usage_data_is_an_error_not_a_baseline_reset() -> None:
+    state = sod.new_state()
+    state["sleep_started_at"] = 9_400.0
+    state["baseline_at"] = 9_400.0
+    state["baseline"] = {"com.example.app": 5.0}
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1800,
+            usage={10450: 50.0},
+            packages={},
+        ),
+        now=11_200,
+    )
+
+    assert calls == []
+    assert state["baseline"] == {"com.example.app": 5.0}
+    assert state["last_check_at"] is None
+    assert len(events) == 1
+    assert events[0].startswith("error|android|collector|")
+
+
+def test_collect_observation_rejects_data_without_packages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_collect(
+        script: str, *, shell: str | None = None, timeout: float = 20.0
+    ) -> tuple[str, str]:
+        if "##USAGE" in script:
+            return (
+                (
+                    "##USAGE\n"
+                    "    UID u0a450: 1\n"
+                    "      (on battery, screen off/doze) cpu=1\n"
+                    "##PLAYERS\n"
+                    "##PKGS\n"
+                ),
+                "",
+            )
+        return (
+            (
+                "##POWER\nmWakefulness=Asleep\nmLastSleepTime=1 (600000 ms ago)\n"
+                "##BATTERY\nAC powered: false\n"
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(sod, "collect", fake_collect)
+    args = sod.build_parser().parse_args(["poll", "--shell", "sh -c"])
+
+    observation, diagnostic = sod.collect_observation(args, need_usage=True)
+
+    assert observation is None
+    assert "third-party packages" in diagnostic
+
+
+def test_cmd_poll_samples_usage_only_when_the_window_is_due(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    calls: list[bool] = []
+    cheap = _observation(screen_off_seconds=600, sampled=False)
+    full = _observation(
+        screen_off_seconds=600,
+        usage={10450: 1.0},
+        packages={10450: "com.example.app"},
+    )
+
+    def fake_collect(
+        args: argparse.Namespace, *, need_usage: bool
+    ) -> tuple[sod.Observation, str]:
+        calls.append(need_usage)
+        return (full if need_usage else cheap), ""
+
+    monkeypatch.setattr(sod, "collect_observation", fake_collect)
+    state = sod.new_state()
+    state["sleep_started_at"] = 9_400.0
+    state["baseline_at"] = 9_400.0
+    sod.save_state(state_path, state)
+
+    assert (
+        sod.main(["--state", str(state_path), "poll", "--now", "10000", "--dry-run"])
+        == 0
+    )
+    assert calls == [False]
+
+    calls.clear()
+    state["baseline_at"] = 8_200.0
+    sod.save_state(state_path, state)
+
+    assert (
+        sod.main(["--state", str(state_path), "poll", "--now", "10000", "--dry-run"])
+        == 0
+    )
+    assert calls == [False, True]
+
+
+def test_old_state_timestamp_is_migrated(tmp_path: Path) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "allowlist": [],
+                "idle_since": 1234.0,
+                "baseline": {"com.example.app": 5.0},
+                "last_check_at": 1300.0,
+                "last_error_at": 0.0,
+                "rish_retry_at": 0.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    state = sod.load_state(state_path)
+
+    assert state["version"] == sod.STATE_VERSION
+    assert state["baseline_at"] == 1234.0
+    assert state["sleep_started_at"] == 1234.0
+    assert "idle_since" not in state
+
+
+def test_unreadable_state_starts_a_fresh_window(tmp_path: Path) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    state_path.write_text("{not json", encoding="utf-8")
+
+    state = sod.load_state(state_path)
+
+    assert state["baseline_at"] is None
+    assert state["baseline"] == {}
+
+
+def test_ranking_prints_screen_off_mah_per_package(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_collect(
+        args: argparse.Namespace, *, need_usage: bool
+    ) -> tuple[sod.Observation, str]:
+        return (
+            _observation(
+                usage={10450: 12.5, 10451: 1.0},
+                packages={10450: "com.example.drain", 10451: "com.example.quiet"},
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(sod, "collect_observation", fake_collect)
+
+    assert sod.main(["ranking", "--min-mah", "2"]) == 0
+
+    assert capsys.readouterr().out == "com.example.drain\t12.50\n"
