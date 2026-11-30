@@ -546,8 +546,10 @@ def collection_script(lookback_seconds: int) -> str:
         "  exit 1\n"
         "fi\n"
         "echo '##WAKE'\n"
-        f"/system/bin/logcat -d -b system -b main -s PowerManagerService:V "
-        f"-t $(( $(date +%s) - {lookback} )).000 2>/dev/null "
+        f"since=$(date -d @$(( $(date +%s) - {lookback} )) "
+        "+'%m-%d %H:%M:%S.000')\n"
+        "/system/bin/logcat -d -b system -b main -s PowerManagerService:V "
+        '-T "$since" 2>/dev/null '
         "| grep 'Waking up from' | tail -3 || true"
     )
 

@@ -43,6 +43,13 @@ def test_collection_script_uses_the_android_logcat() -> None:
     assert "READ_LOGS" in script
 
 
+def test_collection_script_passes_logcat_a_time_string() -> None:
+    script = swg.collection_script(120)
+
+    assert "date -d @$(( $(date +%s) - 120 ))" in script
+    assert '-T "$since"' in script
+
+
 def test_collect_accepts_an_empty_successful_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
