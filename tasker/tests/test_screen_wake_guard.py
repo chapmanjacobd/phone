@@ -108,6 +108,22 @@ Waking up from Dozing (reason=WAKE_REASON_PLUGGED_IN, details=PLUGGED:true)
             "user",
         ),
         (
+            swg.Wake(
+                "WAKE_REASON_UNKNOWN",
+                "android.policy:FINGERPRINT:finishCallBack:app",
+            ),
+            swg.GuardConfig(),
+            "user",
+        ),
+        (
+            swg.Wake(
+                "WAKE_REASON_UNKNOWN",
+                "android.policy:FINGERPRINT:UnlockFinishT",
+            ),
+            swg.GuardConfig(),
+            "user",
+        ),
+        (
             swg.Wake("WAKE_REASON_WAKE_KEY", "android.policy:KEY"),
             swg.GuardConfig(),
             "user",
@@ -284,6 +300,20 @@ def test_unknown_wake_is_blocked_by_default(tmp_path: Path) -> None:
 
     assert events == ["blocked|SOMETHING_NEW||screen off"]
     assert calls == ["sleep"]
+
+
+def test_vendor_fingerprint_unlock_is_allowed(tmp_path: Path) -> None:
+    state, log = _state(tmp_path)
+    wake = swg.Wake(
+        "WAKE_REASON_UNKNOWN", "android.policy:FINGERPRINT:finishCallBack:app"
+    )
+
+    events, calls = _decide(state, log, wake)
+
+    assert events == []
+    assert calls == []
+    record = json.loads(log.read_text(encoding="utf-8").strip())
+    assert record["kind"] == "user"
 
 
 def test_tasker_screen_off_cap_is_five_per_minute(tmp_path: Path) -> None:

@@ -10,9 +10,11 @@ Android records why it left doze in the system log:
       details=android.server.power:PLUGGED:true)...
 
 A power-button wake uses ``WAKE_REASON_POWER_BUTTON`` with
-``android.policy:POWER``. A camera button, fingerprint, lift, tilt, tap, or
-unfold uses its own reason. ``WAKE_REASON_APPLICATION`` is how apps, alarms,
-and shell commands wake the screen. The helper reads the newest line, allows
+``android.policy:POWER``. A camera button, lift, tilt, tap, or unfold uses its
+own reason. A fingerprint unlock may use ``WAKE_REASON_BIOMETRIC``, or the
+vendor's ``WAKE_REASON_UNKNOWN`` with ``android.policy:FINGERPRINT`` in the
+details. ``WAKE_REASON_APPLICATION`` is how apps, alarms, and shell commands
+wake the screen. The helper reads the newest line, allows
 the user reasons, allows an application wake only when the focused package is
 an alarm/call app, and sends KEYCODE_SLEEP for everything else.
 
@@ -100,6 +102,9 @@ MACHINE_REASONS = (
     "WAKE_REASON_UNFOLD_DEVICE",
     "WAKE_REASON_WAKE_MOTION",
 )
+# Some vendor fingerprint unlocks report WAKE_REASON_UNKNOWN with a fingerprint
+# detail instead of WAKE_REASON_BIOMETRIC. The user still unlocked the phone.
+USER_DETAIL_PREFIXES = ("android.policy:FINGERPRINT",)
 # Alarms and incoming calls arrive as application wakes. Keep them on by
 # default; notification wakes are already disabled by the system setting.
 APPLICATION_REASON = "WAKE_REASON_APPLICATION"
@@ -125,6 +130,9 @@ class GuardConfig:
     """Rules for deciding whether a wake was initiated by the user."""
 
     allow_reasons: frozenset[str] = field(default_factory=lambda: frozenset(USER_REASONS))
+    allow_details: frozenset[str] = field(
+        default_factory=lambda: frozenset(USER_DETAIL_PREFIXES)
+    )
     block_unknown: bool = True
     enabled: bool = True
     max_screen_offs: int = DEFAULT_MAX_SCREEN_OFFS
@@ -213,10 +221,17 @@ def classify(wake: Wake | None, config: GuardConfig) -> str:
     'machine'
     >>> classify(Wake("WAKE_REASON_APPLICATION", "PowerManagerShellCommand"), GuardConfig())
     'application'
+    >>> classify(
+    ...     Wake("WAKE_REASON_UNKNOWN", "android.policy:FINGERPRINT:finishCallBack:app"),
+    ...     GuardConfig(),
+    ... )
+    'user'
     """
     if wake is None:
         return "unreadable"
     if wake.reason in config.allow_reasons:
+        return "user"
+    if any(wake.details.startswith(prefix) for prefix in config.allow_details):
         return "user"
     if wake.reason == APPLICATION_REASON:
         return "application"
@@ -868,6 +883,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "enabled": config.enabled,
         "block_unknown": config.block_unknown,
         "allow_reasons": sorted(config.allow_reasons),
+        "allow_details": sorted(config.allow_details),
         "last_notice_at": state["last_notice_at"],
         "last_error_at": state["last_error_at"],
     }

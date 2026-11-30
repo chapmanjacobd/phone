@@ -478,11 +478,13 @@ the read goes through `rish`. After a machine wake the task sends
 `KEYCODE_SLEEP` through `rish`.
 
 Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
-key. Plugged-in, lid, unfold, tilt, gesture, motion, unknown, display group,
-dream finish, HDMI, and dock are treated as machine wakes. Application wakes
-stay on because alarms and incoming calls use them, and notification wakes are
-already disabled (`wakeup_for_keyguard_notification=0`). Always-on Display is
-off (`doze_always_on=0`).
+key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
+`android.policy:FINGERPRINT` in the details is allowed too. Plugged-in, lid,
+unfold, tilt, gesture, motion, other unknown, display group, dream finish,
+HDMI, and dock are treated as machine wakes. Application wakes stay on because
+alarms and incoming calls use them, and notification wakes are already disabled
+(`wakeup_for_keyguard_notification=0`). Always-on Display is off
+(`doze_always_on=0`).
 
 For a machine wake the task runs `wake-guard.sh sleep`, which sends
 `KEYCODE_SLEEP` through Shizuku/rish. If rish is unavailable the screen stays
@@ -532,10 +534,10 @@ python3 tasker/screen_wake_guard.py stats --json
 ```
 
 `stats` uses local ISO weeks, Monday through Sunday. It excludes power-button,
-tap, lift, camera, biometric, and other user wakes, but keeps application wakes
-because an alarm, call, or app started them. Wakes whose reason could not be
-read appear as `unreadable`, which shows how often the logcat or Shizuku read
-failed instead of a real wake cause.
+tap, lift, camera, biometric, fingerprint, and other user wakes, but keeps
+application wakes because an alarm, call, or app started them. Wakes whose
+reason could not be read appear as `unreadable`, which shows how often the
+logcat or Shizuku read failed instead of a real wake cause.
 
 The test intent runs the same local classifier with `--report` and shows the
 result. Trigger it after a wake:
