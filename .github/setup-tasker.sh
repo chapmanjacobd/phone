@@ -94,18 +94,17 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     else
         # Shizuku 13.6 removed start.sh. The starter is libshizuku.so inside
         # the installed APK; copy it to a stable path so later runs do not
-        # depend on the app's random install directory.
+        # depend on the app's random install directory. Refresh the copy after
+        # an app update, since the starter changes with the app.
         shizuku_starter=/data/local/tmp/shizuku
-        if ! adb shell test -x "$shizuku_starter"; then
-            abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
-            case "$abi" in
-                arm64-v8a) lib_dir=arm64 ;;
-                armeabi-v7a) lib_dir=arm ;;
-                *) lib_dir=$abi ;;
-            esac
-            adb shell "p=\$(pm path moe.shizuku.privileged.api | head -n1 | cut -d: -f2); cp \"\$(dirname \"\$p\")/lib/$lib_dir/libshizuku.so\" $shizuku_starter; chmod 755 $shizuku_starter" \
-                >/dev/null 2>&1 || true
-        fi
+        abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+        case "$abi" in
+            arm64-v8a) lib_dir=arm64 ;;
+            armeabi-v7a) lib_dir=arm ;;
+            *) lib_dir=$abi ;;
+        esac
+        adb shell "p=\$(pm path moe.shizuku.privileged.api | head -n1 | cut -d: -f2); cp \"\$(dirname \"\$p\")/lib/$lib_dir/libshizuku.so\" $shizuku_starter; chmod 755 $shizuku_starter" \
+            >/dev/null 2>&1 || true
         if adb shell test -x "$shizuku_starter"; then
             adb shell "$shizuku_starter" >/dev/null 2>&1 ||
                 echo "Shizuku did not start; the drain helper may fail" >&2

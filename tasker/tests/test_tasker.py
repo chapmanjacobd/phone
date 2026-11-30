@@ -362,9 +362,9 @@ def test_select_adb_serial_skips_emulator_for_phone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     identities = {
-        "phone": "dash_global\n2602BPC18G\ndash",
-        "emulator-5554": "sdk_gphone64_x86_64\nsdk_gphone64_x86_64\nemu64xa",
-        "USB123": "dash_global\n2602BPC18G\ndash",
+        "phone": "example_product\nEXAMPLE_MODEL\nexample_device",
+        "emulator-5554": "emulator_product\nEMULATOR_MODEL\nemulator_device",
+        "USB123": "example_product\nEXAMPLE_MODEL\nexample_device",
     }
     monkeypatch.setattr(tc, "_adb_device_serials", lambda: list(identities)[1:])
     monkeypatch.setattr(tc, "_phone_identity", lambda phone: identities[phone])
@@ -378,8 +378,8 @@ def test_select_adb_serial_prefers_usb_transport(
 ) -> None:
     wireless = "adb-USB123-abc._adb-tls-connect._tcp"
     monkeypatch.setattr(tc, "_adb_device_serials", lambda: ["USB123", wireless])
-    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "dash")
-    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "dash")
+    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "example_product")
+    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "example_product")
     monkeypatch.setattr(tc, "_adb_hardware_serial", lambda serial: "USB123")
 
     assert tc.select_adb_serial("phone") == "USB123"
@@ -389,8 +389,8 @@ def test_select_adb_serial_reports_ambiguous_devices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(tc, "_adb_device_serials", lambda: ["PHONE_A", "PHONE_B"])
-    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "dash")
-    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "dash")
+    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "example_product")
+    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "example_product")
     monkeypatch.setattr(tc, "_adb_hardware_serial", lambda serial: serial)
 
     with pytest.raises(SystemExit, match="--adb-serial"):
