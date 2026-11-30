@@ -291,7 +291,7 @@ def resolve_path(
         str(path),
         "conflict.txt",
         "conflict.txt",
-        gc.Options(False, False, False),
+        gc.Options(False, False),
         gc.Style(False),
     )
     return result, path
@@ -322,6 +322,132 @@ def test_preview_can_change_before_confirming(
     assert gc.main([]) == 0
 
     assert repo.file("conflict.txt").read_text() == "main\n"
+
+
+def test_default_view_is_a_diff_with_plus_and_minus(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The default view shows base→side diffs instead of the raw markers."""
+    conflict = make_conflict(
+        ["function wt\n", "lb play video -L1\n"],
+        ["function wt --wraps='lb'\n", "/home/xk/.local/bin/lb play video\n"],
+        ["function wt\n", "/home/xk/.local/bin/lb play video\n"],
+    )
+
+    gc.show(conflict, "wt.fish", 1, 1, False, True, gc.Style(False))
+    out = capsys.readouterr().out
+
+    assert "<<<<<<<" not in out
+    assert "--- base → ours ---" in out
+    assert "- /home/xk/.local/bin/lb play video" in out
+    assert "+ lb play video -L1" in out
+    assert "--- base → theirs ---" in out
+    assert "- function wt" in out
+    assert "+ function wt --wraps='lb'" in out
+
+
+def test_raw_view_keeps_the_conflict_markers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Turning the diff view off shows the original three-way markers."""
+    conflict = make_conflict(["ours\n"], ["theirs\n"], ["base\n"])
+
+    gc.show(conflict, "conflict.txt", 1, 1, False, False, gc.Style(False))
+    out = capsys.readouterr().out
+
+    assert "<<<<<<< ours" in out
+    assert "||||||| base" in out
+    assert "=======" in out
+    assert ">>>>>>> theirs" in out
+
+
+def test_d_toggles_the_raw_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pressing d switches the next rendering to the raw conflict markers."""
+    text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+
+    resolve_path(tmp_path, text, ["d", "q"], monkeypatch)
+    out = capsys.readouterr().out
+
+    assert "--- ours → theirs ---" in out
+    assert "<<<<<<< ours" in out
+
+
+def test_raw_flag_starts_in_the_raw_view(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--raw skips the diff view for the first rendering."""
+    repo = git_repo
+    conflicted_repo(repo)
+    scripted_keys(monkeypatch, ["q"], tty=False)
+
+    assert gc.main(["--raw"]) == 1
+
+    out = capsys.readouterr().out
+    assert "<<<<<<< ours" in out
+    assert "--- base" not in out
+
+
+def test_inline_segments_mark_only_the_changed_words() -> None:
+    """Word-sized segments reconstruct the lines and flag only what differs."""
+    old_parts, new_parts = gc.inline_segments("a bb c", "a xx c")
+
+    assert "".join(text for text, _ in old_parts) == "a bb c"
+    assert "".join(text for text, _ in new_parts) == "a xx c"
+    assert [text for text, changed in old_parts if changed] == ["bb"]
+    assert [text for text, changed in new_parts if changed] == ["xx"]
+
+
+def test_undo_cancels_a_preview_without_undoing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first u after a preview only clears it; the earlier choice stays."""
+    text = (
+        "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+        "middle\n"
+        "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
+    )
+
+    (_, _, left, _), path = resolve_path(
+        tmp_path, text, ["o", "", "t", "u", "o", ""], monkeypatch
+    )
+
+    assert left == 0
+    assert path.read_text() == "one\nmiddle\nthree\n"
+
+
+def test_edit_opens_the_previewed_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """e applies the preview before handing the file to the editor."""
+    text = "<<<<<<< ours\nmain\n=======\nside\n>>>>>>> theirs\n"
+    seen = {}
+
+    def fake_edit(path: str, line_no: int) -> None:
+        seen["text"] = Path(path).read_text()
+        seen["line_no"] = line_no
+
+    monkeypatch.setattr(gc, "edit_file", fake_edit)
+
+    (_, _, left, _), path = resolve_path(tmp_path, text, ["t", "e"], monkeypatch)
+
+    assert left == 0
+    assert seen == {"text": "side\n", "line_no": 1}
+    assert path.read_text() == "side\n"
+
+
+def test_no_prompt_after_the_last_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Finishing the last conflict does not stop for another confirmation."""
+    text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["o", ""], monkeypatch)
+
+    assert (resolved, left) == (1, 0)
+    assert path.read_text() == "one\n"
+    assert "resolution(s) applied" not in capsys.readouterr().out
 
 
 def test_recommended_suggestion_needs_enter_twice(
@@ -416,18 +542,22 @@ def test_quit_leaves_the_conflict_in_place(
     assert unmerged(repo, "conflict.txt")
 
 
-def test_undo_restores_the_previous_file(
-    git_repo, monkeypatch: pytest.MonkeyPatch
+def test_undo_restores_the_previous_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Undo restores the unresolved file and a later choice still applies."""
-    repo = git_repo
-    conflicted_repo(repo)
-    scripted_keys(monkeypatch, ["o", "", "u", "t", ""], tty=True)
+    """Undo restores the last resolution, and the conflict can be resolved again."""
+    text = (
+        "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+        "middle\n"
+        "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
+    )
 
-    assert gc.main([]) == 0
+    (_, _, left, _), path = resolve_path(
+        tmp_path, text, ["o", "", "u", "t", "", "t", ""], monkeypatch
+    )
 
-    assert repo.file("conflict.txt").read_text() == "side\n"
-    assert not unmerged(repo, "conflict.txt")
+    assert left == 0
+    assert path.read_text() == "two\nmiddle\nfour\n"
 
 
 def test_diff3_base_resolution(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
