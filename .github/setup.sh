@@ -39,6 +39,9 @@ pip install $(cat "$repo_root/.github/pip_installed")
 for dep in $(cat "$repo_root/.github/go_installed"); do
     go install "$dep"
 done
+for dep in $(cat "$repo_root/.github/cargo_installed"); do
+    cargo install "$dep"
+done
 
 # Restore overrides after package installation: packages write their default
 # service scripts and config files during install.
@@ -125,9 +128,18 @@ wget -nc https://f-droid.org/F-Droid.apk
 
 ln -sf $PREFIX/bin/termux-clipboard-set $PREFIX/bin/xclip
 
-rm -f storage/external-1
+# The tracked alias points at ~/.ssh/ranch. Copy the old shared-storage key
+# there once, if it is still around.
+if [ -f storage/shared/Android/SECURE/ranch ]; then
+    install -m 600 storage/shared/Android/SECURE/ranch "$HOME/.ssh/ranch"
+fi
 
-key.refresh.ssh phone
+if ! fish -c 'key.refresh.ssh phone'; then
+    echo "could not provision the phone SSH key; check that pakon is reachable" >&2
+    exit 1
+fi
+
+command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || true
 
 # Tasker configuration is tracked in tasker/tasker.xml with device secrets
 # replaced by tokens. Render it here when the untracked secrets file exists.
@@ -137,7 +149,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$repo_root/tasker/tasker.xml" ]; 
         render "$repo_root/tasker/tasker.xml" -o /storage/emulated/0/tasker-restore.xml; then
         echo "Tasker: rendered tracked config to /storage/emulated/0/tasker-restore.xml"
     else
-        echo "Tasker: no local secrets; restore a full backup manually or run .github/setup-tasker.sh from the host" >&2
+        echo "Tasker: could not render the tracked config; restore a raw backup with restore.py or copy secrets.json from private storage" >&2
     fi
 fi
 

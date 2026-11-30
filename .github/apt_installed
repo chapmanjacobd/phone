@@ -15,7 +15,6 @@ dnsutils
 duckdb
 exiftool
 expect
-eza
 fakeroot
 fd
 ffmpeg
@@ -26,10 +25,7 @@ gdal
 gdb
 gh
 git-delta
-gofumpt
-goimports
 golang
-golangci-lint
 gum
 hexyl
 htop
@@ -54,7 +50,6 @@ nushell
 openssh
 pandoc
 parallel
-pastel
 pkg-config
 poppler
 proot-distro
@@ -73,7 +68,6 @@ ripgrep
 rsync
 ruff
 rust
-sd
 socat
 sox
 sqlite
@@ -90,7 +84,6 @@ tree
 unar
 uv
 virglrenderer-android
-viu
 wget2
 which
 whois

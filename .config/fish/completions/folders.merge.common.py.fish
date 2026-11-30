@@ -6,6 +6,7 @@ complete -c folders.merge.common.py -l min-size -x -d 'Minimum folder size (e.g.
 complete -c folders.merge.common.py -l max-size -x -d 'Maximum folder size (e.g. 100MB)'
 complete -c folders.merge.common.py -l max-total-size -x -d 'Maximum total size across duplicates (e.g. 1GB)'
 complete -c folders.merge.common.py -s v -l verbose -d 'Increase logging verbosity (-v info, -vv debug)'
+complete -c folders.merge.common.py -l replace -d 'Overwrite destination files instead of skipping them'
 complete -c folders.merge.common.py -l no-pdb -d 'Exit immediately on error; never launch debugger'
 complete -c folders.merge.common.py -s T -l timeout -x -d 'Quit after N minutes'
 complete -c folders.merge.common.py -l timeout-size -l sizeout -l limit-size -x -d 'Quit after processing N bytes'

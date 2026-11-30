@@ -5,9 +5,8 @@ if not set -q TMPDIR[1]; and set -q PREFIX[1]; and test -d "$PREFIX/tmp"
     set --global --export TMPDIR "$PREFIX/tmp"
 end
 
-if not pgrep -f crond >/dev/null
-    crond
-end
+# crond is supervised by termux-services; do not start a second daemon from
+# non-interactive shells.
 
 if not status --is-interactive
     return 0
@@ -94,8 +93,6 @@ bind alt-backspace backward-kill-token
 bind alt-right nextd-or-forward-token
 bind alt-left prevd-or-backward-token
 bind alt-delete kill-token
-
-bind \e\[99\;6u fish_clipboard_copy
 
 bind \e, kill-selection backward-kill-token yank yank backward-delete-char
 
