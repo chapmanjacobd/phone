@@ -25,7 +25,9 @@
 # terminal, or with --conflicts=skip, it is skipped and the remaining commits
 # are applied. Quitting the resolver with conflicts left aborts that commit and
 # skips it too; --conflicts=stop leaves the failed commit in place instead.
-# Ctrl-C aborts any am session and stops without starting the next commit.
+# A resolution that leaves the destination as it was (the commit is already
+# applied) drops that commit and carries on. Ctrl-C aborts any am session and
+# stops without starting the next commit.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -611,10 +613,11 @@ should_open_conflicts() {
 }
 
 # Resolve the failed patch with the interactive resolver, then continue the
-# am session. Returns 0 when the commit was recorded, 2 when the resolver quit
-# with conflicts left (after aborting the am session), and 1 when something
-# else needs the user.
+# am session. Returns 0 when the commit was recorded or resolved to nothing,
+# 2 when the resolver quit with conflicts left (after aborting the am session),
+# and 1 when something else needs the user.
 resolve_conflicts() {
+    local sha=$1
     if ! have_conflicts_tool; then
         printf 'git copy: --conflicts=open needs the git conflicts command\n' >&2
         return 1
@@ -625,6 +628,22 @@ resolve_conflicts() {
             "$destination" >&2
         git -C "$destination" am --abort >/dev/null 2>&1 || true
         return 2
+    fi
+    # Resolving every conflict to the destination's side can undo the whole
+    # patch. am --continue refuses an empty result ("No changes - did you
+    # forget to use git add?"), so drop the commit instead; it was already
+    # applied. Both diffs must be empty, or the resolution was left unstaged
+    # and am should report that as before.
+    if git -C "$destination" diff --cached --quiet &&
+        git -C "$destination" diff --quiet; then
+        if ! git -C "$destination" am --skip >/dev/null 2>&1; then
+            printf 'git copy: could not skip the empty commit in %s\n' \
+                "$destination" >&2
+            return 1
+        fi
+        printf 'git copy: %s had no changes after resolving; dropped it\n' \
+            "$(git show -s --format='%h %s' "$sha")" >&2
+        return 0
     fi
     if git -C "$destination" am --continue; then
         return 0
@@ -799,7 +818,7 @@ EOF
 
     if should_open_conflicts; then
         rc=0
-        resolve_conflicts || rc=$?
+        resolve_conflicts "$sha" || rc=$?
         case $rc in
             0) return 0 ;;
             2)

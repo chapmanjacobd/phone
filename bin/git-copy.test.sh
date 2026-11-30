@@ -433,6 +433,46 @@ update other'
 [ ! -d "$(git -C "$root/conflicts-open" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-open left an am session'
 
+# Resolving a conflict back to the destination's version can leave the whole
+# patch empty. am --continue refuses that ("No changes"), so git copy drops the
+# commit instead of stopping, and later commits still apply.
+oursbin=$root/oursbin
+mkdir -p "$oursbin"
+cat >"$oursbin/git-conflicts" <<'EOF'
+#!/bin/sh
+git checkout --ours -- . 2>/dev/null || true
+git add -A
+EOF
+chmod +x "$oursbin/git-conflicts"
+printf 'header\n    long\nbody\n' >"$src/empty-resolve"
+git -C "$src" add empty-resolve
+git -C "$src" commit -qm 'add empty-resolve'
+printf "header2\n    long\nbody\n" >"$src/empty-resolve"
+git -C "$src" commit -qam 'change the empty-resolve header'
+empty_resolve=$(git -C "$src" rev-parse HEAD)
+printf 'later\n' >"$src/empty-later"
+git -C "$src" add empty-later
+git -C "$src" commit -qm 'add empty-later'
+empty_later=$(git -C "$src" rev-parse HEAD)
+new_dst_file empty-resolve empty-resolve "$(printf 'header2\n    short\nbody')"
+if ! out=$(env PATH="$oursbin:$PATH" git copy --missing=skip --conflicts=open \
+    "$empty_resolve" "$empty_later" "$root/empty-resolve" 2>&1); then
+    fail "empty-resolve failed: $out"
+fi
+want='base
+add empty-resolve
+add empty-later'
+[ "$(subjects "$root/empty-resolve")" = "$want" ] ||
+    fail "empty-resolve subjects: $(subjects "$root/empty-resolve")"
+[ -e "$root/empty-resolve/empty-later" ] ||
+    fail 'empty-resolve did not copy the commit after the empty one'
+[ ! -d "$(git -C "$root/empty-resolve" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'empty-resolve left an am session'
+case $out in
+    *'had no changes after resolving'*) ;;
+    *) fail "empty-resolve did not report the dropped commit: $out" ;;
+esac
+
 # Quitting git conflicts with conflicts left aborts that commit and skips it,
 # rather than leaving an am session behind, and later commits still apply.
 noopbin=$root/noopbin
