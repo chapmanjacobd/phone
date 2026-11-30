@@ -402,8 +402,8 @@ which is the same estimate the battery settings page shows, instead of adding
 another CPU sampler.
 
 When the display turns off, the arm profile records a baseline. The 15-minute
-check waits until the baseline is at least 30 minutes old, then compares the
-current estimates with it. Third-party apps that added at least 5 mAh are
+check skips the helper while the screen is on, then waits until the baseline is
+at least 30 minutes old before comparing the current estimates with it. Third-party apps that added at least 5 mAh are
 force-stopped, highest first, at most three per check. The baseline then moves
 forward, so the next check only sees new drain, and the notification reports
 the interval that delta covers, for example `12.4 mAh in 31m`. Android can

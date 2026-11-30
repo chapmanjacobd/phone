@@ -383,6 +383,11 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     timeout = termux.find("Int[@sr='arg3']")
     assert timeout is not None
     assert timeout.get("val") == "60"
+    screen_off = termux.find("ConditionList/Condition")
+    assert screen_off is not None
+    assert screen_off.findtext("lhs") == "%SCREEN"
+    assert screen_off.findtext("op") == "0"
+    assert screen_off.findtext("rhs") == "off"
 
     notify = next(
         action
@@ -391,6 +396,7 @@ def test_screen_off_drain_profiles_and_tasks() -> None:
     )
     assert notify.findtext("Str[@sr='arg0']") == "Screen-off drain"
     assert notify.findtext("Str[@sr='arg1']") == "%stdout"
+    assert notify.find("ConditionList/Condition/lhs").text == "%SCREEN"
     notify_condition = next(
         action
         for action in poll.findall("Action")

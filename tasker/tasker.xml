@@ -3390,6 +3390,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
 			<Int sr="arg3" val="60"/>
 			<Int sr="arg4" val="1"/>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%SCREEN</lhs>
+					<op>0</op>
+					<rhs>off</rhs>
+				</Condition>
+			</ConditionList>
 		</Action>
 		<Action sr="act1" ve="7">
 			<code>37</code>
@@ -3421,6 +3428,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg7" val="0"/>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%SCREEN</lhs>
+					<op>0</op>
+					<rhs>off</rhs>
+				</Condition>
+			</ConditionList>
 		</Action>
 		<Action sr="act3" ve="7">
 			<code>38</code>
