@@ -199,7 +199,7 @@ The task runs `.shortcuts/tasks/google-home.sh`, which force-stops Google Home
 and opens `googlehome://automations` through `rish`. Restarting the app avoids
 leaving a routine settings webview in front of the list.
 
-The `%SUNRISE_DATE` guard records the date the page was opened, not the date
+The `%SUNRISE_DATE` guard records the date the helper succeeded, not the date
 the tile was tapped. That keeps the 15-minute ticks from reopening the app all
 morning; if you miss it, clear `%SUNRISE_DATE` and the next tick will open the
 page again. The profile and task are hidden from the Running Tasks

@@ -530,7 +530,9 @@ def test_sunrise_google_home_profile_and_tasks() -> None:
     assert [action.findtext("code") for action in actions] == [
         "37",
         "1256900802",
+        "37",
         "547",
+        "38",
         "38",
     ]
     condition = actions[0].find("ConditionList/Condition")
@@ -544,8 +546,13 @@ def test_sunrise_google_home_profile_and_tasks() -> None:
         "/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh"
     )
     assert values.findtext("com.termux.execute.arguments") == "<null>"
-    assert actions[2].findtext("Str[@sr='arg0']") == "%SUNRISE_DATE"
-    assert actions[2].findtext("Str[@sr='arg1']") == "%DATE"
+    result = actions[2].find("ConditionList/Condition")
+    assert result is not None
+    assert result.findtext("lhs") == "%result"
+    assert result.findtext("op") == "0"
+    assert result.findtext("rhs") == "0"
+    assert actions[3].findtext("Str[@sr='arg0']") == "%SUNRISE_DATE"
+    assert actions[3].findtext("Str[@sr='arg1']") == "%DATE"
 
     test_profile = profiles["Sunrise Google Home Test"]
     assert (
