@@ -96,11 +96,6 @@ else
 fi
 
 check_merge () {
-	if ! git merge-tree -h 2>&1 | grep -q -- '--write-tree'; then
-		printf '\nMerge: cannot check, git is too old for merge-tree --write-tree\n'
-		return 0
-	fi
-
 	local output rc
 	if output=$(git merge-tree --write-tree --name-only --no-messages HEAD "$target" 2>&1); then
 		rc=0
