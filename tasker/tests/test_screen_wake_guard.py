@@ -489,6 +489,47 @@ def test_disabled_guard_does_nothing(tmp_path: Path) -> None:
     assert not log.exists()
 
 
+def test_cli_classify_honors_a_disabled_guard(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = swg.new_state()
+    state["enabled"] = False
+    state_path = tmp_path / "wake-guard.json"
+    swg.save_state(state_path, state)
+    log_path = tmp_path / "wake-reasons.jsonl"
+    monkeypatch.setattr(
+        "sys.stdin",
+        type(
+            "FakeStdin",
+            (),
+            {
+                "read": lambda self: (
+                    "PowerManagerService: Waking up from Dozing "
+                    "(reason=WAKE_REASON_PLUGGED_IN, "
+                    "details=android.server.power:PLUGGED:true)..."
+                )
+            },
+        )(),
+    )
+
+    result = swg.main(
+        [
+            "--state",
+            str(state_path),
+            "--log",
+            str(log_path),
+            "classify",
+            "--stdin",
+        ]
+    )
+
+    assert result == 0
+    assert capsys.readouterr().out == ""
+    assert not log_path.exists()
+
+
 def test_cli_classify_stdin_blocks_plugged_in(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

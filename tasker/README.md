@@ -11,7 +11,14 @@ tasker/secrets.json
 ```
 
 The first `capture` or `sanitize` creates this file with mode `600`. Never
-commit it.
+commit it. It must contain the versioned `{"version": 1, "values": {...}}`
+form; an older plain mapping is rejected.
+
+To bootstrap on a phone that already has a Tasker backup, run
+`capture --no-refresh`. It reads the existing backup without needing the
+backup-action UUID and creates `secrets.json` from it. A completely fresh
+phone needs a raw backup to `sanitize`, or a copy of `secrets.json` from
+private storage; `capture` cannot create the first secrets file by itself.
 
 The secrets file also holds the random UUID action names for the backup and
 full-restore intents. Keeping those out of the tracked XML means other apps
@@ -181,7 +188,9 @@ profile owns the reset.
 
 The tasks use Tasker's `Custom Setting` action with the global setting, so they
 do not need Termux, `rish`, or Shizuku. `.github/setup-tasker.sh` grants
-`WRITE_SECURE_SETTINGS`, which the action needs.
+`WRITE_SECURE_SETTINGS` and installs the `Tasker Settings` helper app. Current
+Tasker versions on Android 14+ delegate `Custom Setting` to that helper; without
+it the action fails with `Can't run Custom Setting with Tasker Settings`.
 
 Inspect the result with:
 
@@ -426,7 +435,8 @@ the interval that delta covers, for example `12.4 mAh in 31m`. Android can
 defer the 15-minute tick in deep doze; the helper uses the real screen-off
 duration from `dumpsys power`, so it acts at the next wake instead of
 restarting the wait. If a build does not expose per-state estimates, the poll
-prints an `error` line and stops nothing.
+prints an `error` line and stops nothing. The task clears `%stdout` before the
+plugin action so a quiet poll does not post a literal `%stdout` notification.
 
 `am force-stop` needs Shizuku and `rish`
 just like the airplane-mode action. `.github/setup-tasker.sh` adds Shizuku,
@@ -804,9 +814,12 @@ adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
   phone's current config is not overwritten until the bootstrap restore is
   deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
-  it grants Tasker's restricted permissions and Termux's `READ_LOGS`, starts
-  Shizuku for the screen-off drain, and imports the tracked project or adds
-  missing profiles and tasks.
+  it grants Tasker's restricted permissions and Termux's `READ_LOGS`, installs
+  the `Tasker Settings` helper (or uses `TASKER_SETTINGS_APK`), starts Shizuku
+  for the screen-off drain, and imports the tracked project or adds missing
+  profiles and tasks. The add-missing path runs over SSH because it reads the
+  Termux-private backup; without SSH the helper imports the whole project over
+  adb instead.
 
 ## Adding a new kind of secret
 

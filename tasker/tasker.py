@@ -150,7 +150,7 @@ def load_secrets(path: Path) -> dict[str, str]:
     Parameters
     ----------
     path
-        JSON file. Both ``{"values": {...}}`` and a plain mapping are accepted.
+        Versioned JSON file with a ``values`` object.
 
     Returns
     -------
@@ -160,9 +160,16 @@ def load_secrets(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
-    values = data.get("values", data) if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    version = data.get("version")
+    if version != SECRETS_VERSION:
+        raise ValueError(
+            f"{path}: expected secrets version {SECRETS_VERSION}, got {version!r}"
+        )
+    values = data.get("values")
     if not isinstance(values, dict):
-        raise TypeError(f"{path}: expected a JSON object")
+        raise ValueError(f"{path}: expected a JSON object under 'values'")
     return {str(k): str(v) for k, v in values.items()}
 
 
@@ -171,10 +178,13 @@ def save_secrets(path: Path, values: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
     payload = {"version": SECRETS_VERSION, "values": dict(sorted(values.items()))}
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    path.chmod(0o600)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, delete=False
+    ) as handle:
+        handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        temporary = Path(handle.name)
+    temporary.chmod(0o600)
+    os.replace(temporary, path)
 
 
 def secret_value(values: dict[str, str], token: str) -> str:
@@ -206,17 +216,6 @@ def secret_value(values: dict[str, str], token: str) -> str:
     if not value:
         raise SystemExit(f"missing {token} in secrets")
     return value
-
-
-def secret_action(values: dict[str, str], token: str) -> str:
-    """Return a Tasker intent action stored under *token*.
-
-    Examples
-    --------
-    >>> secret_action({"{{TASKER_RESTORE_ACTION}}": "abc"}, "{{TASKER_RESTORE_ACTION}}")
-    'abc'
-    """
-    return secret_value(values, token)
 
 
 def shared_temp_path(values: dict[str, str], token: str, kind: str) -> str:
@@ -730,7 +729,7 @@ def trigger_backup(args: argparse.Namespace) -> None:
     values = load_secrets(args.secrets)
     broadcast(
         args.phone,
-        secret_action(values, BACKUP_ACTION_TOKEN),
+        secret_value(values, BACKUP_ACTION_TOKEN),
         transport=args.transport,
         adb_serial=args.adb_serial,
     )
@@ -748,12 +747,13 @@ def pull_backup(args: argparse.Namespace) -> str:
             adb_serial=args.adb_serial,
         )
     finally:
-        remove_remote(
-            args.phone,
-            shared_temp_path(values, BACKUP_TEMP_ID_TOKEN, "backup"),
-            transport=args.transport,
-            adb_serial=args.adb_serial,
-        )
+        if BACKUP_TEMP_ID_TOKEN in values:
+            remove_remote(
+                args.phone,
+                shared_temp_path(values, BACKUP_TEMP_ID_TOKEN, "backup"),
+                transport=args.transport,
+                adb_serial=args.adb_serial,
+            )
     if not args.keep_backup:
         remove_remote(
             args.phone,
@@ -776,9 +776,9 @@ def cmd_capture(args: argparse.Namespace) -> int:
     raw = fresh_pull(args)
     sanitized, values = redact(raw, load_secrets(args.secrets))
     assert_clean(sanitized)
+    save_secrets(args.secrets, values)
     args.tracked.parent.mkdir(parents=True, exist_ok=True)
     args.tracked.write_text(sanitized, encoding="utf-8")
-    save_secrets(args.secrets, values)
     print(f"wrote {args.tracked} ({len(values)} secret values in {args.secrets})")
     return 0
 
@@ -788,8 +788,8 @@ def cmd_sanitize(args: argparse.Namespace) -> int:
     raw = Path(args.input).read_text(encoding="utf-8")
     sanitized, values = redact(raw, load_secrets(args.secrets))
     assert_clean(sanitized)
-    Path(args.output).write_text(sanitized, encoding="utf-8")
     save_secrets(args.secrets, values)
+    Path(args.output).write_text(sanitized, encoding="utf-8")
     print(f"wrote {args.output} ({len(values)} secret values in {args.secrets})")
     return 0
 
@@ -843,12 +843,13 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cleanup_restore(args: argparse.Namespace) -> None:
     """Remove the rendered restore file and its shared-storage handoff."""
     values = load_secrets(args.secrets)
-    remove_remote(
-        args.phone,
-        shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore"),
-        transport=args.transport,
-        adb_serial=args.adb_serial,
-    )
+    if RESTORE_TEMP_ID_TOKEN in values:
+        remove_remote(
+            args.phone,
+            shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore"),
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
     remove_remote(
         args.phone,
         args.restore_remote,
@@ -874,7 +875,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     )
     broadcast(
         args.phone,
-        secret_action(values, RESTORE_ACTION_TOKEN),
+        secret_value(values, RESTORE_ACTION_TOKEN),
         transport=args.transport,
         adb_serial=args.adb_serial,
     )
@@ -1214,7 +1215,11 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (MissingSecretsError, ValueError, OSError) as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

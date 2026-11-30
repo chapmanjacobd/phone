@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import re
 import shlex
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -73,6 +74,74 @@ def test_render_round_trips() -> None:
 def test_render_reports_missing_tokens() -> None:
     with pytest.raises(tc.MissingSecretsError, match=r"\{\{BT_MAC_9\}\}"):
         tc.render("{{BT_MAC_9}}", {})
+
+
+def test_main_reports_missing_tokens_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n'
+        '<Task sr="task1"><nme>{{BT_MAC_1}}</nme></Task>\n'
+        "</TaskerData>\n",
+        encoding="utf-8",
+    )
+
+    result = tc.main(
+        [
+            "--secrets",
+            str(tmp_path / "missing.json"),
+            "--tracked",
+            str(tracked),
+            "render",
+            str(tracked),
+            "-o",
+            str(tmp_path / "out.xml"),
+        ]
+    )
+
+    assert result == 2
+    assert "missing values for" in capsys.readouterr().err
+
+
+def test_save_secrets_is_private_and_versioned(tmp_path: Path) -> None:
+    path = tmp_path / "secrets.json"
+
+    tc.save_secrets(path, {"{{BT_MAC_1}}": "AA:BB:CC:DD:EE:FF"})
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert tc.load_secrets(path) == {"{{BT_MAC_1}}": "AA:BB:CC:DD:EE:FF"}
+    assert [item.name for item in tmp_path.iterdir()] == ["secrets.json"]
+
+
+def test_load_secrets_rejects_unversioned_files(tmp_path: Path) -> None:
+    path = tmp_path / "secrets.json"
+    path.write_text('{"values": {}}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="version"):
+        tc.load_secrets(path)
+
+
+def test_pull_backup_skips_the_shared_cleanup_without_its_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(tc, "pull", lambda *_args, **_kwargs: "raw")
+    monkeypatch.setattr(
+        tc, "remove_remote", lambda _phone, remote, **_kwargs: calls.append(remote)
+    )
+
+    args = argparse.Namespace(
+        secrets=tmp_path / "missing.json",
+        phone="phone",
+        remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
+        transport="ssh",
+        adb_serial=None,
+        keep_backup=False,
+    )
+
+    assert tc.pull_backup(args) == "raw"
+    assert calls == [args.remote]
 
 
 def test_render_can_allow_missing_tokens() -> None:
@@ -577,6 +646,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     assert task.findtext("showinnot") == "false"
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
+        "549",
         "1256900802",
         "547",
         "37",
@@ -587,7 +657,7 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
         "38",
     ]
 
-    classify = actions[0]
+    classify = actions[1]
     vals = classify.find("Bundle/Vals")
     assert vals is not None
     assert vals.findtext("com.termux.execute.arguments") == (
@@ -599,36 +669,37 @@ def test_screen_wake_guard_profiles_and_tasks() -> None:
     )
     assert vals.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
 
-    assert actions[1].findtext("Str[@sr='arg0']") == "%wake_decision"
-    assert actions[1].findtext("Str[@sr='arg1']") == "%stdout"
-    assert actions[2].findtext("ConditionList/Condition/lhs") == "%wake_decision"
-    assert actions[2].findtext("ConditionList/Condition/op") == "4"
-    assert actions[2].findtext("ConditionList/Condition/rhs") == "^block"
-    assert actions[3].find("Int[@sr='arg0']").get("val") == "0"
-    assert actions[3].find("Int[@sr='arg1']").get("val") == "1"
+    assert actions[2].findtext("Str[@sr='arg0']") == "%wake_decision"
+    assert actions[2].findtext("Str[@sr='arg1']") == "%stdout"
+    assert actions[3].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[3].findtext("ConditionList/Condition/op") == "4"
+    assert actions[3].findtext("ConditionList/Condition/rhs") == "^block"
+    assert actions[4].find("Int[@sr='arg0']").get("val") == "0"
+    assert actions[4].find("Int[@sr='arg1']").get("val") == "1"
 
-    assert actions[5].findtext("ConditionList/Condition/lhs") == "%wake_decision"
-    assert actions[5].findtext("ConditionList/Condition/op") == "4"
-    notify = actions[6]
+    assert actions[6].findtext("ConditionList/Condition/lhs") == "%wake_decision"
+    assert actions[6].findtext("ConditionList/Condition/op") == "4"
+    notify = actions[7]
     assert notify.findtext("Str[@sr='arg0']") == "Screen wake guard"
     assert notify.findtext("Str[@sr='arg1']") == "%wake_decision"
 
     test_task = tasks["Screen Wake Guard Test"]
     test_actions = _actions_in_order(test_task)
     assert [action.findtext("code") for action in test_actions] == [
+        "549",
         "1256900802",
         "37",
         "523",
         "38",
     ]
-    test_vals = test_actions[0].find("Bundle/Vals")
+    test_vals = test_actions[1].find("Bundle/Vals")
     assert test_vals is not None
     assert test_vals.findtext("com.termux.execute.arguments") == (
         "classify --local --report"
     )
-    assert test_actions[1].findtext("ConditionList/Condition/lhs") == "%stdout"
-    assert test_actions[1].findtext("ConditionList/Condition/op") == "4"
-    assert test_actions[2].findtext("Str[@sr='arg1']") == "%stdout"
+    assert test_actions[2].findtext("ConditionList/Condition/lhs") == "%stdout"
+    assert test_actions[2].findtext("ConditionList/Condition/op") == "4"
+    assert test_actions[3].findtext("Str[@sr='arg1']") == "%stdout"
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
@@ -1320,6 +1391,7 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
     assert task.findtext("showinnot") == "false"
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
+        "549",
         "1256900802",
         "37",
         "877",
@@ -1329,7 +1401,7 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
         "38",
     ]
 
-    helper = actions[0].find("Bundle/Vals")
+    helper = actions[1].find("Bundle/Vals")
     assert helper is not None
     assert helper.findtext("com.termux.execute.arguments") == "check --uptime %UPS"
     assert helper.findtext("com.termux.tasker.extra.EXECUTABLE") == (
@@ -1337,13 +1409,13 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
     )
     assert helper.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
 
-    shizuku_missing = actions[1].find("ConditionList/Condition")
+    shizuku_missing = actions[2].find("ConditionList/Condition")
     assert shizuku_missing is not None
     assert shizuku_missing.findtext("lhs") == "%result"
     assert shizuku_missing.findtext("op") == "0"
     assert shizuku_missing.findtext("rhs") == "2"
 
-    updater = actions[2]
+    updater = actions[3]
     assert updater.findtext("Str[@sr='arg0']") == "android.intent.action.MAIN"
     assert updater.findtext("Str[@sr='arg7']") == "com.google.android.gms"
     assert updater.findtext("Str[@sr='arg8']") == (
@@ -1351,13 +1423,13 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
     )
     assert updater.find("Int[@sr='arg9']").get("val") == "1"
 
-    failure = actions[4].find("ConditionList/Condition")
+    failure = actions[5].find("ConditionList/Condition")
     assert failure is not None
     assert failure.findtext("lhs") == "%stdout"
     assert failure.findtext("op") == "4"
     assert failure.findtext("rhs") == "^error"
-    assert actions[5].findtext("Str[@sr='arg0']") == "Reboot if due"
-    assert actions[5].findtext("Str[@sr='arg1']") == "%stdout"
+    assert actions[6].findtext("Str[@sr='arg0']") == "Reboot if due"
+    assert actions[6].findtext("Str[@sr='arg1']") == "%stdout"
 
     test_profile = profiles["Reboot If Due Test"]
     assert (
@@ -1365,7 +1437,10 @@ def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:
         == "com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST"
     )
     test_task = tasks["Reboot If Due Test"]
-    test_vals = test_task.find("Action/Bundle/Vals")
+    test_vals = next(
+        action for action in test_task.findall("Action")
+        if action.findtext("code") == "1256900802"
+    ).find("Bundle/Vals")
     assert test_vals is not None
     assert test_vals.findtext("com.termux.execute.arguments") == (
         "check --dry-run --uptime %UPS"
@@ -1458,28 +1533,29 @@ def test_tailnet_watchdog_runs_every_five_minutes_and_notifies_on_errors() -> No
     assert task.findtext("showinnot") == "false"
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
+        "549",
         "1256900802",
         "37",
         "523",
         "38",
     ]
 
-    helper = actions[0].find("Bundle/Vals")
+    helper = actions[1].find("Bundle/Vals")
     assert helper is not None
     assert helper.findtext("com.termux.execute.arguments") == "check"
     assert helper.findtext("com.termux.tasker.extra.EXECUTABLE") == (
         "/data/data/com.termux/files/home/.shortcuts/tasks/tailnet-watchdog.sh"
     )
     assert helper.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
-    assert actions[0].find("Int[@sr='arg3']").get("val") == "90"
+    assert actions[1].find("Int[@sr='arg3']").get("val") == "90"
 
-    error = actions[1].find("ConditionList/Condition")
+    error = actions[2].find("ConditionList/Condition")
     assert error is not None
     assert error.findtext("lhs") == "%stdout"
     assert error.findtext("op") == "4"
     assert error.findtext("rhs") == "error"
-    assert actions[2].findtext("Str[@sr='arg0']") == "Tailnet watchdog"
-    assert actions[2].findtext("Str[@sr='arg1']") == "%stdout"
+    assert actions[3].findtext("Str[@sr='arg0']") == "Tailnet watchdog"
+    assert actions[3].findtext("Str[@sr='arg1']") == "%stdout"
 
     test_profile = profiles["Tailnet Watchdog Test"]
     assert (
@@ -1487,7 +1563,10 @@ def test_tailnet_watchdog_runs_every_five_minutes_and_notifies_on_errors() -> No
         == "com.chapmanjacobd.phone.TAILNET_WATCHDOG_TEST"
     )
     test_task = tasks["Tailnet Watchdog Test"]
-    test_vals = test_task.find("Action/Bundle/Vals")
+    test_vals = next(
+        action for action in test_task.findall("Action")
+        if action.findtext("code") == "1256900802"
+    ).find("Bundle/Vals")
     assert test_vals is not None
     assert test_vals.findtext("com.termux.execute.arguments") == "check --dry-run"
 

@@ -3451,6 +3451,13 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -3509,17 +3516,17 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>\S</rhs>
+					<rhs>^(?!%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Screen-off drain</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -3547,7 +3554,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -3559,6 +3566,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -3610,17 +3624,17 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="60"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>\S</rhs>
+					<rhs>^(?!%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Screen-off drain test</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -3641,7 +3655,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -3675,6 +3689,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -3726,7 +3747,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="25"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>547</code>
 			<Str sr="arg0" ve="3">%wake_decision</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -3736,7 +3757,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg5" val="3"/>
 			<Int sr="arg6" val="0"/>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
@@ -3746,25 +3767,25 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>248</code>
 			<Int sr="arg0" val="0"/>
 			<Int sr="arg1" val="1"/>
 		</Action>
-		<Action sr="act4" ve="7">
+		<Action sr="act5" ve="7">
 			<code>38</code>
 		</Action>
-		<Action sr="act5" ve="7">
+		<Action sr="act6" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%wake_decision</lhs>
 					<op>4</op>
-					<rhs>\S</rhs>
+					<rhs>^(?!%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act6" ve="7">
+		<Action sr="act7" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Screen wake guard</Str>
 			<Str sr="arg1" ve="3">%wake_decision</Str>
@@ -3785,7 +3806,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
 		</Action>
-		<Action sr="act7" ve="7">
+		<Action sr="act8" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -3797,6 +3818,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -3848,17 +3876,17 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="25"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
 					<lhs>%stdout</lhs>
 					<op>4</op>
-					<rhs>\S</rhs>
+					<rhs>^(?!%stdout$)\S</rhs>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Screen wake guard test</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -3879,7 +3907,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -3976,6 +4004,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -4027,7 +4062,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="60"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
@@ -4037,7 +4072,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>877</code>
 			<Str sr="arg0" ve="3">android.intent.action.MAIN</Str>
 			<Int sr="arg1" val="0"/>
@@ -4050,10 +4085,10 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Str sr="arg8" ve="3">com.google.android.gms.update.SystemUpdateActivity</Str>
 			<Int sr="arg9" val="1"/>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
-		<Action sr="act4" ve="7">
+		<Action sr="act5" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
@@ -4063,7 +4098,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act5" ve="7">
+		<Action sr="act6" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Reboot if due</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -4084,7 +4119,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
 		</Action>
-		<Action sr="act6" ve="7">
+		<Action sr="act7" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -4096,6 +4131,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -4147,7 +4189,17 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="60"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%stdout</lhs>
+					<op>4</op>
+					<rhs>^(?!%stdout$)\S</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Reboot if due test</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -4167,6 +4219,9 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg7" val="0"/>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>38</code>
 		</Action>
 	</Task>
 	<Task sr="task93">
@@ -4261,6 +4316,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -4312,7 +4374,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="90"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
 			<code>37</code>
 			<ConditionList sr="if">
 				<Condition sr="c0" ve="3">
@@ -4322,7 +4384,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 				</Condition>
 			</ConditionList>
 		</Action>
-		<Action sr="act2" ve="7">
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Tailnet watchdog</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -4343,7 +4405,7 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
 		</Action>
-		<Action sr="act3" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
@@ -4355,6 +4417,13 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		<pri>6</pri>
 		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
+			<code>549</code>
+			<Str sr="arg0" ve="3">%stdout</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -4406,7 +4475,17 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg3" val="90"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act1" ve="7">
+		<Action sr="act2" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%stdout</lhs>
+					<op>4</op>
+					<rhs>^(?!%stdout$)\S</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act3" ve="7">
 			<code>523</code>
 			<Str sr="arg0" ve="3">Tailnet watchdog test</Str>
 			<Str sr="arg1" ve="3">%stdout</Str>
@@ -4426,6 +4505,9 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Int sr="arg7" val="0"/>
 			<Int sr="arg8" val="0"/>
 			<Str sr="arg9" ve="3"/>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>38</code>
 		</Action>
 	</Task>
 </TaskerData>

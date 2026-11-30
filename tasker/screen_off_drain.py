@@ -347,13 +347,6 @@ def load_state(path: Path) -> dict[str, object]:
     state = new_state()
     state.update(data)
     state["version"] = STATE_VERSION
-    if "baseline_at" not in data:
-        # Version 1 kept one timestamp for the screen-off start and the
-        # baseline, which was recorded at the first poll of the window.
-        state["baseline_at"] = data.get("idle_since")
-        state["sleep_started_at"] = data.get("idle_since")
-    state.pop("idle_since", None)
-    state.pop("last_poll", None)
     if not isinstance(state.get("allowlist"), list):
         state["allowlist"] = []
     baseline_values = state.get("baseline")
@@ -823,7 +816,7 @@ def collect_observation(
         else None
     )
     charging = parse_charging(sections.get("BATTERY", ""))
-    if not need_usage and (charging or screen_off is None):
+    if not need_usage:
         return (
             Observation(
                 screen_off_seconds=screen_off,
@@ -897,7 +890,8 @@ def cmd_poll(args: argparse.Namespace) -> int:
         if args.shell is None:
             state["rish_retry_at"] = now + DEFAULT_RISH_RETRY_SECONDS
         event = error_event(state, now, diagnostic or "no Android shell data")
-        save_state(args.state, state)
+        if not args.dry_run:
+            save_state(args.state, state)
         if event:
             print(event)
         return 0

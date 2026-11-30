@@ -779,7 +779,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_history(args: argparse.Namespace) -> int:
     """Print the most recent wake records."""
-    if not args.log.exists():
+    if not args.log.exists() or args.count <= 0:
         return 0
     lines = args.log.read_text(encoding="utf-8").splitlines()
     for line in lines[-args.count :]:
@@ -840,6 +840,8 @@ def cmd_classify(args: argparse.Namespace) -> int:
         text = ""
     wake = parse_wake(text)
     config = guard_config(state)
+    if not config.enabled:
+        return 0
     kind = classify(wake, config)
     reason = wake.reason if wake else "unreadable"
     details = wake.details if wake else ""

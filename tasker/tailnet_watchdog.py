@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -47,7 +48,7 @@ from pathlib import Path
 
 LOGGER = logging.getLogger("tailnet_watchdog")
 
-DEFAULT_TAILNET_IP = "100.114.32.4"
+DEFAULT_TAILNET_IP = os.environ.get("TAILNET_IP", "100.114.32.4")
 DEFAULT_PORT = 8022
 DEFAULT_WAIT = 20.0
 DEFAULT_PROBE_TIMEOUT = 2.0
@@ -85,7 +86,10 @@ def tailnet_up(ip: str, text: str) -> bool:
     >>> tailnet_up("100.114.32.4", "inet 100.114.32.4 netmask 255.255.255.255")
     True
     """
-    return any(f"inet {ip}" in line for line in text.splitlines())
+    pattern = re.compile(rf"(?<![\d.]){re.escape(ip)}(?![\d.])")
+    return any(
+        "inet " in line and pattern.search(line) for line in text.splitlines()
+    )
 
 
 def port_open(host: str, port: int, timeout: float = DEFAULT_PROBE_TIMEOUT) -> bool:

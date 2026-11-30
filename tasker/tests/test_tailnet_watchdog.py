@@ -36,6 +36,7 @@ def test_tailnet_up_reads_the_tailscale_address() -> None:
 
     assert tnw.tailnet_up("100.114.32.4", text)
     assert not tnw.tailnet_up("100.114.32.5", text)
+    assert not tnw.tailnet_up("100.114.32.4", "        inet 100.114.32.40  netmask 255.255.255.0")
 
 
 def test_port_open_closes_the_probe_connection(

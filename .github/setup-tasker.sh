@@ -8,6 +8,8 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
 cd "$repo_root" || exit 1
 
 tasker_package=net.dinglisch.android.taskerm
+tasker_settings_package=com.joaomgcd.taskersettings
+tasker_settings_url=https://github.com/joaomgcd/TaskerSettings/releases/download/2.0.0/Tasker.Settings.2.0.0.apk
 
 if ! command -v adb >/dev/null 2>&1; then
     echo "adb is required; install android-tools and enable USB debugging" >&2
@@ -16,7 +18,9 @@ fi
 
 # adb refuses every command when both the USB and wireless debugging transports
 # are listed. Prefer the USB device unless the caller picks one explicitly.
-adb_serial=${ADB_SERIAL:-}
+# Accept the older ADB_SERIAL spelling as well, but pass ANDROID_SERIAL to
+# tasker.py so the shell and Python choose the same device.
+adb_serial=${ANDROID_SERIAL:-${ADB_SERIAL:-}}
 if [[ -z "$adb_serial" ]]; then
     adb_serial=$(adb devices | awk 'NR > 1 && $2 == "device" && $1 !~ /_adb-tls-connect/ {print $1; exit}')
     if [[ -z "$adb_serial" ]]; then
@@ -27,6 +31,7 @@ if [[ -z "$adb_serial" ]]; then
     echo "no adb device; connect the phone and enable USB debugging" >&2
     exit 1
 fi
+export ANDROID_SERIAL=$adb_serial
 adb() { command adb -s "$adb_serial" "$@"; }
 
 adb wait-for-device
@@ -41,6 +46,42 @@ fi
 # buttons and for settings that are otherwise blocked on modern Android.
 adb shell pm grant "$tasker_package" android.permission.SET_MEDIA_KEY_LISTENER 2>/dev/null || true
 adb shell pm grant "$tasker_package" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+# Termux:Tasker needs this grant to run commands and return %stdout/%stderr.
+adb shell pm grant "$tasker_package" com.termux.permission.RUN_COMMAND 2>/dev/null || true
+
+# Android 14+ and current Tasker versions delegate Custom Setting to the
+# Tasker Settings helper app. Without it those actions fail with
+# "Can't run Custom Setting with Tasker Settings".
+if ! adb shell pm list packages "$tasker_settings_package" | grep -q "package:$tasker_settings_package"; then
+    tasker_settings_apk=${TASKER_SETTINGS_APK:-}
+    tasker_settings_tmp=
+    if [[ -z $tasker_settings_apk ]]; then
+        tasker_settings_tmp=$(mktemp "${TMPDIR:-/tmp}/Tasker.Settings.XXXXXX.apk")
+        tasker_settings_apk=$tasker_settings_tmp
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "$tasker_settings_url" -o "$tasker_settings_apk" || tasker_settings_apk=
+        elif command -v wget >/dev/null 2>&1; then
+            wget -qO "$tasker_settings_apk" "$tasker_settings_url" || tasker_settings_apk=
+        else
+            tasker_settings_apk=
+        fi
+    fi
+    if [[ -n $tasker_settings_apk ]]; then
+        adb install -r --bypass-low-target-sdk-block "$tasker_settings_apk" >/dev/null ||
+            echo "could not install Tasker Settings; Custom Setting actions will fail" >&2
+    else
+        echo "Tasker Settings is not installed and could not be downloaded" >&2
+        echo "Set TASKER_SETTINGS_APK or install it from https://github.com/joaomgcd/TaskerSettings/releases" >&2
+    fi
+    if [[ -n $tasker_settings_tmp ]]; then
+        rm -f "$tasker_settings_tmp"
+    fi
+fi
+if adb shell pm list packages "$tasker_settings_package" | grep -q "package:$tasker_settings_package"; then
+    adb shell pm grant "$tasker_settings_package" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+    adb shell pm grant "$tasker_settings_package" android.permission.WRITE_SETTINGS 2>/dev/null || true
+    adb shell dumpsys deviceidle whitelist +"$tasker_settings_package" >/dev/null 2>&1 || true
+fi
 
 # The screen-wake guard reads PowerManagerService from the system log buffer as
 # Termux. READ_LOGS is grantable over adb and makes the local shell sufficient;
@@ -115,11 +156,15 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     fi
 fi
 
-# On a fresh install, import the whole tracked project. On an already
-# configured phone, only import profiles and tasks that are missing: Tasker
-# refuses to import a name that already exists.
-if adb shell test -f /storage/emulated/0/tasker.xml; then
-    python3 tasker/tasker.py --transport adb add-new
+# On an already configured phone, only import profiles and tasks that are
+# missing because Tasker refuses to import a name that already exists. That
+# path reads the Termux-private backup, so it needs SSH. Without SSH, import
+# the whole project over adb instead.
+if ssh -o BatchMode=yes -o ConnectTimeout=2 phone true 2>/dev/null; then
+    if ! python3 tasker/tasker.py --transport ssh --adb-serial "$adb_serial" add-new; then
+        echo "add-new failed; importing the whole project over adb instead" >&2
+        python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" push
+    fi
 else
-    python3 tasker/tasker.py --transport adb push
+    python3 tasker/tasker.py --transport adb --adb-serial "$adb_serial" push
 fi

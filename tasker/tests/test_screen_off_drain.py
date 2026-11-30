@@ -680,6 +680,44 @@ def test_incomplete_usage_data_is_an_error_not_a_baseline_reset() -> None:
     assert events[0].startswith("error|android|collector|")
 
 
+def test_collect_observation_skips_usage_for_a_cheap_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fake_collect(script: str, **_kwargs) -> tuple[str, str]:
+        calls.append("usage" if "##USAGE" in script else "state")
+        return (
+            "##POWER\nmWakefulness=Asleep\nmLastSleepTime=1 (600000 ms ago)\n"
+            "##BATTERY\nAC powered: false\n",
+            "",
+        )
+
+    monkeypatch.setattr(sod, "collect", fake_collect)
+    args = sod.build_parser().parse_args(["poll", "--shell", "sh -c"])
+
+    observation, diagnostic = sod.collect_observation(args, need_usage=False)
+
+    assert calls == ["state"]
+    assert diagnostic == ""
+    assert observation is not None
+    assert observation.sampled is False
+
+
+def test_dry_run_collector_failure_does_not_write_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    monkeypatch.setattr(sod, "collect", lambda *_args, **_kwargs: ("", "boom"))
+
+    result = sod.main(
+        ["--state", str(state_path), "poll", "--dry-run", "--now", "1000"]
+    )
+
+    assert result == 0
+    assert not state_path.exists()
+
+
 def test_collect_observation_rejects_data_without_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -757,31 +795,6 @@ def test_cmd_poll_samples_usage_only_when_the_window_is_due(
         == 0
     )
     assert calls == [False, True]
-
-
-def test_old_state_timestamp_is_migrated(tmp_path: Path) -> None:
-    state_path = tmp_path / "screen-off-drain.json"
-    state_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "allowlist": [],
-                "idle_since": 1234.0,
-                "baseline": {"com.example.app": 5.0},
-                "last_check_at": 1300.0,
-                "last_error_at": 0.0,
-                "rish_retry_at": 0.0,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    state = sod.load_state(state_path)
-
-    assert state["version"] == sod.STATE_VERSION
-    assert state["baseline_at"] == 1234.0
-    assert state["sleep_started_at"] == 1234.0
-    assert "idle_since" not in state
 
 
 def test_unreadable_state_starts_a_fresh_window(tmp_path: Path) -> None:
