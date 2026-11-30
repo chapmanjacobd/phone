@@ -155,6 +155,16 @@ abbr -a ltc --function _abbr_ltc
 
 abbr 4DIRS --set-cursor=! "$(string join \n -- 'for dir in */' 'cd $dir' '!' 'cd ..' 'end')"
 
+# fish 4 embeds its stock functions, so zoxide 0.9.8 can no longer read
+# $__fish_data_dir/functions/cd.fish from `zoxide init fish`. Seed the copy it
+# expects from the embedded definition. zoxide >= 0.10.0 does this itself.
+if not functions -q __zoxide_cd_internal
+    if status list-files functions/cd.fish &>/dev/null
+        status get-file functions/cd.fish | string replace --regex -- '^function cd\s' 'function __zoxide_cd_internal ' | source
+    else
+        string replace --regex -- '^function cd\s' 'function __zoxide_cd_internal ' <$__fish_data_dir/functions/cd.fish | source
+    end
+end
 zoxide init fish | source
 # Add the worktree fallback used by `z <repo> <branch>`.
 source $__fish_config_dir/functions/z.fish
