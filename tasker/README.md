@@ -364,7 +364,8 @@ cleanup do not flash a task entry.
 
 The tracked config contains:
 
-- Profile `Battery Protection` (Power connected, every 5 minutes)
+- Profile `Battery Protection` (Power connected)
+- Profile `Battery Protection Morning` (06:00-07:00)
 - Task `Battery Protection Check` (sets the 80% cap or full charge)
 - Profile `Battery Protection Unplugged` (Power disconnected)
 - Task `Battery Protection Cap` (restores the 80% cap)
@@ -373,12 +374,14 @@ The tracked config contains:
 The phone's Battery protection mode is stored in the secure setting
 `security_pc_secure_protect_mode_key`: `0` is Charge fully, `1` is Intelligent
 charging, and `2` is Battery protection, which stops charging at 80%. The
-automation keeps the 80% cap while charging, then switches to Charge fully from
-06:00 to 07:00 so the battery tops up to 100% during the last hour before the
-morning routine. Disconnecting the charger restores the cap. Change the `%TIME`
-bounds in `Battery Protection Check` to match a different wake time.
+Power-connected profile runs the check once when charging starts. The morning
+profile sets Charge fully at 06:00 and restores the cap at 07:00, so the battery
+tops up to 100% during the last hour before the morning routine. Disconnecting
+the charger restores the cap. Change the `%TIME` bounds in
+`Battery Protection Check` and the morning profile to match a different wake
+time.
 
-Trigger the check without waiting for the next five-minute tick:
+Trigger the check without waiting for the morning window:
 
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST

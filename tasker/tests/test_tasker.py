@@ -1045,6 +1045,37 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
     assert profile.findtext("id") in project.findtext("pids", "").split(",")
 
 
+def test_battery_protection_checks_on_power_and_morning_window() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+
+    daily = profiles["Battery Protection"]
+    assert daily.findtext("flags") == "11"
+    assert daily.find("Time") is None
+    power = daily.find("State[@sr='con0']")
+    assert power is not None
+    assert power.findtext("code") == "10"
+    assert power.find("Int[@sr='arg0']").get("val") == "0"
+
+    morning = profiles["Battery Protection Morning"]
+    assert morning.findtext("flags") == "11"
+    assert morning.findtext("mid0") == "78"
+    assert morning.findtext("mid1") == "79"
+    window = morning.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(
+        window.findtext(part) for part in ("fh", "fm", "th", "tm")
+    ) == ("6", "0", "7", "0")
+
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+    for name in ("Battery Protection Check", "Battery Protection Cap"):
+        assert tasks[name].findtext("showinnot") == "false"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert "92" in project.findtext("pids", "").split(",")
+
+
 @pytest.mark.parametrize(
     ("profile_name", "task_names"),
     [
@@ -1059,7 +1090,7 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
         ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),
         (
-            "Battery Protection",
+            "Battery Protection Morning",
             ("Battery Protection Check", "Battery Protection Cap"),
         ),
         ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
