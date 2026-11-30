@@ -39,6 +39,13 @@ replaces secrets, writes `tasker/tasker.xml`, updates `tasker/secrets.json`,
 and deletes the rendered backup from the phone. Pass `--keep-backup` to leave
 the rendered file in place.
 
+Tasker also exports a `<Variable>` record for each global that currently holds
+a value. Those are runtime state, not configuration: date guards and last-run
+markers change constantly, and Tasker does not export the same set every time.
+`capture`, `diff`, `apply`, and `sanitize` drop the records, so the tracked file
+only describes profiles, scenes, and tasks. The actions still refer to the
+variables by name and recreate them on the phone.
+
 To sanitize a local copy instead:
 
 ```sh

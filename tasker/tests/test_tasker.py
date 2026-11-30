@@ -80,6 +80,61 @@ def test_render_can_allow_missing_tokens() -> None:
     assert tc.render("{{BT_MAC_9}}", {}, allow_missing=True) == "{{BT_MAC_9}}"
 
 
+def test_redact_drops_runtime_variables() -> None:
+    raw = (
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n'
+        '\t<Task sr="task1">\n'
+        "\t\t<nme>Morning Restore</nme>\n"
+        "\t</Task>\n"
+        '\t<Variable sr="vars0">\n'
+        "\t\t<n>%MORNING_DATE</n>\n"
+        "\t\t<v>11-29-26</v>\n"
+        "\t</Variable>\n"
+        "</TaskerData>\n"
+    )
+
+    sanitized, values = tc.redact(raw, {})
+
+    assert sanitized == (
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n'
+        '\t<Task sr="task1">\n'
+        "\t\t<nme>Morning Restore</nme>\n"
+        "\t</Task>\n"
+        "</TaskerData>\n"
+    )
+    assert values == {}
+
+
+def test_diff_ignores_runtime_variables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n'
+        '\t<Task sr="task1">\n'
+        "\t\t<nme>Morning Restore</nme>\n"
+        "\t</Task>\n"
+        "</TaskerData>\n",
+        encoding="utf-8",
+    )
+    raw_backup = tracked.read_text(encoding="utf-8").replace(
+        "</TaskerData>\n",
+        '\t<Variable sr="vars0">\n'
+        "\t\t<n>%MORNING_DATE</n>\n"
+        "\t\t<v>11-30-26</v>\n"
+        "\t</Variable>\n"
+        "</TaskerData>\n",
+    )
+    monkeypatch.setattr(tc, "fresh_pull", lambda args: raw_backup)
+
+    args = argparse.Namespace(
+        secrets=tmp_path / "secrets.json",
+        tracked=tracked,
+        phone="phone",
+        remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
+    )
+
+    assert tc.cmd_diff(args) == 0
+
+
 def test_assert_clean_rejects_mac() -> None:
     with pytest.raises(SystemExit):
         tc.assert_clean("still here: AA:BB:CC:DD:EE:FF")

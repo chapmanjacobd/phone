@@ -119,6 +119,15 @@ MUST_REDACT = {
     "UUID",
 }
 
+# Tasker writes a <Variable> record for each global variable that currently has
+# a value. The set and the values change while the phone runs, so they are
+# runtime state rather than configuration and are dropped before comparison.
+RUNTIME_VARIABLE_RE = re.compile(
+    r"\n[ \t]*<Variable\b[^>]*/>"  # self-closing form
+    r"|\n[ \t]*<Variable\b[^>]*>.*?</Variable>",
+    re.DOTALL,
+)
+
 
 class MissingSecretsError(RuntimeError):
     """Raised when the tracked XML refers to a token with no local value."""
@@ -242,8 +251,27 @@ def _next_token(kind: str, values: dict[str, str]) -> str:
     return f"{{{{{kind}_{max(numbers, default=0) + 1}}}}}"
 
 
+def strip_runtime_variables(text: str) -> str:
+    """Remove Tasker's global-variable records from a data backup.
+
+    Tasker persists the globals that currently hold a value. Date guards and
+    last-run markers change constantly, and the exported set is not stable, so
+    tracking them would make every ``capture`` and ``diff`` noisy. Profiles,
+    scenes, and tasks still reference the variables by name.
+
+    Examples
+    --------
+    >>> strip_runtime_variables('<TaskerData>\\n\\t<Variable sr="vars0">\\n\\t\\t<n>%DATE</n>\\n\\t</Variable>\\n</TaskerData>\\n')
+    '<TaskerData>\\n</TaskerData>\\n'
+    """
+    return RUNTIME_VARIABLE_RE.sub("", text)
+
+
 def redact(text: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
     """Replace secrets in *text* with stable tokens.
+
+    Runtime variables are dropped first so their values are never recorded as
+    secrets and the sanitized backup only describes configuration.
 
     Parameters
     ----------
@@ -257,6 +285,7 @@ def redact(text: str, values: dict[str, str]) -> tuple[str, dict[str, str]]:
     tuple[str, dict[str, str]]
         Sanitized text and an updated mapping.
     """
+    text = strip_runtime_variables(text)
     updated = dict(values)
     reverse = {value: token for token, value in updated.items()}
 
