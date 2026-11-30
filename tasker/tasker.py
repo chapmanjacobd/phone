@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -462,15 +463,129 @@ def _run(command: Iterable[str], *, input_text: str | None = None) -> str:
     return result.stdout
 
 
-def pull(phone: str, remote: str, *, transport: str = "ssh") -> str:
+IDENTITY_PROPERTIES = (
+    "ro.product.name",
+    "ro.product.model",
+    "ro.product.device",
+)
+
+
+def _adb_device_serials() -> list[str]:
+    """Return the serials of connected, ready adb devices."""
+    output = _run(["adb", "devices"])
+    serials: list[str] = []
+    for line in output.splitlines()[1:]:
+        if "\t" in line:
+            serial, state = line.split("\t", 1)
+        else:
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            serial, state = " ".join(parts[:-1]), parts[-1]
+        if state.strip() == "device":
+            serials.append(serial)
+    return serials
+
+
+def _phone_identity(phone: str) -> str:
+    """Return the product identity of the SSH phone, if it is reachable."""
+    command = "; ".join(f"getprop {prop}" for prop in IDENTITY_PROPERTIES)
+    try:
+        return _run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", phone, command]
+        ).strip()
+    except SystemExit:
+        return ""
+
+
+def _adb_identity(serial: str) -> str:
+    """Return the product identity of one adb device."""
+    command = "; ".join(f"getprop {prop}" for prop in IDENTITY_PROPERTIES)
+    try:
+        return _run(["adb", "-s", serial, "shell", command]).strip()
+    except SystemExit:
+        return ""
+
+
+def _adb_hardware_serial(serial: str) -> str:
+    """Return the hardware serial reported by one adb transport."""
+    try:
+        return _run(["adb", "-s", serial, "shell", "getprop", "ro.serialno"]).strip()
+    except SystemExit:
+        return ""
+
+
+def _is_wireless_adb_serial(serial: str) -> bool:
+    """Return whether *serial* identifies a wireless adb transport."""
+    return ":" in serial or "_adb-tls-connect._tcp" in serial
+
+
+def select_adb_serial(phone: str, serial: str | None = None) -> str:
+    """Return the adb device to use for *phone*.
+
+    An explicit *serial* wins. Otherwise a lone ready device is used. With
+    several devices, the SSH phone's product identity selects its adb
+    transport; duplicate transports to the same phone prefer USB. Raises
+    SystemExit with a ``--adb-serial`` hint when the choice stays ambiguous.
+    """
+    if serial:
+        return serial
+    devices = _adb_device_serials()
+    if not devices:
+        raise SystemExit("adb: no devices connected")
+    if len(devices) == 1:
+        return devices[0]
+
+    identity = _phone_identity(phone)
+    matches = [
+        device for device in devices if identity and _adb_identity(device) == identity
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        hardware_serials = {_adb_hardware_serial(device) for device in matches}
+        hardware_serials.discard("")
+        if len(hardware_serials) == 1:
+            usb = [d for d in matches if not _is_wireless_adb_serial(d)]
+            return usb[0] if usb else matches[0]
+
+    physical = [device for device in devices if not device.startswith("emulator-")]
+    if len(physical) == 1:
+        return physical[0]
+
+    raise SystemExit(
+        f"adb: cannot choose between devices {', '.join(devices)}; "
+        "pass --adb-serial or set ANDROID_SERIAL"
+    )
+
+
+def _adb(phone: str, serial: str | None, *args: str) -> str:
+    """Run an adb command against the device that belongs to *phone*."""
+    return _run(["adb", "-s", select_adb_serial(phone, serial), *args])
+
+
+def pull(
+    phone: str,
+    remote: str,
+    *,
+    transport: str = "ssh",
+    adb_serial: str | None = None,
+) -> str:
     """Read the current Tasker backup from the phone."""
     check_private_remote(remote, transport)
     if transport == "adb":
-        return _run(["adb", "shell", "cat", remote])
+        return _adb(phone, adb_serial, "shell", "cat", remote)
     return _run(["ssh", phone, "cat", remote])
 
 
-def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
+def upload(
+    phone: str,
+    remote: str,
+    text: str,
+    *,
+    transport: str,
+    adb_serial: str | None = None,
+) -> None:
     """Write text to the phone, using SSH or ADB."""
     check_private_remote(remote, transport)
     if transport == "adb":
@@ -478,7 +593,7 @@ def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
             handle.write(text)
             local = handle.name
         try:
-            _run(["adb", "push", local, remote])
+            _adb(phone, adb_serial, "push", local, remote)
         finally:
             Path(local).unlink(missing_ok=True)
         return
@@ -493,16 +608,17 @@ def upload(phone: str, remote: str, text: str, *, transport: str) -> None:
     )
 
 
-def _adb_ui_xml() -> str:
+def _adb_ui_xml(phone: str, adb_serial: str | None) -> str:
     """Return the current ADB UI hierarchy."""
-    _run(["adb", "shell", "uiautomator", "dump", "/sdcard/window.xml"])
-    return _run(["adb", "shell", "cat", "/sdcard/window.xml"])
+    _adb(phone, adb_serial, "shell", "uiautomator", "dump", "/sdcard/window.xml")
+    return _adb(phone, adb_serial, "shell", "cat", "/sdcard/window.xml")
 
 
-def _adb_confirm_import() -> None:
+def _adb_confirm_import(phone: str, adb_serial: str | None) -> None:
     """Tap through Tasker's import confirmation dialogs over ADB."""
+    serial = select_adb_serial(phone, adb_serial)
     for _ in range(8):
-        ui = _adb_ui_xml()
+        ui = _adb_ui_xml(phone, serial)
         if "Import Data" not in ui and "Are you sure" not in ui:
             return
         for label in ("YES", "OK", "ALLOW"):
@@ -513,15 +629,14 @@ def _adb_confirm_import() -> None:
             if match is None:
                 continue
             left, top, right, bottom = map(int, match.groups())
-            _run(
-                [
-                    "adb",
-                    "shell",
-                    "input",
-                    "tap",
-                    str((left + right) // 2),
-                    str((top + bottom) // 2),
-                ]
+            _adb(
+                phone,
+                serial,
+                "shell",
+                "input",
+                "tap",
+                str((left + right) // 2),
+                str((top + bottom) // 2),
             )
             time.sleep(0.5)
             break
@@ -529,7 +644,13 @@ def _adb_confirm_import() -> None:
             return
 
 
-def remove_remote(phone: str, remote: str, *, transport: str) -> None:
+def remove_remote(
+    phone: str,
+    remote: str,
+    *,
+    transport: str,
+    adb_serial: str | None = None,
+) -> None:
     """Delete a temporary file from the phone.
 
     Tasker creates the shared-storage handoff files, and Android 16 scoped
@@ -539,7 +660,7 @@ def remove_remote(phone: str, remote: str, *, transport: str) -> None:
     """
     check_private_remote(remote, transport)
     if transport == "adb":
-        _run(["adb", "shell", "rm", "-f", remote])
+        _adb(phone, adb_serial, "shell", "rm", "-f", remote)
         return
     try:
         _run(["ssh", phone, f"rm -f {shlex.quote(remote)}"])
@@ -550,13 +671,19 @@ def remove_remote(phone: str, remote: str, *, transport: str) -> None:
             f"warning: ssh could not remove {remote}; retrying with adb",
             file=sys.stderr,
         )
-        _run(["adb", "shell", "rm", "-f", remote])
+        _adb(phone, adb_serial, "shell", "rm", "-f", remote)
 
 
-def broadcast(phone: str, action: str, *, transport: str) -> None:
+def broadcast(
+    phone: str,
+    action: str,
+    *,
+    transport: str,
+    adb_serial: str | None = None,
+) -> None:
     """Send a Tasker intent action to the phone."""
     if transport == "adb":
-        _run(["adb", "shell", "am", "broadcast", "--user", "0", "-a", action])
+        _adb(phone, adb_serial, "shell", "am", "broadcast", "--user", "0", "-a", action)
     else:
         _run(
             [
@@ -572,7 +699,13 @@ def broadcast(phone: str, action: str, *, transport: str) -> None:
         )
 
 
-def import_xml(phone: str, remote: str, *, transport: str) -> None:
+def import_xml(
+    phone: str,
+    remote: str,
+    *,
+    transport: str,
+    adb_serial: str | None = None,
+) -> None:
     """Ask Tasker's exported import activity to load an XML file."""
     args = [
         "start",
@@ -586,8 +719,8 @@ def import_xml(phone: str, remote: str, *, transport: str) -> None:
         IMPORT_ACTIVITY,
     ]
     if transport == "adb":
-        _run(["adb", "shell", "am", *args])
-        _adb_confirm_import()
+        _adb(phone, adb_serial, "shell", "am", *args)
+        _adb_confirm_import(phone, adb_serial)
     else:
         _run(["ssh", phone, "am", *args])
 
@@ -599,6 +732,7 @@ def trigger_backup(args: argparse.Namespace) -> None:
         args.phone,
         secret_action(values, BACKUP_ACTION_TOKEN),
         transport=args.transport,
+        adb_serial=args.adb_serial,
     )
     time.sleep(args.wait)
 
@@ -607,15 +741,26 @@ def pull_backup(args: argparse.Namespace) -> str:
     """Read the Termux-home backup and remove the handoff files."""
     values = load_secrets(args.secrets)
     try:
-        raw = pull(args.phone, args.remote, transport=args.transport)
+        raw = pull(
+            args.phone,
+            args.remote,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
     finally:
         remove_remote(
             args.phone,
             shared_temp_path(values, BACKUP_TEMP_ID_TOKEN, "backup"),
             transport=args.transport,
+            adb_serial=args.adb_serial,
         )
     if not args.keep_backup:
-        remove_remote(args.phone, args.remote, transport=args.transport)
+        remove_remote(
+            args.phone,
+            args.remote,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
     return raw
 
 
@@ -702,8 +847,14 @@ def cleanup_restore(args: argparse.Namespace) -> None:
         args.phone,
         shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore"),
         transport=args.transport,
+        adb_serial=args.adb_serial,
     )
-    remove_remote(args.phone, args.restore_remote, transport=args.transport)
+    remove_remote(
+        args.phone,
+        args.restore_remote,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
@@ -714,11 +865,18 @@ def cmd_apply(args: argparse.Namespace) -> int:
         values,
         allow_missing=args.allow_missing,
     )
-    upload(args.phone, args.restore_remote, rendered, transport=args.transport)
+    upload(
+        args.phone,
+        args.restore_remote,
+        rendered,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
     broadcast(
         args.phone,
         secret_action(values, RESTORE_ACTION_TOKEN),
         transport=args.transport,
+        adb_serial=args.adb_serial,
     )
     print(f"restore triggered; waiting {args.wait:g}s")
     time.sleep(args.wait)
@@ -824,8 +982,14 @@ def cmd_add_new(args: argparse.Namespace) -> int:
                 remote,
                 local.read_text(encoding="utf-8"),
                 transport=args.transport,
+                adb_serial=args.adb_serial,
             )
-            import_xml(args.phone, remote, transport=args.transport)
+            import_xml(
+                args.phone,
+                remote,
+                transport=args.transport,
+                adb_serial=args.adb_serial,
+            )
             imported.append(f"profile {name!r}")
 
         referenced = {
@@ -849,12 +1013,23 @@ def cmd_add_new(args: argparse.Namespace) -> int:
                 remote,
                 local.read_text(encoding="utf-8"),
                 transport=args.transport,
+                adb_serial=args.adb_serial,
             )
-            import_xml(args.phone, remote, transport=args.transport)
+            import_xml(
+                args.phone,
+                remote,
+                transport=args.transport,
+                adb_serial=args.adb_serial,
+            )
             imported.append(f"task {name!r}")
     finally:
         for remote in remote_files:
-            remove_remote(args.phone, remote, transport=args.transport)
+            remove_remote(
+                args.phone,
+                remote,
+                transport=args.transport,
+                adb_serial=args.adb_serial,
+            )
         for path in tempdir.iterdir():
             path.unlink(missing_ok=True)
         tempdir.rmdir()
@@ -870,18 +1045,35 @@ def cmd_push(args: argparse.Namespace) -> int:
         text, load_secrets(args.secrets), allow_missing=args.allow_missing
     )
     if args.full:
-        upload(args.phone, args.restore_remote, rendered, transport=args.transport)
+        upload(
+            args.phone,
+            args.restore_remote,
+            rendered,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
         print(
             f"uploaded {args.restore_remote}; run `tasker.py apply` "
             "to trigger the UUID restore"
         )
         return 0
     project = project_xml(rendered, args.name)
-    upload(args.phone, args.project_remote, project, transport=args.transport)
+    upload(
+        args.phone,
+        args.project_remote,
+        project,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
     if args.no_import:
         print(f"uploaded {args.project_remote}")
         return 0
-    import_xml(args.phone, args.project_remote, transport=args.transport)
+    import_xml(
+        args.phone,
+        args.project_remote,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
     print(f"imported {args.project_remote}")
     return 0
 
@@ -928,6 +1120,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("ssh", "adb"),
         default="ssh",
         help="how to reach the phone",
+    )
+    parser.add_argument(
+        "--adb-serial",
+        default=os.environ.get("ANDROID_SERIAL"),
+        help="adb device serial when several devices are connected "
+        "(default: $ANDROID_SERIAL)",
     )
     parser.add_argument(
         "--allow-missing",

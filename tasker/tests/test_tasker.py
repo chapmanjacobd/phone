@@ -285,6 +285,7 @@ def test_apply_uploads_broadcasts_and_verifies(
         remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
         restore_remote="/data/data/com.termux/files/home/.local/state/tasker/restore.xml",
         transport="ssh",
+        adb_serial=None,
         allow_missing=False,
         wait=0,
         no_verify=False,
@@ -319,6 +320,102 @@ def test_adb_rejects_termux_private_path() -> None:
             "/data/data/com.termux/files/home/.local/state/tasker/backup.xml", "adb"
         )
     tc.check_private_remote("/storage/emulated/0/tasker.xml", "adb")
+
+
+def test_adb_device_serials_parses_ready_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = (
+        "List of devices attached\n"
+        "USB123\tdevice\n"
+        "adb-USB123-abc (2)._adb-tls-connect._tcp\tdevice\n"
+        "OFFLINE\tunauthorized\n"
+        "\n"
+    )
+    monkeypatch.setattr(tc, "_run", lambda command: output)
+
+    assert tc._adb_device_serials() == [
+        "USB123",
+        "adb-USB123-abc (2)._adb-tls-connect._tcp",
+    ]
+
+
+def test_select_adb_serial_honors_configured_serial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        tc, "_run", lambda *args, **kwargs: pytest.fail("unexpected adb call")
+    )
+
+    assert tc.select_adb_serial("phone", "USB123") == "USB123"
+
+
+def test_select_adb_serial_uses_only_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "_adb_device_serials", lambda: ["USB123"])
+
+    assert tc.select_adb_serial("phone") == "USB123"
+
+
+def test_select_adb_serial_skips_emulator_for_phone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identities = {
+        "phone": "dash_global\n2602BPC18G\ndash",
+        "emulator-5554": "sdk_gphone64_x86_64\nsdk_gphone64_x86_64\nemu64xa",
+        "USB123": "dash_global\n2602BPC18G\ndash",
+    }
+    monkeypatch.setattr(tc, "_adb_device_serials", lambda: list(identities)[1:])
+    monkeypatch.setattr(tc, "_phone_identity", lambda phone: identities[phone])
+    monkeypatch.setattr(tc, "_adb_identity", lambda serial: identities[serial])
+
+    assert tc.select_adb_serial("phone") == "USB123"
+
+
+def test_select_adb_serial_prefers_usb_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wireless = "adb-USB123-abc._adb-tls-connect._tcp"
+    monkeypatch.setattr(tc, "_adb_device_serials", lambda: ["USB123", wireless])
+    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "dash")
+    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "dash")
+    monkeypatch.setattr(tc, "_adb_hardware_serial", lambda serial: "USB123")
+
+    assert tc.select_adb_serial("phone") == "USB123"
+
+
+def test_select_adb_serial_reports_ambiguous_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "_adb_device_serials", lambda: ["PHONE_A", "PHONE_B"])
+    monkeypatch.setattr(tc, "_phone_identity", lambda phone: "dash")
+    monkeypatch.setattr(tc, "_adb_identity", lambda serial: "dash")
+    monkeypatch.setattr(tc, "_adb_hardware_serial", lambda serial: serial)
+
+    with pytest.raises(SystemExit, match="--adb-serial"):
+        tc.select_adb_serial("phone")
+
+
+def test_remove_remote_falls_back_to_selected_adb_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote = "/storage/emulated/0/tasker-restore-abc.xml"
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> str:
+        commands.append(list(command))
+        if command[0] == "ssh":
+            raise SystemExit("permission denied")
+        if command == ["adb", "devices"]:
+            return "List of devices attached\nUSB123\tdevice\n"
+        return ""
+
+    monkeypatch.setattr(tc, "_run", fake_run)
+
+    tc.remove_remote("phone", remote, transport="ssh")
+
+    assert ["adb", "-s", "USB123", "shell", "rm", "-f", remote] in commands
 
 
 def test_tasker_shortcut_executables_exist() -> None:

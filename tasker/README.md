@@ -88,6 +88,12 @@ wait after triggering a Tasker action (default 5 seconds).
 need the default `--transport ssh`. `push` still works over adb because project
 imports use shared storage.
 
+Termux cannot unlink Tasker-owned handoff files on shared storage because of
+Android scoped storage, so SSH cleanup falls back to adb. When several adb
+devices are connected, the fallback matches the SSH phone by product identity
+and prefers its USB transport. Use `--adb-serial` or `ANDROID_SERIAL` to choose
+a device explicitly (for example, `--adb-serial emulator-5554`).
+
 ## Tests
 
 The tests check that every fish command and `.shortcuts` executable referenced
