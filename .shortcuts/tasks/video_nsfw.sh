@@ -4,4 +4,4 @@
 # lb play video ~/lb/tax.db -u 'play_count, duration desc' -L1 --player termux-open
 
 test -n "$argv"; or set argv "."
-open (video.random $argv ~/sync/porn/video/)
+termux-open (video.random $argv ~/sync/porn/video/)

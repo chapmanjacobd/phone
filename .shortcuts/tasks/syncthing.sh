@@ -64,7 +64,14 @@ find $INT/ -empty -type d -delete 2>/dev/null
 # as "unavailable media"; a recursive scan also removes those stale rows.
 termux-media-scan -r $INT
 
-cd ~/mc && git add .
-git commit -m wip
-git pull
-git push
+if test -d ~/mc
+    cd ~/mc; or exit 1
+    git add .
+    if not git diff --cached --quiet
+        git commit -m wip; or exit 1
+    end
+    git pull; or exit 1
+    git push; or exit 1
+else
+    echo "skip git: ~/mc is missing" >&2
+end
