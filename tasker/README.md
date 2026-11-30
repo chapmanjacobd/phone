@@ -98,10 +98,12 @@ configuration with `apply`. The probe reads Tasker's registered broadcast
 filters from `dumpsys`, so it does not need Tasker's external access setting.
 
 The backup and restore triggers, and the `am broadcast` test commands below,
-do need Tasker's **Preferences → Misc → Allow External Access** setting. When
-it is off, Tasker shows an “External Access Denied” notification instead of
-running the profile. This is the Tasker app's own setting, not a permission on
-the Tasker Settings helper APK.
+are ordinary broadcasts delivered to `Intent Received` profiles. They do not
+need Tasker's **Preferences → Misc → Allow External Access** setting; this
+phone has that setting off and the triggers work. That setting gates apps that
+invoke a named Tasker task through Tasker's external API. An “External Access
+Denied” notification therefore comes from some other app using that API, not
+from these broadcasts and not from the Tasker Settings helper APK.
 
 `diff` and `capture` trigger a fresh backup by default and delete
 it afterward; use `--keep-backup` to inspect it. `--wait` controls how long to
@@ -840,7 +842,8 @@ adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
   deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
   it grants Tasker's restricted permissions and Termux's `READ_LOGS`, installs
-  the `Tasker Settings` helper (or uses `TASKER_SETTINGS_APK`), starts Shizuku
+  the `Tasker Settings` helper (or uses `TASKER_SETTINGS_APK`) for the
+  `Custom Setting` actions, starts Shizuku
   for the screen-off drain, and imports the tracked project or adds missing
   profiles and tasks. The add-missing path runs over SSH because it reads the
   Termux-private backup; without SSH the helper imports the whole project over
