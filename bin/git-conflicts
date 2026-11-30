@@ -503,6 +503,13 @@ def is_unmerged(root, rel):
     return bool(r.stdout)
 
 
+def head_note(root, rel):
+    """Note when a resolution leaves the path exactly as HEAD has it."""
+    if git(["diff", "--quiet", "HEAD", "--", rel], root).returncode == 0:
+        return " (matches HEAD; the resolution changes nothing)"
+    return ""
+
+
 def stage(root, rel):
     r = git(["add", "--", rel], root)
     if r.returncode != 0:
@@ -700,16 +707,22 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         return resolved, False, len(remaining), False
     if not had_conflicts:
         if opts.stage and is_unmerged(root, rel) and stage(root, rel):
-            print(f"{style.bold(display)}: no conflict markers, staged")
+            print(
+                f"{style.bold(display)}: no conflict markers, staged"
+                f"{head_note(root, rel)}"
+            )
             return resolved, False, 0, True
         print(f"{style.bold(display)}: no conflict markers")
         return resolved, False, 0, False
     if opts.stage and is_unmerged(root, rel):
         if stage(root, rel):
-            print(f"{style.bold(display)}: resolved and staged")
+            print(f"{style.bold(display)}: resolved and staged{head_note(root, rel)}")
             return resolved, False, 0, True
         return resolved, False, 0, False
-    print(f"{style.bold(display)}: resolved{' (not staged)' if not opts.stage else ''}")
+    print(
+        f"{style.bold(display)}: resolved"
+        f"{' (not staged)' if not opts.stage else ''}{head_note(root, rel)}"
+    )
     return resolved, False, 0, False
 
 
