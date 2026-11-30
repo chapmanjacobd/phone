@@ -656,6 +656,19 @@ find_basis() {
     return 0
 }
 
+# Print what the catch-up applies to the path: the change from the version the
+# destination has to the version the consumer's parent expects.
+print_catch_up_diff() {
+    local basis=$1 consumer=$2 path=$3 out
+    out=$(git --no-pager diff --no-color --no-ext-diff \
+        "$basis" "$consumer^" -- "$path") || return 0
+    [[ -n $out ]] || return 0
+    printf '\nCatching up changes %s from %s to the parent of %s:\n' \
+        "$path" "$(git show -s --format=%h "$basis")" \
+        "$(git show -s --format=%h "$consumer")" >&2
+    printf '%s\n' "$out" >&2
+}
+
 # Print the commits that would carry a path from the basis to the consumer's
 # parent, with the paths each would copy under the current filters. The
 # simulated file set lets --exists see files added by an earlier commit in the
@@ -889,6 +902,7 @@ resolve_dependency() {
     printf 'The destination matches %s; catching up would copy:\n' \
         "$(git show -s --format='%h %s' "$basis")" >&2
     preview_gap_commits "$consumer" "$path" "$basis"
+    print_catch_up_diff "$basis" "$consumer" "$path"
 
     case $missing in
         skip)

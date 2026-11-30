@@ -562,6 +562,14 @@ case $out in
     *'catchup v2'*) ;;
     *) fail "catchup-include did not preview the gap commit: $out" ;;
 esac
+case $out in
+    *'Catching up changes catchup'*) ;;
+    *) fail "catchup-include did not print the catch-up diff header: $out" ;;
+esac
+case $out in
+    *-two*+TWO*) ;;
+    *) fail "catchup-include did not print the catch-up diff: $out" ;;
+esac
 
 # A missing file with intermediate changes is caught up through them, not just
 # created at its first version.
