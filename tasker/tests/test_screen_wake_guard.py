@@ -44,6 +44,8 @@ def test_collection_script_uses_the_android_logcat() -> None:
     assert "WakeUpreason" in script
     assert "-s PowerManagerService:V" not in script
     assert "##LOGCAT_ERROR" in script
+    assert '2>"$err"' in script
+    assert 'grep -qiE' in script and '"$err"' in script
 
 
 def test_collection_script_passes_logcat_a_time_string() -> None:

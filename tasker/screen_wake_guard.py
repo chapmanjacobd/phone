@@ -560,18 +560,28 @@ def collection_script(lookback_seconds: int) -> str:
         "echo '##WAKE'\n"
         f"since=$(date -d @$(( $(date +%s) - {lookback} )) "
         "+'%m-%d %H:%M:%S.000')\n"
-        'if ! output=$(/system/bin/logcat -d -b system -b main -T "$since" '
-        "2>&1); then\n"
-        '  printf "%s\\n" "$output" >&2\n'
-        "  echo '##LOGCAT_ERROR' >&2\n"
-        "  exit 1\n"
-        "fi\n"
-        "if printf '%s\\n' \"$output\" | grep -qiE "
-        "'permission denied|failed to clear output buffer|"
-        "unable to open log device'; then\n"
-        '  printf "%s\\n" "$output" >&2\n'
-        "  echo '##LOGCAT_ERROR' >&2\n"
-        "  exit 1\n"
+        'err=$(mktemp) || err=\n'
+        'trap \'[ -z "$err" ] || rm -f "$err"\' EXIT\n'
+        'if [ -n "$err" ]; then\n'
+        '  if ! output=$(/system/bin/logcat -d -b system -b main '
+        '-T "$since" 2>"$err"); then\n'
+        '    cat "$err" >&2\n'
+        "    echo '##LOGCAT_ERROR' >&2\n"
+        "    exit 1\n"
+        "  fi\n"
+        "  if grep -qiE 'permission denied|failed to clear output buffer|"
+        "unable to open log device' \"$err\"; then\n"
+        '    cat "$err" >&2\n'
+        "    echo '##LOGCAT_ERROR' >&2\n"
+        "    exit 1\n"
+        "  fi\n"
+        "else\n"
+        '  if ! output=$(/system/bin/logcat -d -b system -b main '
+        '-T "$since" 2>&1); then\n'
+        '    printf "%s\\n" "$output" >&2\n'
+        "    echo '##LOGCAT_ERROR' >&2\n"
+        "    exit 1\n"
+        "  fi\n"
         "fi\n"
         "printf '%s\\n' \"$output\" "
         "| grep -E 'Waking up from|WakeUpreason' | tail -3 || true"
