@@ -269,11 +269,34 @@ make_patch() {
     fi
 }
 
-# The ancestor that added a path, nearest first. Merge commits are skipped:
-# the copy cannot replay them, so a side-branch commit is a better provider.
+# The ancestor that introduced a path, nearest first. A path can arrive through
+# an addition or as the target of a rename or copy; a merge commit is skipped
+# because the copy cannot replay it, so a side-branch commit is a better
+# provider.
+provider_supplies() {
+    local sha=$1 need=$2 status p1 p2 kind
+    while IFS=$'\t' read -r status p1 p2; do
+        [[ -n $status ]] || continue
+        kind=${status:0:1}
+        case $kind in
+            A) [[ $p1 == "$need" ]] && return 0 ;;
+            R|C) [[ $p2 == "$need" ]] && return 0 ;;
+        esac
+    done < <(git show --name-status --format= -M "$sha" -- "$need")
+    return 1
+}
+
 provider_for() {
-    git log --full-history --no-merges --diff-filter=A --format=%H \
-        --max-count=1 "$1" -- "$2"
+    local consumer=$1 need=$2 sha
+    while IFS= read -r sha; do
+        [[ -n $sha ]] || continue
+        if provider_supplies "$sha" "$need"; then
+            printf '%s\n' "$sha"
+            return 0
+        fi
+    done < <(git log --full-history --no-merges --diff-filter=ARC \
+        --format=%H "$consumer" -- "$need")
+    return 0
 }
 
 patched=()
@@ -393,7 +416,7 @@ print_plan() {
 
             provider=$(provider_for "$sha" "$need")
             if [[ -z $provider ]]; then
-                printf '    no ancestor of this commit adds it\n'
+                printf '    no ancestor of this commit introduces it\n'
                 continue
             fi
 
@@ -401,16 +424,16 @@ print_plan() {
             if [[ -n ${commit_index[$provider]+set} ]]; then
                 provider_index=${commit_index[$provider]}
                 if ((provider_index > consumer_index)); then
-                    printf '    added by %s (%s), which comes later in the copy\n' \
+                    printf '    introduced by %s (%s), which comes later in the copy\n' \
                         "$(git show -s --format=%h "$provider")" \
                         "$(git show -s --format=%s "$provider")"
                 else
-                    printf '    added by %s (%s), which is already in the copy\n' \
+                    printf '    introduced by %s (%s), which is already in the copy\n' \
                         "$(git show -s --format=%h "$provider")" \
                         "$(git show -s --format=%s "$provider")"
                 fi
             else
-                printf '    added by %s (%s), which is not in the copy\n' \
+                printf '    introduced by %s (%s), which is not in the copy\n' \
                     "$(git show -s --format=%h "$provider")" \
                     "$(git show -s --format=%s "$provider")"
             fi
@@ -504,10 +527,13 @@ filter_existing_dest() {
     changes[$sha]=$out
 }
 
-change_adds() {
+change_supplies() {
     local sha=$1 path=$2 kind p1 p2
     while IFS=$'\t' read -r kind p1 p2; do
-        [[ $kind == A && $p1 == "$path" ]] && return 0
+        case $kind in
+            A) [[ $p1 == "$path" ]] && return 0 ;;
+            R|C) [[ $p2 == "$path" ]] && return 0 ;;
+        esac
     done <<<"${changes[$sha]}"
     return 1
 }
@@ -615,14 +641,14 @@ resolve_provider() {
 
     provider=$(provider_for "$consumer" "$need")
     if [[ -z $provider ]]; then
-        printf 'git copy: %s needs %s, but no ancestor adds it\n' \
+        printf 'git copy: %s needs %s, but no ancestor introduces it\n' \
             "$consumer_desc" "$need" >&2
         return 1
     fi
     short=$(git show -s --format='%h %s' "$provider")
 
     if [[ -n ${attempted[$provider]+set} ]]; then
-        printf 'git copy: %s needs %s, added by %s, which was already skipped\n' \
+        printf 'git copy: %s needs %s, introduced by %s, which was already skipped\n' \
             "$consumer_desc" "$need" "$short" >&2
         return 1
     fi
@@ -634,19 +660,19 @@ resolve_provider() {
 
     printf '\n%s needs %s, which the destination does not have.\n' \
         "$consumer_desc" "$need" >&2
-    printf 'It was added by %s, which would copy:\n' "$short" >&2
+    printf 'It was introduced by %s, which would copy:\n' "$short" >&2
     if [[ -z ${changes[$provider]} ]]; then
         printf '    (nothing under the current filters)\n' >&2
     else
         print_changes "$provider"
     fi
 
-    if ! change_adds "$provider" "$need"; then
+    if ! change_supplies "$provider" "$need"; then
         if ((existing_only)); then
-            printf 'git copy: --exists ignores added files, so this cannot supply %s.\n' \
+            printf 'git copy: --exists ignores added files and renames, so this cannot supply %s.\n' \
                 "$need" >&2
         else
-            printf 'git copy: --diff-filter excludes the addition of %s.\n' \
+            printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
                 "$need" >&2
         fi
         return 1

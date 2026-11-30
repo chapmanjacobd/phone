@@ -429,7 +429,7 @@ case $out in
     *) fail "missing-include did not preview the addition: $out" ;;
 esac
 case $out in
-    *"added by $(git -C "$src" show -s --format='%h %s' "$dep_add")"*) ;;
+    *"introduced by $(git -C "$src" show -s --format='%h %s' "$dep_add")"*) ;;
     *) fail "missing-include did not name the provider: $out" ;;
 esac
 
@@ -476,6 +476,32 @@ check_status 0 git copy --missing=include "$gone_remove" "$root/delete-absent"
 want='base'
 [ "$(subjects "$root/delete-absent")" = "$want" ] ||
     fail "delete-absent subjects: $(subjects "$root/delete-absent")"
+
+# A path can arrive through a rename, so the rename and the commit that added
+# its source are pulled in as a chain.
+printf 'r1\n' >"$src/oldr"
+git -C "$src" add oldr
+git -C "$src" commit -qm 'add oldr'
+git -C "$src" mv oldr newr
+git -C "$src" commit -qm 'rename oldr'
+printf 'r2\n' >"$src/newr"
+git -C "$src" commit -qam 'update newr'
+rename_update=$(git -C "$src" rev-parse HEAD)
+new_dst missing-rename
+if ! out=$(git copy --missing=include "$rename_update" \
+    "$root/missing-rename" 2>&1); then
+    fail "missing-rename failed: $out"
+fi
+want='base
+add oldr
+rename oldr
+update newr'
+[ "$(subjects "$root/missing-rename")" = "$want" ] ||
+    fail "missing-rename subjects: $(subjects "$root/missing-rename")"
+[ "$(cat "$root/missing-rename/newr")" = 'r2' ] ||
+    fail 'missing-rename did not update newr'
+[ -e "$root/missing-rename/oldr" ] &&
+    fail 'missing-rename kept the rename source'
 
 # The default asks; without an answer it skips rather than hanging.
 new_dst missing-ask
