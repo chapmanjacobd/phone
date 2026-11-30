@@ -375,7 +375,8 @@ new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/clash-skip/other"
 git -C "$root/clash-skip" add other
 git -C "$root/clash-skip" commit -qm 'add other'
-check_status 1 git copy --exists "$clash_commit^..$other_update" "$root/clash-skip"
+check_status 1 git copy --conflicts=skip --exists \
+    "$clash_commit^..$other_update" "$root/clash-skip"
 want='base
 add clash
 add other
@@ -402,6 +403,36 @@ check_status 1 git copy --stop-on-conflict --exists \
     fail 'stop-on-conflict copied a later commit'
 git -C "$root/stop-on-conflict" am --abort >/dev/null 2>&1 ||
     fail 'stop-on-conflict am session could not be aborted'
+
+# --conflicts=open hands the conflict to git conflicts and continues the am
+# session once the resolver has staged the result.
+fakebin=$root/fakebin
+mkdir -p "$fakebin"
+cat >"$fakebin/git-conflicts" <<'EOF'
+#!/bin/sh
+git checkout --theirs -- . 2>/dev/null || true
+git add -A
+EOF
+chmod +x "$fakebin/git-conflicts"
+new_dst_file conflicts-open clash "$(printf 'one\ndos\nthree')"
+printf 'old\n' >"$root/conflicts-open/other"
+git -C "$root/conflicts-open" add other
+git -C "$root/conflicts-open" commit -qm 'add other'
+check_status 0 env PATH="$fakebin:$PATH" git copy --conflicts=open --exists \
+    "$clash_commit^..$other_update" "$root/conflicts-open"
+want='base
+add clash
+add other
+change the middle line
+update other'
+[ "$(subjects "$root/conflicts-open")" = "$want" ] ||
+    fail "conflicts-open subjects: $(subjects "$root/conflicts-open")"
+[ "$(cat "$root/conflicts-open/clash")" = "$(printf 'one\nTWO\nthree')" ] ||
+    fail 'conflicts-open did not keep the resolved file'
+[ "$(cat "$root/conflicts-open/other")" = new ] ||
+    fail 'conflicts-open did not copy the commit after the conflict'
+[ ! -d "$(git -C "$root/conflicts-open" rev-parse --absolute-git-dir)/rebase-apply" ] ||
+    fail 'conflicts-open left an am session'
 
 # A commit that needs a file the destination never had can pull in the commit
 # that added it, and names both commits and the added path.
@@ -535,6 +566,7 @@ check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
 check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
 check_status 2 git copy --missing=bogus -1 "$root/dry-run"
+check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
 
 echo PASS

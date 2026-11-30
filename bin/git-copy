@@ -20,10 +20,10 @@
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
 # against the destination's version of each file instead of failing with
-# "sha1 information is lacking". A commit that still conflicts is skipped and
-# the remaining commits are applied; the skipped commits are listed at the
-# end. Use --stop-on-conflict to leave a conflicted commit in place for
-# manual resolution instead.
+# "sha1 information is lacking". A commit that still conflicts opens
+# git conflicts on a terminal and continues once it is resolved; without a
+# terminal, or with --conflicts=skip, it is skipped and the remaining commits
+# are applied. --stop-on-conflict leaves the failed commit in place instead.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -68,10 +68,15 @@ Options:
                    ask before copying the commit that added it (default),
                    copy that commit, or skip the commit. The filters still
                    apply; an addition they drop is never pulled in
+      --conflicts=auto|open|skip
+                   when a commit does not apply: open git conflicts and
+                   continue after it is resolved (auto opens on a terminal
+                   when git conflicts is available, otherwise skips), or
+                   skip the commit
       --stop-on-conflict
-                   leave a commit that does not apply in place and stop, so it
-                   can be resolved with git am --continue; by default such a
-                   commit is skipped and the rest are applied
+                   leave a commit that does not apply in place and stop,
+                   without opening git conflicts, so it can be resolved with
+                   git am --continue
   -h, --help       show this help
 
 Examples:
@@ -95,6 +100,7 @@ keep_empty=0
 existing_only=0
 stop_on_conflict=0
 missing=ask
+conflicts=auto
 diff_filter=''
 args=()
 paths=()
@@ -106,6 +112,12 @@ while (($#)); do
         --keep-empty) keep_empty=1 ;;
         -e|--exists|--existing-only) existing_only=1 ;;
         --stop-on-conflict) stop_on_conflict=1 ;;
+        --conflicts=*) conflicts=${1#*=} ;;
+        --conflicts)
+            (($# >= 2)) || die '--conflicts needs a value'
+            conflicts=$2
+            shift
+            ;;
         --diff-filter=*) diff_filter=${1#*=} ;;
         --diff-filter)
             (($# >= 2)) || die '--diff-filter needs a value'
@@ -135,6 +147,9 @@ done
 
 [[ $missing == ask || $missing == include || $missing == skip ]] ||
     die "invalid --missing: $missing (want ask, include, or skip)"
+
+[[ $conflicts == auto || $conflicts == open || $conflicts == skip ]] ||
+    die "invalid --conflicts: $conflicts (want auto, open, or skip)"
 
 destination=${args[-1]}
 unset 'args[-1]'
@@ -559,6 +574,39 @@ confirm_include() {
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
 }
 
+have_conflicts_tool() {
+    command -v git-conflicts >/dev/null 2>&1 ||
+        git config --get alias.conflicts >/dev/null 2>&1
+}
+
+should_open_conflicts() {
+    case $conflicts in
+        skip) return 1 ;;
+        open) return 0 ;;
+        *) [[ -t 0 && -t 1 ]] && have_conflicts_tool ;;
+    esac
+}
+
+# Resolve the failed patch with the interactive resolver, then continue the
+# am session. Returns 0 when the commit was recorded, 1 when anything is left
+# for the user to finish; the caller then stops instead of aborting.
+resolve_conflicts() {
+    if ! have_conflicts_tool; then
+        printf 'git copy: --conflicts=open needs the git conflicts command\n' >&2
+        return 1
+    fi
+    git -C "$destination" conflicts
+    if [[ -n $(git -C "$destination" diff --name-only --diff-filter=U) ]]; then
+        printf 'git copy: conflicts remain in %s\n' "$destination" >&2
+        return 1
+    fi
+    if git -C "$destination" am --continue; then
+        return 0
+    fi
+    printf 'git copy: could not continue the am session in %s\n' "$destination" >&2
+    return 1
+}
+
 declare -A attempted=() skip_reason=()
 skipped=()
 
@@ -617,6 +665,14 @@ git copy: stopped while copying into $destination.
 The failed commit is left in place; resolve it and run
 'git -C $destination am --continue', or 'git -C $destination am --abort'.
 EOF
+        exit 1
+    fi
+
+    if should_open_conflicts; then
+        if resolve_conflicts; then
+            return 0
+        fi
+        printf 'git copy: stopping with the am session in %s\n' "$destination" >&2
         exit 1
     fi
 
