@@ -631,7 +631,7 @@
 	<Profile sr="prof54" ve="2">
 		<cdate>1795820445946</cdate>
 		<edate>1795819748673</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>54</id>
 		<mid0>53</mid0>
 		<nme>Tasker Backup Trigger</nme>
@@ -647,7 +647,7 @@
 	<Profile sr="prof56" ve="2">
 		<cdate>1795820458031</cdate>
 		<edate>1795819748673</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>56</id>
 		<mid0>55</mid0>
 		<nme>Airplane On (manual)</nme>
@@ -682,7 +682,7 @@
 	<Profile sr="prof62" ve="2">
 		<cdate>1795820606971</cdate>
 		<edate>1795819748673</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>62</id>
 		<mid0>58</mid0>
 		<nme>Airplane Off (manual)</nme>
@@ -698,7 +698,7 @@
 	<Profile sr="prof64" ve="2">
 		<cdate>1795839172637</cdate>
 		<edate>1795839172637</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>64</id>
 		<mid0>64</mid0>
 		<nme>Restore Tasker Config</nme>
@@ -733,6 +733,12 @@
 			<Str sr="arg6" ve="3"/>
 			<Int sr="arg7" val="1"/>
 		</Event>
+		<Time sr="con1">
+			<fh>8</fh>
+			<fm>0</fm>
+			<th>23</th>
+			<tm>0</tm>
+		</Time>
 	</Profile>
 	<Profile sr="prof67" ve="2">
 		<cdate>1795887145276</cdate>
@@ -772,7 +778,7 @@
 	<Profile sr="prof70" ve="2">
 		<cdate>1795920805629</cdate>
 		<edate>1795920805629</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>70</id>
 		<mid0>69</mid0>
 		<nme>BasicSync Test</nme>
@@ -788,7 +794,7 @@
 	<Profile sr="prof71" ve="2">
 		<cdate>1795924567318</cdate>
 		<edate>1795924567318</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>71</id>
 		<mid0>70</mid0>
 		<nme>BT Volume Memory</nme>
@@ -874,7 +880,7 @@
 	<Profile sr="prof76" ve="2">
 		<cdate>1795926450790</cdate>
 		<edate>1795926450790</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>76</id>
 		<mid0>75</mid0>
 		<nme>Notification Import Test</nme>
@@ -910,7 +916,7 @@
 	<Profile sr="prof78" ve="2">
 		<cdate>1795928292435</cdate>
 		<edate>1795928292435</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>78</id>
 		<mid0>79</mid0>
 		<nme>Battery Protection Unplugged</nme>
@@ -923,7 +929,7 @@
 	<Profile sr="prof79" ve="2">
 		<cdate>1795928292435</cdate>
 		<edate>1795928292435</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>79</id>
 		<mid0>78</mid0>
 		<nme>Battery Protection Test</nme>
@@ -1018,7 +1024,7 @@
 	<Profile sr="prof84" ve="2">
 		<cdate>1796000000000</cdate>
 		<edate>1796000000000</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>84</id>
 		<mid0>83</mid0>
 		<nme>Screen-off Drain Test</nme>
@@ -1045,7 +1051,7 @@
 	<Profile sr="prof86" ve="2">
 		<cdate>1796000000000</cdate>
 		<edate>1796000000000</edate>
-		<flags>10</flags>
+		<flags>11</flags>
 		<id>86</id>
 		<mid0>86</mid0>
 		<nme>Screen Wake Guard Test</nme>
@@ -1133,13 +1139,53 @@
 			<Int sr="arg3" val="0"/>
 		</State>
 	</Profile>
+	<Profile sr="prof90" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>90</id>
+		<mid0>89</mid0>
+		<nme>Sunrise Google Home</nme>
+		<State sr="con0" ve="2">
+			<code>123</code>
+			<Int sr="arg0" val="1"/>
+		</State>
+		<Time sr="con1">
+			<fh>9</fh>
+			<fm>0</fm>
+			<rep>2</rep>
+			<repval>15</repval>
+			<th>11</th>
+			<tm>0</tm>
+		</Time>
+		<Day sr="con2">
+			<wday0>1</wday0>
+			<wday1>7</wday1>
+		</Day>
+	</Profile>
+	<Profile sr="prof91" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>91</id>
+		<mid0>90</mid0>
+		<nme>Sunrise Google Home Test</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.SUNRISE_TEST</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
 	<Project sr="proj0" ve="2">
 		<cdate>1665100902950</cdate>
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,17,20,25,29,54,56,59,62,64,65,67,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89</pids>
-		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58,64,65,66,68,69,70,72,73,74,75,76,77,78,79,81,82,83,84,85,86,87,88</tids>
+		<pids>2,8,9,17,20,25,29,54,56,59,62,64,65,67,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91</pids>
+		<tids>3,6,10,4,5,7,11,12,13,14,15,16,18,19,21,22,23,24,26,28,53,55,58,64,65,66,68,69,70,72,73,74,75,76,77,78,79,81,82,83,84,85,86,87,88,89,90</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -1208,6 +1254,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>11</id>
 		<nme>LinksRandom</nme>
 		<pri>7</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1258,6 +1305,7 @@ Terminal Session </com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>12</id>
 		<nme>LinksMusic</nme>
 		<pri>7</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1308,6 +1356,7 @@ Termina</com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>13</id>
 		<nme>CattVolUp</nme>
 		<pri>1000</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1370,6 +1419,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>14</id>
 		<nme>CattVolDown</nme>
 		<pri>1000</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1529,6 +1579,7 @@ Terminal Sessio</com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>18</id>
 		<nme>wt</nme>
 		<pri>7</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1671,6 +1722,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>23</id>
 		<nme>widget</nme>
 		<pri>100</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>461</code>
 			<Bundle sr="arg0">
@@ -1782,6 +1834,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>24</id>
 		<nme>screenoff</nme>
 		<pri>1000</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>248</code>
 			<Int sr="arg0" val="0"/>
@@ -1825,6 +1878,7 @@ Wait </com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>3</id>
 		<nme>Music</nme>
 		<pri>100</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -1922,6 +1976,7 @@ Terminal Sess</com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>5</id>
 		<nme>WatchMovie</nme>
 		<pri>7</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>307</code>
 			<Int sr="arg0" val="4"/>
@@ -1978,6 +2033,7 @@ Terminal Sessio</com.twofortyfouram.locale.intent.extra.BLURB>
 		<id>53</id>
 		<nme>Tasker Backup</nme>
 		<pri>6</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>322</code>
 			<Str sr="arg0" ve="3">/storage/emulated/0/tasker-backup-{{TASKER_BACKUP_TEMP_ID}}.xml</Str>
@@ -2135,6 +2191,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>64</id>
 		<nme>Restore Tasker Config</nme>
 		<pri>6</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
@@ -2468,6 +2525,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 		<id>7</id>
 		<nme>WatchMovieNSFW</nme>
 		<pri>7</pri>
+		<showinnot>false</showinnot>
 		<Action sr="act0" ve="7">
 			<code>307</code>
 			<Int sr="arg0" val="4"/>
@@ -3858,6 +3916,149 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 			<Str sr="arg1" ve="3">com.termux.tasker</Str>
 			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
 			<Int sr="arg3" val="10" />
+			<Int sr="arg4" val="1" />
+		</Action>
+	</Task>
+	<Task sr="task89">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>89</id>
+		<nme>Sunrise Google Home</nme>
+		<pri>6</pri>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%SUNRISE_DATE</lhs>
+					<op>1</op>
+					<rhs>%DATE</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>1256900802</code>
+			<Bundle sr="arg0">
+				<Vals sr="val">
+					<com.termux.execute.arguments>&lt;null&gt;</com.termux.execute.arguments>
+					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
+					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
+					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
+					<com.termux.tasker.extra.EXECUTABLE>/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh</com.termux.tasker.extra.EXECUTABLE>
+					<com.termux.tasker.extra.EXECUTABLE-type>java.lang.String</com.termux.tasker.extra.EXECUTABLE-type>
+					<com.termux.tasker.extra.SESSION_ACTION>&lt;null&gt;</com.termux.tasker.extra.SESSION_ACTION>
+					<com.termux.tasker.extra.SESSION_ACTION-type>java.lang.String</com.termux.tasker.extra.SESSION_ACTION-type>
+					<com.termux.tasker.extra.STDIN>&lt;null&gt;</com.termux.tasker.extra.STDIN>
+					<com.termux.tasker.extra.STDIN-type>java.lang.String</com.termux.tasker.extra.STDIN-type>
+					<com.termux.tasker.extra.TERMINAL>false</com.termux.tasker.extra.TERMINAL>
+					<com.termux.tasker.extra.TERMINAL-type>java.lang.Boolean</com.termux.tasker.extra.TERMINAL-type>
+					<com.termux.tasker.extra.VERSION_CODE>6</com.termux.tasker.extra.VERSION_CODE>
+					<com.termux.tasker.extra.VERSION_CODE-type>java.lang.Integer</com.termux.tasker.extra.VERSION_CODE-type>
+					<com.termux.tasker.extra.WAIT_FOR_RESULT>true</com.termux.tasker.extra.WAIT_FOR_RESULT>
+					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
+					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
+					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh
+
+Working Directory ✕
+Stdin ✕
+Custom Log Level null
+Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
+					<com.twofortyfouram.locale.intent.extra.BLURB-type>java.lang.String</com.twofortyfouram.locale.intent.extra.BLURB-type>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES>&lt;StringArray sr=""&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;%stdout
+	Standard Output
+	The &amp;lt;B&amp;gt;stdout&amp;lt;/B&amp;gt; of the command.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES1&gt;%stdout_original_length
+	Standard Output Original Length
+	The original length of &amp;lt;B&amp;gt;stdout&amp;lt;/B&amp;gt;.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES1&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES2&gt;%stderr
+	Standard Error
+	The &amp;lt;B&amp;gt;stderr&amp;lt;/B&amp;gt; of the command.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES2&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES3&gt;%stderr_original_length
+	Standard Error Original Length
+	The original length of &amp;lt;B&amp;gt;stderr&amp;lt;/B&amp;gt;.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES3&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES4&gt;%result
+	Exit Code
+	The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means success and anything else is usually a failure of some sort.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES4&gt;&lt;/StringArray&gt;</net.dinglisch.android.tasker.RELEVANT_VARIABLES>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>[Ljava.lang.String;</net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>
+					<net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>com.termux.tasker.extra.EXECUTABLE com.termux.execute.arguments com.termux.tasker.extra.WORKDIR com.termux.tasker.extra.STDIN com.termux.tasker.extra.SESSION_ACTION com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL</net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>
+					<net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS-type>java.lang.String</net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS-type>
+					<net.dinglisch.android.tasker.subbundled>true</net.dinglisch.android.tasker.subbundled>
+					<net.dinglisch.android.tasker.subbundled-type>java.lang.Boolean</net.dinglisch.android.tasker.subbundled-type>
+				</Vals>
+			</Bundle>
+			<Str sr="arg1" ve="3">com.termux.tasker</Str>
+			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
+			<Int sr="arg3" val="25" />
+			<Int sr="arg4" val="1" />
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%SUNRISE_DATE</Str>
+			<Str sr="arg1" ve="3">%DATE</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>38</code>
+		</Action>
+	</Task>
+	<Task sr="task90">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>90</id>
+		<nme>Sunrise Google Home Test</nme>
+		<pri>6</pri>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>1256900802</code>
+			<Bundle sr="arg0">
+				<Vals sr="val">
+					<com.termux.execute.arguments>&lt;null&gt;</com.termux.execute.arguments>
+					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
+					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
+					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
+					<com.termux.tasker.extra.EXECUTABLE>/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh</com.termux.tasker.extra.EXECUTABLE>
+					<com.termux.tasker.extra.EXECUTABLE-type>java.lang.String</com.termux.tasker.extra.EXECUTABLE-type>
+					<com.termux.tasker.extra.SESSION_ACTION>&lt;null&gt;</com.termux.tasker.extra.SESSION_ACTION>
+					<com.termux.tasker.extra.SESSION_ACTION-type>java.lang.String</com.termux.tasker.extra.SESSION_ACTION-type>
+					<com.termux.tasker.extra.STDIN>&lt;null&gt;</com.termux.tasker.extra.STDIN>
+					<com.termux.tasker.extra.STDIN-type>java.lang.String</com.termux.tasker.extra.STDIN-type>
+					<com.termux.tasker.extra.TERMINAL>false</com.termux.tasker.extra.TERMINAL>
+					<com.termux.tasker.extra.TERMINAL-type>java.lang.Boolean</com.termux.tasker.extra.TERMINAL-type>
+					<com.termux.tasker.extra.VERSION_CODE>6</com.termux.tasker.extra.VERSION_CODE>
+					<com.termux.tasker.extra.VERSION_CODE-type>java.lang.Integer</com.termux.tasker.extra.VERSION_CODE-type>
+					<com.termux.tasker.extra.WAIT_FOR_RESULT>true</com.termux.tasker.extra.WAIT_FOR_RESULT>
+					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
+					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
+					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh
+
+Working Directory ✕
+Stdin ✕
+Custom Log Level null
+Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
+					<com.twofortyfouram.locale.intent.extra.BLURB-type>java.lang.String</com.twofortyfouram.locale.intent.extra.BLURB-type>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES>&lt;StringArray sr=""&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;%stdout
+	Standard Output
+	The &amp;lt;B&amp;gt;stdout&amp;lt;/B&amp;gt; of the command.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES0&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES1&gt;%stdout_original_length
+	Standard Output Original Length
+	The original length of &amp;lt;B&amp;gt;stdout&amp;lt;/B&amp;gt;.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES1&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES2&gt;%stderr
+	Standard Error
+	The &amp;lt;B&amp;gt;stderr&amp;lt;/B&amp;gt; of the command.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES2&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES3&gt;%stderr_original_length
+	Standard Error Original Length
+	The original length of &amp;lt;B&amp;gt;stderr&amp;lt;/B&amp;gt;.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES3&gt;&lt;_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES4&gt;%result
+	Exit Code
+	The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means success and anything else is usually a failure of some sort.&lt;/_array_net.dinglisch.android.tasker.RELEVANT_VARIABLES4&gt;&lt;/StringArray&gt;</net.dinglisch.android.tasker.RELEVANT_VARIABLES>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>[Ljava.lang.String;</net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>
+					<net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>com.termux.tasker.extra.EXECUTABLE com.termux.execute.arguments com.termux.tasker.extra.WORKDIR com.termux.tasker.extra.STDIN com.termux.tasker.extra.SESSION_ACTION com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL</net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>
+					<net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS-type>java.lang.String</net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS-type>
+					<net.dinglisch.android.tasker.subbundled>true</net.dinglisch.android.tasker.subbundled>
+					<net.dinglisch.android.tasker.subbundled-type>java.lang.Boolean</net.dinglisch.android.tasker.subbundled-type>
+				</Vals>
+			</Bundle>
+			<Str sr="arg1" ve="3">com.termux.tasker</Str>
+			<Str sr="arg2" ve="3">com.termux.tasker.EditConfigurationActivity</Str>
+			<Int sr="arg3" val="25" />
 			<Int sr="arg4" val="1" />
 		</Action>
 	</Task>

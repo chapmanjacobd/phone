@@ -184,6 +184,33 @@ adb shell settings get global stay_on_while_plugged_in
 rish -c 'settings get global stay_on_while_plugged_in'
 ```
 
+## Sunrise Google Home
+
+The tracked config contains:
+
+- Profile `Sunrise Google Home` (Sat/Sun, 09:00-11:00 every 15 minutes, Display On)
+- Task `Sunrise Google Home` (opens the Google Home Automations page once per date)
+- Profile `Sunrise Google Home Test` (manual intent trigger)
+- Task `Sunrise Google Home Test` (opens the page without the date guard)
+
+Google Home does not expose an intent that starts a named automation, so the
+task opens the Automations page and leaves the `Sunrise` tile for you to tap.
+The task runs `.shortcuts/tasks/google-home.sh`, which force-stops Google Home
+and opens `googlehome://automations` through `rish`. Restarting the app avoids
+leaving a routine settings webview in front of the list.
+
+The `%SUNRISE_DATE` guard records the date the page was opened, not the date
+the tile was tapped. That keeps the 15-minute ticks from reopening the app all
+morning; if you miss it, clear `%SUNRISE_DATE` and the next tick will open the
+page again. The profile and task are hidden from the Running Tasks
+notification. Shizuku and `rish` must be running, same as the wake guard.
+
+Trigger the page without waiting for the weekend window:
+
+```sh
+adb shell am broadcast -a com.chapmanjacobd.phone.SUNRISE_TEST
+```
+
 ## Airplane mode automation
 
 The tracked config contains:

@@ -502,6 +502,103 @@ def test_stay_awake_helper_is_tracked() -> None:
     assert helper.stat().st_mode & 0o111
 
 
+def test_sunrise_google_home_profile_and_tasks() -> None:
+    root = ET.parse(_TRACKED).getroot()
+    profiles = {profile.findtext("nme"): profile for profile in root.findall("Profile")}
+    tasks = {task.findtext("nme"): task for task in root.findall("Task")}
+
+    profile = profiles["Sunrise Google Home"]
+    assert profile.findtext("flags") == "11"
+    assert profile.findtext("mid0") == "89"
+    state = profile.find("State[@sr='con0']")
+    assert state is not None
+    assert state.findtext("code") == "123"
+    assert state.find("Int[@sr='arg0']").get("val") == "1"
+    window = profile.find("Time[@sr='con1']")
+    assert window is not None
+    assert tuple(
+        window.findtext(part)
+        for part in ("fh", "fm", "rep", "repval", "th", "tm")
+    ) == ("9", "0", "2", "15", "11", "0")
+    day = profile.find("Day[@sr='con2']")
+    assert day is not None
+    assert [day.findtext(f"wday{index}") for index in range(2)] == ["1", "7"]
+
+    task = tasks["Sunrise Google Home"]
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "1256900802",
+        "547",
+        "38",
+    ]
+    condition = actions[0].find("ConditionList/Condition")
+    assert condition is not None
+    assert condition.findtext("lhs") == "%SUNRISE_DATE"
+    assert condition.findtext("op") == "1"
+    assert condition.findtext("rhs") == "%DATE"
+    values = actions[1].find("Bundle/Vals")
+    assert values is not None
+    assert values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+        "/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh"
+    )
+    assert values.findtext("com.termux.execute.arguments") == "<null>"
+    assert actions[2].findtext("Str[@sr='arg0']") == "%SUNRISE_DATE"
+    assert actions[2].findtext("Str[@sr='arg1']") == "%DATE"
+
+    test_profile = profiles["Sunrise Google Home Test"]
+    assert (
+        test_profile.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.SUNRISE_TEST"
+    )
+    test_task = tasks["Sunrise Google Home Test"]
+    test_values = test_task.find("Action/Bundle/Vals")
+    assert test_values is not None
+    assert test_values.findtext("com.termux.tasker.extra.EXECUTABLE") == (
+        "/data/data/com.termux/files/home/.shortcuts/tasks/google-home.sh"
+    )
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"90", "91"} <= set(project.findtext("pids", "").split(","))
+    assert {"89", "90"} <= set(project.findtext("tids", "").split(","))
+
+
+def test_google_home_helper_is_tracked() -> None:
+    helper = _REPO / ".shortcuts" / "tasks" / "google-home.sh"
+    assert helper.is_file()
+    assert helper.stat().st_mode & 0o111
+
+
+def test_google_home_helper_opens_the_automations_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = tmp_path / "rish.txt"
+    fake_rish = tmp_path / "rish"
+    fake_rish.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$2" >> {shlex.quote(str(log))}\n',
+        encoding="utf-8",
+    )
+    fake_rish.chmod(0o755)
+    monkeypatch.setenv("RISH", str(fake_rish))
+    helper = _REPO / ".shortcuts" / "tasks" / "google-home.sh"
+
+    result = subprocess.run(
+        ["/bin/sh", str(helper)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "am force-stop com.google.android.apps.chromecast.app",
+        "am start -a android.intent.action.VIEW -d googlehome://automations",
+    ]
+
+
 @pytest.mark.parametrize(
     ("argument", "expected_rc"),
     [
