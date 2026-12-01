@@ -1,13 +1,25 @@
 # Tests for fzf.extract's token and line extraction.
 # Run with: fishtape ~/.config/fish/tests/fzf.extract.fish
 
-@test "tokens drop the punctuation surrounding them" (
-    printf 'see https://example.com/a, (foo/bar) 42.\n' | fzf.extract.tokens | string join '|'
-) = 'see|https://example.com/a|foo/bar|42'
+@test "tokens keep quotes, escapes and balanced parentheses" (
+    printf '(a | b) "c d" e\\ f\n' | fzf.extract.tokens | string join '|'
+) = '(a | b)|"c d"|e\ f'
+
+@test "tokens keep single-quoted text together" (
+    printf "\047a b\047 c\n" | fzf.extract.tokens | string join '|'
+) = "'a b'|c"
+
+@test "tokens drop trailing punctuation" (
+    printf 'url, x.\n' | fzf.extract.tokens | string join '|'
+) = 'url|x'
 
 @test "tokens keep internal punctuation" (
     printf 'a,b https://example.com/x?q=1\n' | fzf.extract.tokens | string join '|'
-) = 'a,b|https://example.com/x?q=1'
+) = 'https://example.com/x?q=1|a,b'
+
+@test "tokens rank paths first, then longer tokens" (
+    printf 'x ab a/b abc\n' | fzf.extract.tokens | string join '|'
+) = 'a/b|abc|ab|x'
 
 @test "tokens keep the first occurrence" (
     printf '42 7 42\n' | fzf.extract.tokens | string join '|'

@@ -2,8 +2,10 @@
 # it on the command line at the cursor, like the Ctrl-F directory picker.
 #
 #   enter    insert the pick(s), separated by spaces
+#   ctrl-a   mark every match of the current query
 #   ctrl-c   copy the pick(s) to the clipboard (newline separated)
 #   ctrl-e   open a picked path in $EDITOR, honouring :line
+#   tab      mark one pick
 #   esc      cancel
 #
 # In tmux the pane is captured with its scrollback. In plain kitty the window
@@ -43,9 +45,10 @@ function fzf.extract --description "Pick tokens or lines off the screen with fzf
         return 1
     end
 
-    set -l out (printf '%s\n' $items | _fzf_wrapper --multi --expect=ctrl-c,ctrl-e \
+    set -l out (printf '%s\n' $items | _fzf_wrapper --multi \
+        --bind ctrl-a:toggle-all --expect=ctrl-c,ctrl-e \
         --prompt="$prompt" \
-        --header='enter insert · ctrl-c copy · ctrl-e edit · tab mark · esc cancel')
+        --header='enter insert · ctrl-a all · ctrl-c copy · ctrl-e edit · tab mark · esc cancel')
     set -l fzf_status $status
 
     if test $fzf_status -ne 0
