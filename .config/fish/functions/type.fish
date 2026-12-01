@@ -1,6 +1,7 @@
-# Describe commands with cmd.info when interactive.
+# Describe commands with cmd.info on an interactive terminal.
 function type --description 'Describe a command (cmd.info for files)'
-    if not status --is-interactive
+    # Command substitution captures stdout, so only decorate terminal output.
+    if not status --is-interactive; or not isatty stdout
         builtin type $argv
         return
     end

@@ -1,6 +1,7 @@
 # Locate executables with cmd.info so PATH matches include file metadata.
 function which --description 'Locate an executable with cmd.info'
-    if not status --is-interactive
+    # Command substitution captures stdout, so only decorate terminal output.
+    if not status --is-interactive; or not isatty stdout
         command which $argv
         return
     end
