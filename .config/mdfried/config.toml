@@ -20,16 +20,16 @@ link_url_close = "◗"
 horizontal_rule_char = "─"
 task_checked_mark = "[✓] "
 blockquote_colors = [
-    "202",
-    "203",
-    "204",
-    "205",
-    "206",
-    "207",
+    "52",
+    "88",
+    "94",
+    "53",
+    "54",
+    "55",
 ]
 link_bg = "4"
-link_fg = "237"
-prefix_color = "222"
+link_fg = "231"
+prefix_color = "238"
 emphasis_color = "#222222"
 code_bg = "#eeeeee"
 code_fg = "#000000"
