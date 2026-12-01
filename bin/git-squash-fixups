@@ -1191,7 +1191,13 @@ def apply_plan(plan: Plan, *, backup: bool, sign_mode: str) -> tuple[str, str]:
 
     try:
         git(["checkout", "-q", temp_branch])
-        new_head = run_rebase(plan, temp_commits, sign_mode)
+        try:
+            new_head = run_rebase(plan, temp_commits, sign_mode)
+        except KeyboardInterrupt:
+            # A signal can kill the rebase mid-flight; clear it so the
+            # cleanup below may check the original branch out again.
+            git(["rebase", "--abort"], check=False)
+            raise
 
         if tree_of(new_head) != plan.head.tree:
             raise SquashError(
@@ -1212,14 +1218,44 @@ def apply_plan(plan: Plan, *, backup: bool, sign_mode: str) -> tuple[str, str]:
         checkout_original(original_ref, original_head)
         git(["reset", "-q", "--hard", new_head])
         return new_head, backup_name
+    except KeyboardInterrupt:
+        # Print the undo path before the finally block may fail to clean up.
+        print(f"{PROG}: interrupted; stopping the rewrite", file=sys.stderr)
+        if backup_name:
+            print(f"{PROG}: backup branch: {backup_name}", file=sys.stderr)
+            print(
+                f"{PROG}: undo with: git reset --hard {backup_name}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{PROG}: undo with: git reset --hard {original_head}",
+                file=sys.stderr,
+            )
+        raise
     finally:
         if ref_exists(f"refs/heads/{temp_branch}"):
             current = git(
                 ["symbolic-ref", "-q", "--short", "HEAD"], check=False
             ).stdout.strip()
-            if current == temp_branch:
-                checkout_original(original_ref, original_head)
-            git(["branch", "-D", temp_branch], check=False)
+            removable = current != temp_branch
+            if not removable:
+                try:
+                    checkout_original(original_ref, original_head)
+                except SquashError as exc:
+                    print(
+                        f"{PROG}: could not leave {temp_branch}: {exc}",
+                        file=sys.stderr,
+                    )
+                    print(
+                        f"{PROG}: finish or abort it, then run: "
+                        f"git branch -D {temp_branch}",
+                        file=sys.stderr,
+                    )
+                else:
+                    removable = True
+            if removable:
+                git(["branch", "-D", temp_branch], check=False)
 
 
 def default_base() -> str:
@@ -1386,7 +1422,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.flush()
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        return 130
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print(f"{PROG}: interrupted again; check 'git status'", file=sys.stderr)
+        raise SystemExit(130)
