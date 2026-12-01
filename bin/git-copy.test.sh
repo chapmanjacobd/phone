@@ -921,6 +921,23 @@ fi
 [ -e "$root/new-ask-rename-no/renamed-existing" ] &&
     fail 'new-ask-rename-no created the target'
 
+# A rename whose source the destination never had pulls in the commit that
+# adds the source, without a separate --missing question.
+new_dst new-ask-rename-fresh
+if ! out=$(printf 'y\n' | git copy --new=ask "$renamed" \
+    "$root/new-ask-rename-fresh" 2>&1); then
+    fail "new-ask-rename-fresh failed: $out"
+fi
+[ -e "$root/new-ask-rename-fresh/old.txt" ] &&
+    fail 'new-ask-rename-fresh kept the rename source'
+[ "$(cat "$root/new-ask-rename-fresh/new.txt")" = old ] ||
+    fail 'new-ask-rename-fresh did not create the target'
+want='base
+add old
+rename old'
+[ "$(subjects "$root/new-ask-rename-fresh")" = "$want" ] ||
+    fail "new-ask-rename-fresh subjects: $(subjects "$root/new-ask-rename-fresh")"
+
 # A dry run lists the paths it would ask about and does not read stdin.
 new_dst_file new-ask-preview existing before
 head_before=$(git -C "$root/new-ask-preview" rev-parse HEAD)

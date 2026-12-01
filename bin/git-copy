@@ -77,7 +77,9 @@ Options:
                    what to do about paths the destination does not have yet:
                    ask once per path and copy only the accepted ones, copy
                    them all (default), or copy none. Answering yes also copies
-                   the commit that introduces the path. a and d answer every
+                   the commit that introduces the path. An addition of a path
+                   the destination already has is treated as already applied
+                   and dropped, as with --existing-only. a and d answer every
                    remaining path. With ask, an unanswered prompt exits 2
                    rather than silently leaving the paths out
   -e, --exists, --existing-only
@@ -250,6 +252,9 @@ collect_changes() {
 
 declare -A new_decision=()
 declare -A filter_have=()
+# Paths accepted as the source of a rename or copy. A later provider that adds
+# one of them may include it without asking, but other changes still prompt.
+declare -A new_source=()
 new_asked=()
 new_declined=()
 new_all=0
@@ -341,6 +346,11 @@ filter_new_changes() {
                     # The destination already has the path, so the addition
                     # is already done.
                     :
+                elif [[ -n ${new_source[$p1]+set} ]]; then
+                    # A rename or copy already accepted this path as its
+                    # source, so pull in the commit that creates it.
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                    filter_have[$p1]=1
                 elif decide_new_path "$p1" "$sha" A ''; then
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
                     filter_have[$p1]=1
@@ -353,9 +363,11 @@ filter_new_changes() {
                     :
                 elif decide_new_path "$p2" "$sha" "$kind" "$p1"; then
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    # The source is needed to create the target, so it comes
-                    # along without a second question.
-                    new_decision[$p1]=1
+                    # The source is needed to create the target, so pull in
+                    # the commit that adds it without a second question. Keep
+                    # this separate from new_decision so a later modification
+                    # of the source still asks.
+                    new_source[$p1]=1
                     if [[ $kind == R ]]; then
                         unset 'filter_have[$p1]'
                     fi
