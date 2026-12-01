@@ -786,3 +786,52 @@ def test_allow_reason_and_block_unknown_round_trip(tmp_path: Path) -> None:
     config = swg.guard_config(state)
     assert "WAKE_REASON_HARDWARE_KEYBOARD" in config.allow_reasons
     assert config.block_unknown is False
+
+
+def test_future_screen_off_times_do_not_block_the_rate_limit() -> None:
+    state = swg.new_state()
+    state["screen_off_times"] = [10_000.0]
+
+    assert swg.screen_off_allowed(state, 1_000) is True
+
+
+def test_a_string_false_does_not_enable_the_guard(tmp_path: Path) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    state_path.write_text(
+        json.dumps({"version": 2, "enabled": "false"}),
+        encoding="utf-8",
+    )
+
+    assert swg.guard_config(swg.load_state(state_path)).enabled is True
+
+
+def test_a_newer_state_version_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    state_path.write_text('{"version": 99}', encoding="utf-8")
+
+    assert swg.main(["--state", str(state_path), "classify", "--input", str(state_path)]) == 1
+
+    assert capsys.readouterr().out.startswith("error|state|")
+
+
+def test_old_sentinel_fields_are_migrated(tmp_path: Path) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "last_error_at": 0.0,
+                "last_rate_notice": 0.0,
+                "rish_retry_at": 5.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    state = swg.load_state(state_path)
+
+    assert state["last_error_at"] is None
+    assert state["last_rate_notice"] is None
+    assert "rish_retry_at" not in state

@@ -56,10 +56,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import re
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -67,15 +68,18 @@ from pathlib import Path
 
 import tasker_common
 from tasker_common import (
+    StateError,
+    clip,
     configure_logging,
     event_field,
     read_state,
     save_state,
+    state_lock,
 )
 
 LOGGER = logging.getLogger("screen_wake_guard")
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 DEFAULT_STATE = Path.home() / ".local/state/tasker/wake-guard.json"
 DEFAULT_LOG = Path.home() / ".local/state/tasker/wake-reasons.jsonl"
 DEFAULT_LOOKBACK_SECONDS = 30
@@ -254,25 +258,54 @@ def new_state() -> dict[str, object]:
         "allow_reasons": [],
         "block_unknown": True,
         "screen_off_times": [],
-        "last_notice_at": 0.0,
-        "last_error_at": 0.0,
-        "last_rate_notice": 0.0,
-        "rish_retry_at": 0.0,
+        "last_error_at": None,
+        "last_rate_notice": None,
     }
+
+
+def _optional_time(value: object) -> float | None:
+    """Return a stored timestamp, treating the old ``0.0`` sentinel as never."""
+    number = float(value) if isinstance(value, (int, float)) else None
+    return number if number is not None and number > 0 else None
+
+
+def _boolean(value: object, default: bool) -> bool:
+    return value if isinstance(value, bool) else default
 
 
 def load_state(path: Path) -> dict[str, object]:
     """Load the guard state, tolerating a missing or partial document."""
-    state = read_state(path, new_state(), logger=LOGGER)
-    if not isinstance(state.get("allow_reasons"), list):
-        state["allow_reasons"] = []
+    defaults = new_state()
+    loaded = read_state(
+        path,
+        defaults,
+        logger=LOGGER,
+        max_version=STATE_VERSION,
+    )
+    state = {key: loaded.get(key, default) for key, default in defaults.items()}
+    state["version"] = STATE_VERSION
+    state["enabled"] = _boolean(state.get("enabled"), True)
+    state["block_unknown"] = _boolean(state.get("block_unknown"), True)
+    reasons = state.get("allow_reasons")
+    state["allow_reasons"] = (
+        [str(value) for value in reasons if isinstance(value, str)]
+        if isinstance(reasons, list)
+        else []
+    )
     times = state.get("screen_off_times")
-    if isinstance(times, list):
-        state["screen_off_times"] = [
-            float(value) for value in times if isinstance(value, (int, float))
+    state["screen_off_times"] = (
+        [
+            float(value)
+            for value in times
+            if isinstance(value, (int, float)) and math.isfinite(float(value))
         ]
-    else:
-        state["screen_off_times"] = []
+        if isinstance(times, list)
+        else []
+    )
+    state["last_error_at"] = _optional_time(state.get("last_error_at"))
+    state["last_rate_notice"] = _optional_time(state.get("last_rate_notice"))
+    state.pop("last_notice_at", None)
+    state.pop("rish_retry_at", None)
     return state
 
 
@@ -286,8 +319,8 @@ def guard_config(state: dict[str, object]) -> GuardConfig:
     )
     return GuardConfig(
         allow_reasons=frozenset(USER_REASONS) | extra_reasons,
-        block_unknown=bool(state.get("block_unknown", True)),
-        enabled=bool(state.get("enabled", True)),
+        block_unknown=_boolean(state.get("block_unknown"), True),
+        enabled=_boolean(state.get("enabled"), True),
     )
 
 
@@ -303,22 +336,24 @@ def append_log(path: Path, record: dict[str, object]) -> None:
     path.chmod(0o600)
 
 
-def read_records(path: Path) -> list[dict[str, object]]:
-    """Read the JSONL wake log, skipping blank and malformed lines."""
+def read_records(path: Path):
+    """Yield records from the JSONL wake log, skipping malformed lines.
+
+    The log is unbounded, so it is streamed instead of being loaded whole.
+    """
     if not path.exists():
-        return []
-    records: list[dict[str, object]] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            LOGGER.warning("ignoring malformed line %d in %s", number, path)
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    return records
+        return
+    with path.open(encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                LOGGER.warning("ignoring malformed line %d in %s", number, path)
+                continue
+            if isinstance(record, dict):
+                yield record
 
 
 def week_label(when: datetime) -> str:
@@ -504,7 +539,7 @@ def screen_off_allowed(
         else []
     )
     cutoff = now - window
-    values = [value for value in values if value >= cutoff]
+    values = [value for value in values if cutoff <= value <= now]
     if len(values) >= limit:
         state["screen_off_times"] = values
         return False
@@ -523,9 +558,10 @@ def cmd_history(args: argparse.Namespace) -> int:
     """Print the most recent wake records."""
     if not args.log.exists() or args.count <= 0:
         return 0
-    lines = args.log.read_text(encoding="utf-8").splitlines()
-    for line in lines[-args.count :]:
-        print(line)
+    with args.log.open(encoding="utf-8") as handle:
+        recent = deque(handle, maxlen=args.count)
+    for line in recent:
+        print(line.rstrip("\n"))
     return 0
 
 
@@ -562,6 +598,16 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _append_log(path: Path, record: dict[str, object]) -> bool:
+    """Append a wake record, reporting a write failure without crashing."""
+    try:
+        append_log(path, record)
+    except OSError as error:
+        print(f"error|android|log|{event_field(error)}")
+        return False
+    return True
+
+
 def cmd_classify(args: argparse.Namespace) -> int:
     """Classify a wake line from stdin or from the local logcat buffer."""
     state = load_state(args.state)
@@ -587,79 +633,91 @@ def cmd_classify(args: argparse.Namespace) -> int:
     wake = parse_wake(text)
     kind = classify(wake, config)
     reason = wake.reason if wake else "unreadable"
-    details = wake.details if wake else ""
-    record: dict[str, object] = {
-        "at": now,
-        "reason": reason,
-        "details": details,
-        "kind": kind,
-        "action": "allowed",
-    }
-    if kind in ("machine", "application"):
-        if args.record_only:
-            record["action"] = "would-block"
-            append_log(args.log, record)
-            if args.report:
-                print(
-                    f"would-block|{event_field(format_reason(reason))}|"
-                    f"{event_field(details)}"
-                )
+    details = clip(wake.details if wake else "", 512)
+    diagnostic = clip(diagnostic, 4096)
+
+    with state_lock(args.state):
+        state = load_state(args.state)
+        config = guard_config(state)
+        if not config.enabled:
             return 0
-        if not screen_off_allowed(
-            state,
-            now,
-            limit=config.max_screen_offs,
-            window=config.screen_off_window,
-        ):
-            record["action"] = "rate-limited"
-            append_log(args.log, record)
-            last_rate = state.get("last_rate_notice")
-            last_rate = (
-                float(last_rate) if isinstance(last_rate, (int, float)) else 0.0
-            )
-            if last_rate and now - last_rate < DEFAULT_RATE_NOTICE_SECONDS:
-                save_state(args.state, state)
+        record: dict[str, object] = {
+            "at": now,
+            "reason": reason,
+            "details": details,
+            "kind": kind,
+            "action": "allowed",
+        }
+        if kind in ("machine", "application"):
+            if args.record_only:
+                record["action"] = "would-block"
+                if not _append_log(args.log, record):
+                    return 1
+                if args.report:
+                    print(
+                        f"would-block|{event_field(format_reason(reason))}|"
+                        f"{event_field(details)}"
+                    )
                 return 0
-            state["last_rate_notice"] = now
+            if not screen_off_allowed(
+                state,
+                now,
+                limit=config.max_screen_offs,
+                window=config.screen_off_window,
+            ):
+                record["action"] = "rate-limited"
+                if not _append_log(args.log, record):
+                    return 1
+                last_rate = _optional_time(state.get("last_rate_notice"))
+                if (
+                    last_rate is not None
+                    and 0 <= now - last_rate < DEFAULT_RATE_NOTICE_SECONDS
+                ):
+                    save_state(args.state, state)
+                    return 0
+                state["last_rate_notice"] = now
+                save_state(args.state, state)
+                print(
+                    f"error|android|rate|screen-off limit reached "
+                    f"({config.max_screen_offs}/{config.screen_off_window:g}s)"
+                )
+                return 0
+            record["action"] = "block"
+            if not _append_log(args.log, record):
+                return 1
             save_state(args.state, state)
             print(
-                f"error|android|rate|screen-off limit reached "
-                f"({config.max_screen_offs}/{config.screen_off_window:g}s)"
+                f"block|{event_field(format_reason(reason))}|{event_field(details)}"
             )
             return 0
-        record["action"] = "block"
-        append_log(args.log, record)
-        save_state(args.state, state)
-        print(
-            f"block|{event_field(format_reason(reason))}|{event_field(details)}"
-        )
-        return 0
-    if kind == "unreadable":
-        record["action"] = "failed-open"
-        record["diagnostic"] = diagnostic
-        append_log(args.log, record)
-        last_error = state.get("last_error_at")
-        last_error = (
-            float(last_error) if isinstance(last_error, (int, float)) else 0.0
-        )
-        if last_error and now - last_error < DEFAULT_ERROR_REPEAT_SECONDS:
-            if args.local:
-                save_state(args.state, state)
+        if kind == "unreadable":
+            record["action"] = "failed-open"
+            record["diagnostic"] = diagnostic
+            if not _append_log(args.log, record):
+                return 1
+            last_error = _optional_time(state.get("last_error_at"))
+            if (
+                last_error is not None
+                and 0 <= now - last_error < DEFAULT_ERROR_REPEAT_SECONDS
+            ):
+                if args.local:
+                    save_state(args.state, state)
+                return 0
+            state["last_error_at"] = now
+            save_state(args.state, state)
+            message = diagnostic or "wake reason unavailable"
+            print(f"error|android|logcat|{event_field(message)}")
             return 0
-        state["last_error_at"] = now
-        save_state(args.state, state)
-        message = diagnostic or "wake reason unavailable"
-        print(f"error|android|logcat|{event_field(message)}")
+        if not _append_log(args.log, record):
+            return 1
+        if args.report:
+            print(
+                f"allow|{kind}|{event_field(format_reason(reason))}|"
+                f"{event_field(details)}"
+            )
+        if args.local:
+            save_state(args.state, state)
         return 0
-    append_log(args.log, record)
-    if args.report:
-        print(
-            f"allow|{kind}|{event_field(format_reason(reason))}|"
-            f"{event_field(details)}"
-        )
-    if args.local:
-        save_state(args.state, state)
-    return 0
 
 
 
@@ -674,8 +732,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         "allow_reasons": sorted(config.allow_reasons),
         "allow_details": sorted(config.allow_details),
         "alarm_details": sorted(config.alarm_details),
-        "last_notice_at": state["last_notice_at"],
         "last_error_at": state["last_error_at"],
+        "last_rate_notice": state["last_rate_notice"],
     }
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
@@ -683,32 +741,59 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_allow_reason(args: argparse.Namespace) -> int:
     """Allow an additional WAKE_REASON."""
-    state = load_state(args.state)
-    stored = state.get("allow_reasons")
-    values = {str(value) for value in stored} if isinstance(stored, list) else set()
-    values.add(args.reason)
-    state["allow_reasons"] = sorted(values)
-    save_state(args.state, state)
+    with state_lock(args.state):
+        state = load_state(args.state)
+        stored = state.get("allow_reasons")
+        values = (
+            {str(value) for value in stored} if isinstance(stored, list) else set()
+        )
+        values.add(args.reason)
+        state["allow_reasons"] = sorted(values)
+        save_state(args.state, state)
     print(f"allowed {args.reason}")
     return 0
 
 
 def cmd_block_unknown(args: argparse.Namespace) -> int:
     """Choose whether unknown wake reasons are treated as machine wakes."""
-    state = load_state(args.state)
-    state["block_unknown"] = args.enabled
-    save_state(args.state, state)
+    with state_lock(args.state):
+        state = load_state(args.state)
+        state["block_unknown"] = args.enabled
+        save_state(args.state, state)
     print(f"block_unknown={args.enabled}")
     return 0
 
 
 def cmd_enable(args: argparse.Namespace) -> int:
     """Enable or disable the guard."""
-    state = load_state(args.state)
-    state["enabled"] = args.enabled
-    save_state(args.state, state)
+    with state_lock(args.state):
+        state = load_state(args.state)
+        state["enabled"] = args.enabled
+        save_state(args.state, state)
     print(f"enabled={args.enabled}")
     return 0
+
+
+def finite_float(value: str) -> float:
+    """Return a finite float for argparse."""
+    try:
+        number = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from error
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("must be finite")
+    return number
+
+
+def nonnegative_int(value: str) -> int:
+    """Return a non-negative integer for argparse."""
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from error
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -738,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     history = subparsers.add_parser("history", help="show recent wake records")
-    history.add_argument("count", nargs="?", type=int, default=20)
+    history.add_argument("count", nargs="?", type=nonnegative_int, default=20)
     history.set_defaults(func=cmd_history)
 
     stats = subparsers.add_parser(
@@ -746,13 +831,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stats.add_argument(
         "--weeks",
-        type=int,
+        type=nonnegative_int,
         default=0,
         help="most recent weeks to show, 0 for all (default: %(default)s)",
     )
     stats.add_argument(
         "--limit",
-        type=int,
+        type=nonnegative_int,
         default=DEFAULT_STATS_LIMIT,
         help="wake rows per week, 0 for all (default: %(default)s)",
     )
@@ -776,7 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     classify_cmd.add_argument(
         "--lookback",
-        type=int,
+        type=nonnegative_int,
         default=DEFAULT_LOOKBACK_SECONDS,
         help="seconds of system log to search (default: %(default)s)",
     )
@@ -789,7 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="log the classification but leave the screen alone",
     )
-    classify_cmd.add_argument("--now", type=float, help=argparse.SUPPRESS)
+    classify_cmd.add_argument("--now", type=finite_float, help=argparse.SUPPRESS)
     classify_cmd.set_defaults(func=cmd_classify)
 
     status = subparsers.add_parser("status", help="show effective guard rules")
@@ -818,7 +903,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except StateError as error:
+        print(f"error|state|{event_field(error)}")
+        return 1
 
 
 if __name__ == "__main__":
