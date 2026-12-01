@@ -6,6 +6,7 @@
 #   git copy abc123 def456 ~/phone  # individual commits, in command order
 #   git copy -3 ~/phone -- bin      # only changes under bin/
 #   git copy --existing-only -3 ~/phone  # only files ~/phone already has
+#   git copy --new=ask main~3..main ~/phone  # choose which new files to add
 #
 # The last argument before -- is the destination; the arguments before it name
 # commits in the current repository, and the paths after -- limit what is
@@ -13,10 +14,11 @@
 # but keep their authors, messages, and dates. Merge commits are refused. A
 # commit that would add nothing because it is already applied or empty is
 # dropped unless --keep-empty is given. A commit outside the selected paths is
-# always dropped. With --existing-only,
-# changes that add a file or rename one are ignored, so the destination never
-# gains a path it did not already have. --diff-filter selects which kinds of
-# change are copied, using the same letters as git diff --diff-filter.
+# always dropped. With --existing-only, changes that add a file or rename one
+# are ignored, so the destination never gains a path it did not already have.
+# --new=ask asks once per such path whether to copy it; yes also copies the
+# commit that introduces it. --diff-filter selects which kinds of change are
+# copied, using the same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -40,11 +42,15 @@
 # and offers to replay the commits between it and the source parent, so the
 # file catches up through the same changes instead of merging across them. The
 # prompt names the commits and the files each would copy. Filters still apply:
-# an addition dropped by --exists or --diff-filter is never pulled in, and a
+# an addition dropped by --new or --diff-filter is never pulled in, and a
 # deletion of an absent path is treated as already done rather than adding the
 # file only to delete it again. --missing=include|skip answers the prompt
 # without a terminal; --missing=skip skips a commit whose file is behind.
 set -euo pipefail
+
+# Prompts read from the original stdin even when they run inside a while-read
+# loop fed by a here-string or a process substitution.
+exec 3<&0
 
 usage() {
     cat <<'EOF'
@@ -67,9 +73,16 @@ Options:
   -v, --verbose    show the files each commit changes in a dry run, and why a
                    divergent file cannot be caught up while copying
       --keep-empty keep commits whose changes are empty or already applied
+      --new=ask|include|skip
+                   what to do about paths the destination does not have yet:
+                   ask once per path and copy only the accepted ones, copy
+                   them all (default), or copy none. Answering yes also copies
+                   the commit that introduces the path. a and d answer every
+                   remaining path. With ask, an unanswered prompt exits 2
+                   rather than silently leaving the paths out
   -e, --exists, --existing-only
-                   ignore added files and renames; only apply changes to
-                   paths the destination already has
+                   same as --new=skip: only apply changes to paths the
+                   destination already has
       --diff-filter=FILTER
                    only copy the change kinds in FILTER, like git diff
                    --diff-filter; lowercase letters exclude them (default: all)
@@ -78,7 +91,10 @@ Options:
                    older version of it: ask before copying the source commits
                    that would catch it up (default), copy them, or skip the
                    commit. Answering no to the prompt leaves the commit to
-                   the merge. The filters still apply
+                   the merge. The filters still apply. With --new=ask or
+                   --new=skip, --new decides whether a missing path may be
+                   created; --missing still handles an existing file that is
+                   behind the source
       --conflicts=auto|open|skip|stop
                    when a commit does not apply: open git conflicts and
                    continue after it is resolved; quitting the resolver
@@ -94,6 +110,7 @@ Examples:
   git copy 1f3fc4f 574b430b ~/phone
   git copy 574b430b ~/phone -- bin
   git copy --existing-only -3 ~/phone
+  git copy --new=ask -3 ~/phone
   git copy --diff-filter=MD -3 ~/phone
 EOF
 }
@@ -106,7 +123,7 @@ die() {
 dry_run=0
 verbose=0
 keep_empty=0
-existing_only=0
+new=include
 missing=ask
 conflicts=auto
 diff_filter=''
@@ -118,7 +135,13 @@ while (($#)); do
         -n|--dry-run) dry_run=1 ;;
         -v|--verbose) verbose=1 ;;
         --keep-empty) keep_empty=1 ;;
-        -e|--exists|--existing-only) existing_only=1 ;;
+        -e|--exists|--existing-only) new=skip ;;
+        --new=*) new=${1#*=} ;;
+        --new)
+            (($# >= 2)) || die '--new needs a value'
+            new=$2
+            shift
+            ;;
         --conflicts=*) conflicts=${1#*=} ;;
         --conflicts)
             (($# >= 2)) || die '--conflicts needs a value'
@@ -151,6 +174,9 @@ done
 
 [[ $diff_filter =~ ^[ACDMRTUXB*acdmrtuxb]*$ ]] ||
     die "invalid --diff-filter: $diff_filter"
+
+[[ $new == ask || $new == include || $new == skip ]] ||
+    die "invalid --new: $new (want ask, include, or skip)"
 
 [[ $missing == ask || $missing == include || $missing == skip ]] ||
     die "invalid --missing: $missing (want ask, include, or skip)"
@@ -222,41 +248,138 @@ collect_changes() {
     done < <(git show "${show_args[@]}")
 }
 
-# Keep only changes to paths the destination already has. Added files and
-# renames are ignored: a rename would create a path the destination lacks, so
-# both of its sides are dropped and the old path stays untouched.
-include_existing_changes() {
-    local sha=$1 kind p1 p2
-    local included=''
+declare -A new_decision=()
+declare -A filter_have=()
+new_asked=()
+new_declined=()
+new_all=0
+new_none=0
+
+# Ask once per path whether the copy may create it, and cache the answer for
+# the run. A dry run accepts everything for the preview and records the paths
+# in new_asked instead of prompting. Returns 0 when the path should be copied.
+decide_new_path() {
+    local path=$1 sha=$2 kind=$3 from=$4 answer detail
+    if [[ -n ${new_decision[$path]+set} ]]; then
+        [[ ${new_decision[$path]} == 1 ]]
+        return
+    fi
+    if [[ $new == skip ]]; then
+        new_decision[$path]=0
+        return 1
+    fi
+    if ((dry_run)); then
+        new_decision[$path]=1
+        new_asked+=("$path")
+        return 0
+    fi
+    if ((new_all)); then
+        new_decision[$path]=1
+        return 0
+    fi
+    if ((new_none)); then
+        new_decision[$path]=0
+        new_declined+=("$path")
+        return 1
+    fi
+
+    case $kind in
+        A) detail="would be added by" ;;
+        R) detail="would be created by renaming '$from' in" ;;
+        C) detail="would be created by copying '$from' in" ;;
+        *) detail="would be changed by" ;;
+    esac
+
+    printf "\n%s does not have '%s'.\n" "$destination" "$path" >&2
+    if [[ $kind == A || $kind == R || $kind == C ]]; then
+        printf 'It %s %s.\n' "$detail" \
+            "$(git show -s --format='%h (%s)' "$sha")" >&2
+    else
+        printf 'It %s %s; the commit that adds it is copied too.\n' "$detail" \
+            "$(git show -s --format='%h (%s)' "$sha")" >&2
+    fi
+    printf 'Copy it? [y/N/a/d] ' >&2
+    if ! IFS= read -r answer <&3; then
+        printf '\n' >&2
+        die "no answer for '$path'; use --new=include or --new=skip"
+    fi
+    case $answer in
+        [yY]|[yY][eE][sS]) new_decision[$path]=1 ;;
+        [aA]|[aA][lL][lL]) new_all=1; new_decision[$path]=1 ;;
+        [dD]|[dD][eE][nN][yY]*) new_none=1; new_decision[$path]=0 ;;
+        *) new_decision[$path]=0 ;;
+    esac
+    if [[ ${new_decision[$path]} == 1 ]]; then
+        return 0
+    fi
+    new_declined+=("$path")
+    return 1
+}
+
+# The file set the copy starts from, before any commit is applied.
+snapshot_dest_paths() {
+    local path
+    filter_have=()
+    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
+        while IFS= read -r path; do
+            filter_have[$path]=1
+        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
+    fi
+}
+
+# Keep changes to paths the destination has, and consult --new for the rest.
+# Added files and renames are dropped without asking under --new=skip, so a
+# rename leaves both sides alone and the old path stays untouched. Accepted
+# paths enter the simulated file set, so later commits need no second answer.
+filter_new_changes() {
+    local sha=$1 kind p1 p2 included=''
     while IFS=$'\t' read -r kind p1 p2; do
         [[ -n $kind ]] || continue
         case $kind in
-            A|R|C)
+            A)
+                if [[ -n ${filter_have[$p1]+set} ]]; then
+                    # The destination already has the path, so the addition
+                    # is already done.
+                    :
+                elif decide_new_path "$p1" "$sha" A ''; then
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                    filter_have[$p1]=1
+                fi
+                ;;
+            R|C)
+                if [[ -n ${filter_have[$p2]+set} ]]; then
+                    # The target already exists, so this creates no path.
+                    # Leave both sides alone, as --new=skip does.
+                    :
+                elif decide_new_path "$p2" "$sha" "$kind" "$p1"; then
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                    # The source is needed to create the target, so it comes
+                    # along without a second question.
+                    new_decision[$p1]=1
+                    if [[ $kind == R ]]; then
+                        unset 'filter_have[$p1]'
+                    fi
+                    filter_have[$p2]=1
+                fi
                 ;;
             D)
-                if [[ -n ${have[$p1]+set} ]]; then
+                if [[ -n ${filter_have[$p1]+set} ]]; then
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    unset 'have[$p1]'
+                    unset 'filter_have[$p1]'
                 fi
                 ;;
             *)
-                if [[ -n ${have[$p1]+set} ]]; then
+                if [[ -n ${filter_have[$p1]+set} ]]; then
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                elif decide_new_path "$p1" "$sha" "$kind" ''; then
+                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                    filter_have[$p1]=1
                 fi
                 ;;
         esac
     done <<<"${changes[$sha]}"
     changes[$sha]=$included
 }
-
-declare -A have=()
-if ((existing_only)); then
-    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
-        while IFS= read -r path; do
-            have[$path]=1
-        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
-    fi
-fi
 
 # Generate one patch per commit, honoring the pathspec. A commit that touches
 # none of the paths produces no patch at all, so it is skipped. The ^! range
@@ -286,7 +409,7 @@ make_patch() {
         GIT_LITERAL_PATHSPECS=1 \
             git format-patch --full-index --stdout "${rev_args[@]}" \
             -- "${selected[@]}" >"$out"
-    elif ((${#paths[@]})) || ((existing_only)) || [[ -n $diff_filter ]]; then
+    elif ((${#paths[@]})) || [[ $new != include ]] || [[ -n $diff_filter ]]; then
         # Nothing matched the pathspec or filters; an empty commit does not
         # get a header either, as before.
         : >"$out"
@@ -325,13 +448,23 @@ provider_for() {
     return 0
 }
 
+print_declined_paths() {
+    ((${#new_declined[@]})) || return 0
+    printf '\ngit copy: left these new paths out:\n' >&2
+    printf '  %s\n' "${new_declined[@]}" >&2
+    printf 'Re-run from an earlier commit with --new=include to add them.\n' >&2
+}
+
 patched=()
 scratch_patch=$patch_dir/scratch.patch
+if [[ $new != include ]]; then
+    snapshot_dest_paths
+fi
 for sha in "${commits[@]}"; do
     collect_changes "$sha"
 
-    if ((existing_only)); then
-        include_existing_changes "$sha"
+    if [[ $new != include ]]; then
+        filter_new_changes "$sha"
     fi
 
     make_patch "$sha" "$scratch_patch"
@@ -340,6 +473,10 @@ for sha in "${commits[@]}"; do
 done
 
 if ((${#patched[@]} == 0)); then
+    if [[ $new == ask ]] && ((${#new_declined[@]})); then
+        print_declined_paths
+        exit 0
+    fi
     if ((${#paths[@]})); then
         echo "git copy: no commits touch ${paths[*]}" >&2
     else
@@ -471,6 +608,12 @@ print_plan() {
         printf '\nFiles (%d):\n' "${#unique[@]}"
         printf '  %s\n' "${unique[@]}"
     fi
+
+    if [[ $new == ask ]] && ((${#new_asked[@]})); then
+        printf '\nWould ask before copying these new paths (%d):\n' \
+            "${#new_asked[@]}"
+        printf '  %s\n' "${new_asked[@]}"
+    fi
 }
 
 if ((dry_run)); then
@@ -553,24 +696,6 @@ drop_satisfied_deletions() {
     ((removed))
 }
 
-# The --exists filter against the destination as it stands right now, for a
-# commit looked up while applying rather than while planning.
-filter_existing_dest() {
-    local sha=$1 kind p1 p2 out=''
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        case $kind in
-            A|R|C) ;;
-            *)
-                if dest_has "$p1"; then
-                    out+=$kind$'\t'$p1$'\t'$p2$'\n'
-                fi
-                ;;
-        esac
-    done <<<"${changes[$sha]}"
-    changes[$sha]=$out
-}
-
 change_supplies() {
     local sha=$1 path=$2 kind p1 p2
     while IFS=$'\t' read -r kind p1 p2; do
@@ -596,7 +721,7 @@ print_changes() {
 confirm_include() {
     local answer
     printf 'Include it and continue? [y/N] ' >&2
-    if ! IFS= read -r answer; then
+    if ! IFS= read -r answer <&3; then
         printf '\n' >&2
         return 1
     fi
@@ -718,8 +843,8 @@ print_catch_up_diff() {
 
 # Print the commits that would carry a path from the basis to the consumer's
 # parent, with the paths each would copy under the current filters. The
-# simulated file set lets --exists see files added by an earlier commit in the
-# same catch-up chain.
+# simulated file set lets --new=skip see files added by an earlier commit in
+# the same catch-up chain.
 preview_gap_commits() {
     local consumer=$1 path=$2 basis=$3 c kind p1 p2 out p
     declare -A preview_have=()
@@ -730,7 +855,7 @@ preview_gap_commits() {
     while IFS= read -r c; do
         [[ -n $c ]] || continue
         collect_changes "$c"
-        if ((existing_only)); then
+        if [[ $new == skip ]]; then
             out=''
             while IFS=$'\t' read -r kind p1 p2; do
                 [[ -n $kind ]] || continue
@@ -877,8 +1002,9 @@ resolve_dependency() {
         fi
 
         collect_changes "$provider"
-        if ((existing_only)); then
-            filter_existing_dest "$provider"
+        if [[ $new != include ]]; then
+            snapshot_dest_paths
+            filter_new_changes "$provider"
         fi
 
         printf '\n%s needs %s, which the destination does not have.\n' \
@@ -891,21 +1017,30 @@ resolve_dependency() {
         fi
 
         if ! change_supplies "$provider" "$path"; then
-            if ((existing_only)); then
-                printf 'git copy: --exists ignores added files and renames, so this cannot supply %s.\n' \
-                    "$path" >&2
-            else
-                printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
-                    "$path" >&2
-            fi
+            case $new in
+                skip)
+                    printf 'git copy: --new=skip ignores added files and renames, so this cannot supply %s.\n' \
+                        "$path" >&2
+                    ;;
+                ask)
+                    printf 'git copy: --new=ask left %s out, so %s cannot supply it.\n' \
+                        "$path" "$short" >&2
+                    ;;
+                *)
+                    printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
+                        "$path" >&2
+                    ;;
+            esac
             return 1
         fi
 
-        case $missing in
-            skip) return 1 ;;
-            include) ;;
-            *) confirm_include || return 1 ;;
-        esac
+        if [[ $new == include ]]; then
+            case $missing in
+                skip) return 1 ;;
+                include) ;;
+                *) confirm_include || return 1 ;;
+            esac
+        fi
 
         attempted[$provider]=1
         rc=0
@@ -1007,6 +1142,8 @@ for sha in "${patched[@]}"; do
     attempted[$sha]=1
     apply_with_deps "$sha" 0 || true
 done
+
+print_declined_paths
 
 if ((${#skipped[@]})); then
     printf '\ngit copy: skipped %d commit(s):\n' "${#skipped[@]}" >&2

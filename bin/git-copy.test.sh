@@ -773,6 +773,181 @@ check_status 2 git copy "$merged" "$root/merge-target"
 [ "$(git -C "$root/merge-target" rev-parse HEAD)" = "$head_before" ] ||
     fail 'merge-target changed'
 
+# --new=ask asks about each path the destination lacks. Answering yes copies
+# the new file along with the changes to files it already has.
+new_dst_file new-ask-yes existing before
+if ! out=$(printf 'y\n' | git copy --new=ask "$existing_update" \
+    "$root/new-ask-yes" 2>&1); then
+    fail "new-ask-yes failed: $out"
+fi
+[ -e "$root/new-ask-yes/brand-new" ] ||
+    fail 'new-ask-yes did not copy the new file'
+[ "$(cat "$root/new-ask-yes/existing")" = after ] ||
+    fail 'new-ask-yes did not update the existing file'
+case $out in
+    *"does not have 'brand-new'"*) ;;
+    *) fail "new-ask-yes did not name the new path: $out" ;;
+esac
+want='base
+add existing
+update existing and add brand-new'
+[ "$(subjects "$root/new-ask-yes")" = "$want" ] ||
+    fail "new-ask-yes subjects: $(subjects "$root/new-ask-yes")"
+
+# Answering no still copies the rest of the commit.
+new_dst_file new-ask-no existing before
+if ! out=$(printf 'n\n' | git copy --new=ask "$existing_update" \
+    "$root/new-ask-no" 2>&1); then
+    fail "new-ask-no failed: $out"
+fi
+[ -e "$root/new-ask-no/brand-new" ] &&
+    fail 'new-ask-no copied the declined file'
+[ "$(cat "$root/new-ask-no/existing")" = after ] ||
+    fail 'new-ask-no did not update the existing file'
+want='base
+add existing
+update existing and add brand-new'
+[ "$(subjects "$root/new-ask-no")" = "$want" ] ||
+    fail "new-ask-no subjects: $(subjects "$root/new-ask-no")"
+
+# An addition the destination already has is not new, so it asks nothing and
+# keeps the destination's version.
+new_dst_file new-ask-present existing before
+echo keep >"$root/new-ask-present/brand-new"
+git -C "$root/new-ask-present" add brand-new
+git -C "$root/new-ask-present" commit -qm 'add brand-new'
+if ! out=$(git copy --new=ask "$existing_update" \
+    "$root/new-ask-present" </dev/null 2>&1); then
+    fail "new-ask-present failed: $out"
+fi
+[ "$(cat "$root/new-ask-present/brand-new")" = keep ] ||
+    fail 'new-ask-present replaced the existing file'
+[ "$(cat "$root/new-ask-present/existing")" = after ] ||
+    fail 'new-ask-present did not update the existing file'
+
+# A commit whose only changes are declined new files is dropped without
+# turning the run into an error, so a copy cursor can move past it.
+new_dst new-ask-none
+head_before=$(git -C "$root/new-ask-none" rev-parse HEAD)
+if ! out=$(printf 'd\n' | git copy --new=ask "$mixed" \
+    "$root/new-ask-none" 2>&1); then
+    fail "new-ask-none failed: $out"
+fi
+[ "$(git -C "$root/new-ask-none" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-none changed the destination'
+[ -e "$root/new-ask-none/bin/tool" ] &&
+    fail 'new-ask-none added bin/tool'
+[ -e "$root/new-ask-none/notes/skip" ] &&
+    fail 'new-ask-none added notes/skip'
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 1 ] ||
+    fail "new-ask-none asked $prompts times, want 1"
+case $out in
+    *'left these new paths out:'*'bin/tool'*'notes/skip'*) ;;
+    *) fail "new-ask-none did not list the declined paths: $out" ;;
+esac
+
+# Answering a accepts every remaining new path without asking again.
+new_dst new-ask-all
+if ! out=$(printf 'a\n' | git copy --new=ask "$mixed" \
+    "$root/new-ask-all" 2>&1); then
+    fail "new-ask-all failed: $out"
+fi
+[ -e "$root/new-ask-all/bin/tool" ] ||
+    fail 'new-ask-all did not add bin/tool'
+[ -e "$root/new-ask-all/notes/skip" ] ||
+    fail 'new-ask-all did not add notes/skip'
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 1 ] ||
+    fail "new-ask-all asked $prompts times, want 1"
+want='base
+add tool and notes'
+[ "$(subjects "$root/new-ask-all")" = "$want" ] ||
+    fail "new-ask-all subjects: $(subjects "$root/new-ask-all")"
+
+# Accepting a change to a path the destination lacks also pulls in the commit
+# that adds it, without a second --missing prompt.
+new_dst new-ask-missing
+if ! out=$(printf 'y\n' | git copy --new=ask "$dep_update" \
+    "$root/new-ask-missing" 2>&1); then
+    fail "new-ask-missing failed: $out"
+fi
+[ "$(cat "$root/new-ask-missing/dep")" = 'dep v2' ] ||
+    fail 'new-ask-missing did not catch dep up'
+want='base
+add dep
+update dep'
+[ "$(subjects "$root/new-ask-missing")" = "$want" ] ||
+    fail "new-ask-missing subjects: $(subjects "$root/new-ask-missing")"
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 1 ] ||
+    fail "new-ask-missing asked $prompts times, want 1"
+
+# Declining it leaves the commit out and still succeeds.
+new_dst new-ask-missing-no
+head_before=$(git -C "$root/new-ask-missing-no" rev-parse HEAD)
+if ! out=$(printf 'n\n' | git copy --new=ask "$dep_update" \
+    "$root/new-ask-missing-no" 2>&1); then
+    fail "new-ask-missing-no failed: $out"
+fi
+[ "$(git -C "$root/new-ask-missing-no" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-missing-no changed the destination'
+[ ! -e "$root/new-ask-missing-no/dep" ] ||
+    fail 'new-ask-missing-no added dep'
+
+# A rename is a new path too. Saying yes moves the file; saying no leaves both
+# sides alone.
+new_dst_file new-ask-rename existing after
+if ! out=$(printf 'y\n' | git copy --new=ask "$existing_rename" \
+    "$root/new-ask-rename" 2>&1); then
+    fail "new-ask-rename failed: $out"
+fi
+[ -e "$root/new-ask-rename/existing" ] &&
+    fail 'new-ask-rename kept the rename source'
+[ "$(cat "$root/new-ask-rename/renamed-existing")" = after ] ||
+    fail 'new-ask-rename did not create the target'
+case $out in
+    *"renaming 'existing'"*) ;;
+    *) fail "new-ask-rename did not describe the rename: $out" ;;
+esac
+
+new_dst_file new-ask-rename-no existing after
+if ! out=$(printf 'n\n' | git copy --new=ask "$existing_rename" \
+    "$root/new-ask-rename-no" 2>&1); then
+    fail "new-ask-rename-no failed: $out"
+fi
+[ "$(cat "$root/new-ask-rename-no/existing")" = after ] ||
+    fail 'new-ask-rename-no changed the old path'
+[ -e "$root/new-ask-rename-no/renamed-existing" ] &&
+    fail 'new-ask-rename-no created the target'
+
+# A dry run lists the paths it would ask about and does not read stdin.
+new_dst_file new-ask-preview existing before
+head_before=$(git -C "$root/new-ask-preview" rev-parse HEAD)
+out=$(git copy -n --new=ask "$existing_update" "$root/new-ask-preview" </dev/null)
+[ "$(git -C "$root/new-ask-preview" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-preview changed the destination'
+case $out in
+    *'Would ask before copying these new paths (1):'*'brand-new'*) ;;
+    *) fail "new-ask-preview did not list the new path: $out" ;;
+esac
+case $out in
+    *'Copy it?'*) fail 'new-ask-preview prompted' ;;
+esac
+
+# A closed stdin is an error, not a silent decision to leave every path out.
+new_dst new-ask-eof
+head_before=$(git -C "$root/new-ask-eof" rev-parse HEAD)
+got=0
+git copy --new=ask "$only_new" "$root/new-ask-eof" </dev/null >/dev/null 2>&1 ||
+    got=$?
+[ "$got" -eq 2 ] ||
+    fail "new-ask-eof exited $got, want 2"
+[ "$(git -C "$root/new-ask-eof" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-eof changed the destination'
+[ ! -e "$root/new-ask-eof/only-new" ] ||
+    fail 'new-ask-eof copied the new file'
+
 # Usage errors.
 check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
@@ -780,6 +955,7 @@ check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
 check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
 check_status 2 git copy --missing=bogus -1 "$root/dry-run"
+check_status 2 git copy --new=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
