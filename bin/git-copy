@@ -17,8 +17,10 @@
 # always dropped. With --existing-only, changes that add a file or rename one
 # are ignored, so the destination never gains a path it did not already have.
 # --new=ask asks once per such path whether to copy it; yes also copies the
-# commit that introduces it. --diff-filter selects which kinds of change are
-# copied, using the same letters as git diff --diff-filter.
+# commit that introduces it. Answering u at that prompt goes back to the
+# previous question, and any unrecognized answer is asked again instead of
+# being treated as no. --diff-filter selects which kinds of change are copied,
+# using the same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -31,6 +33,12 @@
 # A resolution that leaves the destination as it was (the commit is already
 # applied) drops that commit and carries on. Ctrl-C aborts any am session and
 # stops without starting the next commit.
+#
+# Progress is saved after each answer and each commit that is applied, in
+# <destination>/.git/git-copy/progress. Re-running the same copy reuses those
+# answers and skips the commits already copied, so Ctrl-C and the next run
+# pick up near where the previous one stopped. The file is removed once there
+# is nothing left to resume.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -80,8 +88,9 @@ Options:
                    the commit that introduces the path. An addition of a path
                    the destination already has is treated as already applied
                    and dropped, as with --existing-only. a and d answer every
-                   remaining path. With ask, an unanswered prompt exits 2
-                   rather than silently leaving the paths out
+                   remaining path, and u goes back to the previous question.
+                   Any other answer asks again. With ask, an unanswered prompt
+                   exits 2 rather than silently leaving the paths out
   -e, --exists, --existing-only
                    same as --new=skip: only apply changes to paths the
                    destination already has
@@ -194,6 +203,10 @@ unset 'args[-1]'
 git -C "$destination" rev-parse --git-dir >/dev/null 2>&1 ||
     die "destination is not a git repository: $destination"
 
+git_dir=$(git -C "$destination" rev-parse --absolute-git-dir)
+state_dir=$git_dir/git-copy
+state_file=$state_dir/progress
+
 declare -A seen=()
 commits=()
 
@@ -251,23 +264,130 @@ collect_changes() {
 }
 
 declare -A new_decision=()
+declare -A decision_interactive=()
+declare -A declined_seen=()
+declare -A applied_dest=()
 declare -A filter_have=()
 # Paths accepted as the source of a rename or copy. A later provider that adds
 # one of them may include it without asking, but other changes still prompt.
 declare -A new_source=()
 new_asked=()
 new_declined=()
+decision_order=()
 new_all=0
 new_none=0
 
+# The saved state belongs to one kind of copy: same source repository, paths
+# and filtering options. The commit list is deliberately left out, because a
+# source that gained a commit between Ctrl-C and resume should still reuse the
+# earlier answers and applied commits. A different repository or filter set
+# starts over rather than inheriting decisions that no longer make sense.
+compute_state_sig() {
+    local path
+    {
+        printf 'v1\0'
+        printf '%s\0' "$(git rev-parse --absolute-git-dir)"
+        for path in "${paths[@]}"; do
+            printf 'p%s\0' "$path"
+        done
+        printf 'o%s\0%s\0%s\0%s\0' \
+            "$diff_filter" "$new" "$missing" "$keep_empty"
+    } | git hash-object --stdin
+}
+
+load_state() {
+    ((dry_run)) && return 0
+    [[ -f $state_file ]] || return 0
+    local tag sig key value interactive
+    IFS=$'\t' read -r tag sig <"$state_file" || return 0
+    [[ $tag == sig && $sig == "$state_sig" ]] || return 0
+
+    while IFS=$'\t' read -r tag key value interactive; do
+        case $tag in
+            new)
+                new_decision[$key]=$value
+                if [[ $interactive == 1 ]]; then
+                    decision_interactive[$key]=1
+                    decision_order+=("$key")
+                fi
+                ;;
+            source) new_source[$key]=1 ;;
+            commit) applied_dest[$key]=$value ;;
+        esac
+    done < <(tail -n +2 -- "$state_file")
+}
+
+save_state() {
+    ((dry_run)) && return 0
+    [[ -n ${state_file:-} ]] || return 0
+    local tmp path sha
+    mkdir -p "$state_dir" || return 0
+    tmp=$state_file.tmp.$$
+    {
+        printf 'sig\t%s\n' "$state_sig"
+        for path in "${decision_order[@]}"; do
+            [[ -n ${new_decision[$path]+set} ]] || continue
+            printf 'new\t%s\t%s\t1\n' "$path" "${new_decision[$path]}"
+        done
+        for path in "${!new_decision[@]}"; do
+            [[ -n ${decision_interactive[$path]+set} ]] && continue
+            printf 'new\t%s\t%s\t0\n' "$path" "${new_decision[$path]}"
+        done
+        for path in "${!new_source[@]}"; do
+            printf 'source\t%s\n' "$path"
+        done
+        for sha in "${!applied_dest[@]}"; do
+            printf 'commit\t%s\t%s\n' "$sha" "${applied_dest[$sha]}"
+        done
+    } >"$tmp" || {
+        rm -f "$tmp"
+        return 0
+    }
+    mv -f "$tmp" "$state_file" || rm -f "$tmp"
+}
+
+record_applied() {
+    local sha=$1 dst
+    dst=$(git -C "$destination" rev-parse --quiet --verify HEAD) || return 0
+    applied_dest[$sha]=$dst
+    save_state
+}
+
+# A previous run recorded where this source commit landed. Skip it only while
+# that destination commit still exists and is part of the current history, so
+# a reset or rebase makes the copy try the commit again.
+is_applied() {
+    local sha=$1 dst
+    [[ -n ${applied_dest[$sha]+set} ]] || return 1
+    dst=${applied_dest[$sha]}
+    if ! git -C "$destination" cat-file -e "$dst^{commit}" 2>/dev/null ||
+        ! git -C "$destination" merge-base --is-ancestor "$dst" HEAD 2>/dev/null; then
+        unset "applied_dest[$sha]"
+        save_state
+        return 1
+    fi
+    return 0
+}
+
+decline_path() {
+    local path=$1
+    [[ -n ${declined_seen[$path]+set} ]] && return 0
+    declined_seen[$path]=1
+    new_declined+=("$path")
+}
+
 # Ask once per path whether the copy may create it, and cache the answer for
 # the run. A dry run accepts everything for the preview and records the paths
-# in new_asked instead of prompting. Returns 0 when the path should be copied.
+# in new_asked instead of prompting. Returns 0 when the path should be copied,
+# 1 when it is left out, and 2 when the previous answer was undone.
 decide_new_path() {
-    local path=$1 sha=$2 kind=$3 from=$4 answer detail
+    local path=$1 sha=$2 kind=$3 from=$4 answer detail undo_path
     if [[ -n ${new_decision[$path]+set} ]]; then
-        [[ ${new_decision[$path]} == 1 ]]
-        return
+        if [[ ${new_decision[$path]} == 1 ]]; then
+            return 0
+        fi
+        decline_path "$path"
+        return 1
     fi
     if [[ $new == skip ]]; then
         new_decision[$path]=0
@@ -280,11 +400,13 @@ decide_new_path() {
     fi
     if ((new_all)); then
         new_decision[$path]=1
+        save_state
         return 0
     fi
     if ((new_none)); then
         new_decision[$path]=0
-        new_declined+=("$path")
+        decline_path "$path"
+        save_state
         return 1
     fi
 
@@ -303,23 +425,69 @@ decide_new_path() {
         printf 'It %s %s; the commit that adds it is copied too.\n' "$detail" \
             "$(git show -s --format='%h (%s)' "$sha")" >&2
     fi
-    printf 'Copy it? [y/N/a/d] ' >&2
-    if ! IFS= read -r answer <&3; then
-        printf '\n' >&2
-        die "no answer for '$path'; use --new=include or --new=skip"
-    fi
-    case $answer in
-        [yY]|[yY][eE][sS]) new_decision[$path]=1 ;;
-        [aA]|[aA][lL][lL]) new_all=1; new_decision[$path]=1 ;;
-        [dD]|[dD][eE][nN][yY]*) new_none=1; new_decision[$path]=0 ;;
-        *) new_decision[$path]=0 ;;
-    esac
-    if [[ ${new_decision[$path]} == 1 ]]; then
-        return 0
-    fi
-    new_declined+=("$path")
-    return 1
+
+    while :; do
+        printf 'Copy it? [y/N/a/d/u] ' >&2
+        if ! IFS= read -r answer <&3; then
+            printf '\n' >&2
+            die "no answer for '$path'; use --new=include or --new=skip"
+        fi
+        case $answer in
+            [yY]|[yY][eE][sS])
+                new_decision[$path]=1
+                decision_interactive[$path]=1
+                decision_order+=("$path")
+                save_state
+                return 0
+                ;;
+            ''|[nN]|[nN][oO])
+                new_decision[$path]=0
+                decision_interactive[$path]=1
+                decision_order+=("$path")
+                decline_path "$path"
+                save_state
+                return 1
+                ;;
+            [aA]|[aA][lL][lL])
+                new_all=1
+                new_decision[$path]=1
+                decision_interactive[$path]=1
+                decision_order+=("$path")
+                save_state
+                return 0
+                ;;
+            [dD]|[dD][eE][nN][yY]*)
+                new_none=1
+                new_decision[$path]=0
+                decision_interactive[$path]=1
+                decision_order+=("$path")
+                decline_path "$path"
+                save_state
+                return 1
+                ;;
+            [uU]|[uU][nN][dD][oO])
+                if ((${#decision_order[@]} == 0)); then
+                    printf 'Nothing to undo.\n' >&2
+                    continue
+                fi
+                undo_path=${decision_order[-1]}
+                unset "decision_order[$((${#decision_order[@]} - 1))]"
+                decision_order=("${decision_order[@]}")
+                unset "new_decision[$undo_path]"
+                unset "decision_interactive[$undo_path]"
+                save_state
+                printf 'git copy: going back to the previous question\n' >&2
+                return 2
+                ;;
+            *)
+                printf 'Please answer y, n, a, d, or u.\n' >&2
+                ;;
+        esac
+    done
 }
+
+state_sig=$(compute_state_sig)
+load_state
 
 # The file set the copy starts from, before any commit is applied.
 snapshot_dest_paths() {
@@ -337,7 +505,7 @@ snapshot_dest_paths() {
 # rename leaves both sides alone and the old path stays untouched. Accepted
 # paths enter the simulated file set, so later commits need no second answer.
 filter_new_changes() {
-    local sha=$1 kind p1 p2 included=''
+    local sha=$1 kind p1 p2 included='' rc
     while IFS=$'\t' read -r kind p1 p2; do
         [[ -n $kind ]] || continue
         case $kind in
@@ -351,9 +519,16 @@ filter_new_changes() {
                     # source, so pull in the commit that creates it.
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
                     filter_have[$p1]=1
-                elif decide_new_path "$p1" "$sha" A ''; then
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    filter_have[$p1]=1
+                else
+                    rc=0
+                    decide_new_path "$p1" "$sha" A '' || rc=$?
+                    case $rc in
+                        0)
+                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                            filter_have[$p1]=1
+                            ;;
+                        2) return 2 ;;
+                    esac
                 fi
                 ;;
             R|C)
@@ -361,17 +536,25 @@ filter_new_changes() {
                     # The target already exists, so this creates no path.
                     # Leave both sides alone, as --new=skip does.
                     :
-                elif decide_new_path "$p2" "$sha" "$kind" "$p1"; then
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    # The source is needed to create the target, so pull in
-                    # the commit that adds it without a second question. Keep
-                    # this separate from new_decision so a later modification
-                    # of the source still asks.
-                    new_source[$p1]=1
-                    if [[ $kind == R ]]; then
-                        unset 'filter_have[$p1]'
-                    fi
-                    filter_have[$p2]=1
+                else
+                    rc=0
+                    decide_new_path "$p2" "$sha" "$kind" "$p1" || rc=$?
+                    case $rc in
+                        0)
+                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                            # The source is needed to create the target, so
+                            # pull in the commit that adds it without a second
+                            # question. Keep this separate from new_decision
+                            # so a later modification of the source still asks.
+                            new_source[$p1]=1
+                            save_state
+                            if [[ $kind == R ]]; then
+                                unset 'filter_have[$p1]'
+                            fi
+                            filter_have[$p2]=1
+                            ;;
+                        2) return 2 ;;
+                    esac
                 fi
                 ;;
             D)
@@ -383,9 +566,16 @@ filter_new_changes() {
             *)
                 if [[ -n ${filter_have[$p1]+set} ]]; then
                     included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                elif decide_new_path "$p1" "$sha" "$kind" ''; then
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    filter_have[$p1]=1
+                else
+                    rc=0
+                    decide_new_path "$p1" "$sha" "$kind" '' || rc=$?
+                    case $rc in
+                        0)
+                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
+                            filter_have[$p1]=1
+                            ;;
+                        2) return 2 ;;
+                    esac
                 fi
                 ;;
         esac
@@ -467,24 +657,49 @@ print_declined_paths() {
     printf 'Re-run from an earlier commit with --new=include to add them.\n' >&2
 }
 
+reset_prepass() {
+    patched=()
+    changes=()
+    new_asked=()
+    new_declined=()
+    declined_seen=()
+    new_all=0
+    new_none=0
+    if [[ $new != include ]]; then
+        snapshot_dest_paths
+    fi
+}
+
 patched=()
 scratch_patch=$patch_dir/scratch.patch
-if [[ $new != include ]]; then
-    snapshot_dest_paths
-fi
-for sha in "${commits[@]}"; do
-    collect_changes "$sha"
+while :; do
+    reset_prepass
+    undo=0
+    for sha in "${commits[@]}"; do
+        collect_changes "$sha"
 
-    if [[ $new != include ]]; then
-        filter_new_changes "$sha"
-    fi
+        if [[ $new != include ]]; then
+            rc=0
+            filter_new_changes "$sha" || rc=$?
+            if ((rc == 2)); then
+                undo=1
+                break
+            fi
+        fi
 
-    make_patch "$sha" "$scratch_patch"
-    [[ -s $scratch_patch ]] || continue
-    patched+=("$sha")
+        make_patch "$sha" "$scratch_patch"
+        # Keep an already-copied commit in the plan even when its changes no
+        # longer make a patch (the destination now has them), so resuming can
+        # skip it and still finish instead of reporting nothing to copy.
+        if [[ -s $scratch_patch ]] || is_applied "$sha"; then
+            patched+=("$sha")
+        fi
+    done
+    ((undo)) || break
 done
 
 if ((${#patched[@]} == 0)); then
+    rm -f "$state_file"
     if [[ $new == ask ]] && ((${#new_declined[@]})); then
         print_declined_paths
         exit 0
@@ -638,7 +853,6 @@ if ! git -C "$destination" diff --quiet ||
     die "destination has uncommitted changes: $destination"
 fi
 
-git_dir=$(git -C "$destination" rev-parse --absolute-git-dir)
 if [[ -d $git_dir/rebase-apply ]]; then
     die "destination has an am session in progress: $destination
 Run 'git -C $destination am --abort' first, or finish it by hand."
@@ -732,12 +946,18 @@ print_changes() {
 
 confirm_include() {
     local answer
-    printf 'Include it and continue? [y/N] ' >&2
-    if ! IFS= read -r answer <&3; then
-        printf '\n' >&2
-        return 1
-    fi
-    [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
+    while :; do
+        printf 'Include it and continue? [y/N] ' >&2
+        if ! IFS= read -r answer <&3; then
+            printf '\n' >&2
+            return 1
+        fi
+        case $answer in
+            ''|[nN]|[nN][oO]) return 1 ;;
+            [yY]|[yY][eE][sS]) return 0 ;;
+            *) printf 'Please answer y or n.\n' >&2 ;;
+        esac
+    done
 }
 
 have_conflicts_tool() {
@@ -916,6 +1136,11 @@ drop_path_change() {
 apply_with_deps() {
     local sha=$1 depth=$2 patch rc
     local had_changes=0 existed
+    if is_applied "$sha"; then
+        ((verbose)) && printf 'git copy: %s is already copied\n' \
+            "$(git show -s --format='%h %s' "$sha")" >&2
+        return 0
+    fi
     [[ -n ${changes[$sha]} ]] && had_changes=1
     drop_satisfied_deletions "$sha" || true
 
@@ -945,6 +1170,7 @@ apply_with_deps() {
 
     import_preimage_blobs "$patch"
     if git -C "$destination" am "${am_args[@]}" <"$patch"; then
+        record_applied "$sha"
         return 0
     fi
 
@@ -961,7 +1187,10 @@ EOF
         rc=0
         resolve_conflicts "$sha" || rc=$?
         case $rc in
-            0) return 0 ;;
+            0)
+                record_applied "$sha"
+                return 0
+                ;;
             2)
                 printf 'git copy: skipped %s after quitting git conflicts\n' \
                     "$(git show -s --format='%h %s' "$sha")" >&2
@@ -1170,4 +1399,6 @@ or with --missing=include to pull in a needed commit automatically.
 EOF
     exit 1
 fi
+
+rm -f "$state_file"
 exit 0

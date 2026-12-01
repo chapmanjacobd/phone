@@ -756,6 +756,19 @@ update dep'
 [ "$(cat "$root/missing-ask-yes/dep")" = 'dep v2' ] ||
     fail 'missing-ask-yes did not update dep'
 
+# An unrecognized answer to the missing-file question is asked again.
+new_dst missing-ask-invalid
+if ! out=$(printf 'maybe\ny\n' | git copy "$dep_update" \
+    "$root/missing-ask-invalid" 2>&1); then
+    fail "missing-ask-invalid failed: $out"
+fi
+case $out in
+    *'Please answer y or n.'*) ;;
+    *) fail "missing-ask-invalid did not reject the invalid answer: $out" ;;
+esac
+[ "$(cat "$root/missing-ask-invalid/dep")" = 'dep v2' ] ||
+    fail 'missing-ask-invalid did not update dep after the valid answer'
+
 # A bare merge commit is refused instead of silently copying an ancestor.
 git -C "$src" checkout -q -b merge-side "$c1"
 echo side >"$src/side"
@@ -864,6 +877,74 @@ want='base
 add tool and notes'
 [ "$(subjects "$root/new-ask-all")" = "$want" ] ||
     fail "new-ask-all subjects: $(subjects "$root/new-ask-all")"
+[ ! -e "$(git -C "$root/new-ask-all" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
+    fail 'new-ask-all left progress behind after copying everything'
+
+# An unrecognized answer is rejected and asked again, and u undoes the
+# previous answer so it can be changed. Here bin/tool is first accepted and
+# then declined from the second question.
+new_dst new-ask-undo
+head_before=$(git -C "$root/new-ask-undo" rev-parse HEAD)
+if ! out=$(printf 'maybe\ny\nu\nn\nn\n' | git copy --new=ask "$mixed" \
+    "$root/new-ask-undo" 2>&1); then
+    fail "new-ask-undo failed: $out"
+fi
+[ "$(git -C "$root/new-ask-undo" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-undo changed the destination'
+[ -e "$root/new-ask-undo/bin/tool" ] &&
+    fail 'new-ask-undo added the undone path'
+[ -e "$root/new-ask-undo/notes/skip" ] &&
+    fail 'new-ask-undo added the declined path'
+case $out in
+    *'Please answer y, n, a, d, or u.'*) ;;
+    *) fail "new-ask-undo did not reject the invalid answer: $out" ;;
+esac
+case $out in
+    *'going back to the previous question'*) ;;
+    *) fail "new-ask-undo did not go back: $out" ;;
+esac
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 5 ] ||
+    fail "new-ask-undo asked $prompts times, want 5"
+
+# There is nothing to undo at the first question, so it asks again.
+new_dst new-ask-undo-first
+if ! out=$(printf 'u\ny\nn\n' | git copy --new=ask "$mixed" \
+    "$root/new-ask-undo-first" 2>&1); then
+    fail "new-ask-undo-first failed: $out"
+fi
+[ -e "$root/new-ask-undo-first/bin/tool" ] ||
+    fail 'new-ask-undo-first did not copy the accepted path'
+[ -e "$root/new-ask-undo-first/notes/skip" ] &&
+    fail 'new-ask-undo-first copied the declined path'
+case $out in
+    *'Nothing to undo.'*) ;;
+    *) fail "new-ask-undo-first did not explain the failed undo: $out" ;;
+esac
+
+# Undoing repeatedly walks back through the earlier questions.
+mkdir -p "$src/undo"
+printf 'a\n' >"$src/undo/a"
+printf 'b\n' >"$src/undo/b"
+printf 'c\n' >"$src/undo/c"
+git -C "$src" add undo
+git -C "$src" commit -qm 'add three undo paths'
+undo_three=$(git -C "$src" rev-parse HEAD)
+new_dst new-ask-undo-twice
+head_before=$(git -C "$root/new-ask-undo-twice" rev-parse HEAD)
+if ! out=$(printf 'y\ny\nu\nu\nn\nn\nn\n' | git copy --new=ask "$undo_three" \
+    "$root/new-ask-undo-twice" 2>&1); then
+    fail "new-ask-undo-twice failed: $out"
+fi
+[ "$(git -C "$root/new-ask-undo-twice" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-undo-twice changed the destination'
+for path in a b c; do
+    [ ! -e "$root/new-ask-undo-twice/undo/$path" ] ||
+        fail "new-ask-undo-twice added undo/$path"
+done
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 7 ] ||
+    fail "new-ask-undo-twice asked $prompts times, want 7"
 
 # Accepting a change to a path the destination lacks also pulls in the commit
 # that adds it, without a second --missing prompt.
@@ -964,6 +1045,61 @@ git copy --new=ask "$only_new" "$root/new-ask-eof" </dev/null >/dev/null 2>&1 ||
     fail 'new-ask-eof changed the destination'
 [ ! -e "$root/new-ask-eof/only-new" ] ||
     fail 'new-ask-eof copied the new file'
+
+# Progress is saved after each applied commit. After a Ctrl-C the same command
+# resumes at the conflict: the commit copied before it is skipped, and the
+# commits after it still apply.
+printf 'old\n' >"$src/resume-a"
+printf 'one\ndos\nthree\n' >"$src/resume-b"
+git -C "$src" add resume-a resume-b
+git -C "$src" commit -qm 'add resume files'
+printf 'new\n' >"$src/resume-a"
+git -C "$src" commit -qam 'resume first'
+resume_first=$(git -C "$src" rev-parse HEAD)
+printf 'one\nTWO\nthree\n' >"$src/resume-b"
+git -C "$src" commit -qam 'resume conflict'
+printf 'later\n' >"$src/resume-later"
+git -C "$src" add resume-later
+git -C "$src" commit -qm 'resume later'
+resume_later=$(git -C "$src" rev-parse HEAD)
+
+new_dst resume-progress
+printf 'old\n' >"$root/resume-progress/resume-a"
+printf 'one\ndosX\nthree\n' >"$root/resume-progress/resume-b"
+git -C "$root/resume-progress" add resume-a resume-b
+git -C "$root/resume-progress" commit -qm 'add resume files'
+
+check_status 130 env PATH="$intbin:$PATH" git copy --missing=skip \
+    --conflicts=open "$resume_first^..$resume_later" "$root/resume-progress"
+want='base
+add resume files
+resume first'
+[ "$(subjects "$root/resume-progress")" = "$want" ] ||
+    fail "resume-progress interrupted subjects: $(subjects "$root/resume-progress")"
+state=$(git -C "$root/resume-progress" rev-parse --absolute-git-dir)/git-copy/progress
+[ -f "$state" ] || fail 'resume-progress did not save progress'
+
+got=0
+out=$(git copy -v --missing=skip --conflicts=skip \
+    "$resume_first^..$resume_later" "$root/resume-progress" 2>&1) || got=$?
+[ "$got" -eq 1 ] ||
+    fail "resume-progress exited $got, want 1"
+want='base
+add resume files
+resume first
+resume later'
+[ "$(subjects "$root/resume-progress")" = "$want" ] ||
+    fail "resume-progress subjects: $(subjects "$root/resume-progress")"
+[ "$(cat "$root/resume-progress/resume-a")" = new ] ||
+    fail 'resume-progress lost the commit copied before the interruption'
+[ "$(cat "$root/resume-progress/resume-b")" = "$(printf 'one\ndosX\nthree')" ] ||
+    fail 'resume-progress changed the skipped path'
+[ -e "$root/resume-progress/resume-later" ] ||
+    fail 'resume-progress did not copy the later commit'
+case $out in
+    *'resume first is already copied'*) ;;
+    *) fail "resume-progress did not skip the applied commit: $out" ;;
+esac
 
 # Usage errors.
 check_status 2 git copy "$root/dry-run"
