@@ -56,10 +56,9 @@ fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processe
 
 # fzf chooses its dark base scheme on a 256-colour terminal. Against the light
 # kitty background that leaves several colours too pale, so retune them once for
-# every fzf: header/footer/info/prompt text, the current-row background, the
-# matched substring, the spinner and the pointer that sits on the current row.
-# (The marker is left alone: one colour cannot clear 3:1 on both the tan list
-# and the dark current row.)
+# every fzf: header/footer/info/prompt text, the current-row background and its
+# text, the matched substring, the spinner, the pointer, the marker and the
+# label.
 if not string match -q -- '*--color*' "$FZF_DEFAULT_OPTS"
     set --global --export FZF_DEFAULT_OPTS "$FZF_DEFAULT_OPTS --color=dark,header:#3a3a3a,footer:#3a3a3a,info:#4a4a4a,prompt:#00457a,bg+:#4a4a4a,fg+:#ffffff,hl:#003cb4,spinner:#00457a,pointer:#003f9f,marker:#005a00,label:#4a4a4a"
 end
