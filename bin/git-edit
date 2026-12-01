@@ -31,7 +31,11 @@ restored after the rewritten history has been replayed. Merges in that
 history are preserved, but the edited commit itself cannot be a merge.
 Binary changes cannot be hunk-selected: whole-commit mode keeps them
 automatically, and a binary <path> is rejected. Skip-worktree paths are
-kept as-is and cannot be hunk-selected."""
+kept as-is and cannot be hunk-selected.
+
+Interrupting with Ctrl-C either restores the original history or prints
+the commands needed to finish or discard the edit; it never leaves
+unreachable changes."""
 
 
 class AmeditError(Exception):
@@ -127,18 +131,102 @@ def git_path(marker, env):
     return os.fsdecode(path) if path else ""
 
 
-def abort_rebase(env):
+def rebase_in_progress(env):
     for marker in ("rebase-merge", "rebase-apply"):
         try:
             path = git_path(marker, env)
         except AmeditError:
             continue
         if path and os.path.exists(path):
-            try:
-                git_run(["rebase", "--abort"], env=env)
-            except AmeditError:
-                pass
+            return True
+    return False
+
+
+def abort_rebase(env):
+    """Abort an in-progress rebase; return whether none is left behind."""
+    if not rebase_in_progress(env):
+        return True
+    try:
+        git_run(["rebase", "--abort"], env=env)
+    except AmeditError:
+        return False
+    return True
+
+
+def sync_index(env):
+    """Unstage the leftovers of a rewritten commit; safe to repeat."""
+    try:
+        git_run(["reset", "--quiet", "--mixed", "HEAD"], env=env)
+    except AmeditError:
+        return False
+    return True
+
+
+def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
+    """Say what an interrupted run left behind and how to finish it."""
+    current_head = rev_parse_optional("HEAD", env)
+    amended = target is not None and current_head is not None and current_head != target
+    stash = rev_parse_optional("refs/stash", env)
+    new_stash = stash if stash and stash != baseline_stash else None
+
+    def report_stash():
+        if new_stash:
+            print(
+                f"{PROG}: unselected changes are in stash {new_stash}",
+                file=sys.stderr,
+            )
+            print(
+                f"{PROG}: restore them with: git stash apply {new_stash}",
+                file=sys.stderr,
+            )
+
+    if rebasing and not keep_rebase:
+        if amended:
+            if rebase_in_progress(env) and not sync_index(env):
+                print(f"{PROG}: could not sync the index", file=sys.stderr)
+        elif abort_rebase(env):
+            print(f"{PROG}: interrupted; original history restored", file=sys.stderr)
+            report_stash()
             return
+        else:
+            print(f"{PROG}: interrupted; could not abort the rebase", file=sys.stderr)
+            print(f"{PROG}: run 'git rebase --abort'", file=sys.stderr)
+            report_stash()
+            return
+
+    if rebase_in_progress(env):
+        print(
+            f"{PROG}: interrupted; rebase is still in progress",
+            file=sys.stderr,
+        )
+        status = _git(
+            ["status", "--porcelain", "--untracked-files=no"],
+            env=env,
+            capture=True,
+            check=False,
+        ).stdout
+        if status.strip():
+            print(
+                f"{PROG}: stash or commit the remaining changes first",
+                file=sys.stderr,
+            )
+        print(
+            f"{PROG}: then run 'git rebase --continue' to keep the edit, "
+            f"or 'git rebase --abort' to discard it",
+            file=sys.stderr,
+        )
+    elif amended:
+        if not rebasing and not sync_index(env):
+            print(f"{PROG}: could not sync the index", file=sys.stderr)
+        print(f"{PROG}: interrupted; the commit was amended", file=sys.stderr)
+        if not rebasing:
+            print(
+                f"{PROG}: unselected changes are left unstaged in the working tree",
+                file=sys.stderr,
+            )
+    else:
+        print(f"{PROG}: interrupted; nothing changed", file=sys.stderr)
+    report_stash()
 
 
 def rev_parse_optional(ref, env):
@@ -214,6 +302,8 @@ def main(argv):
     real_env = os.environ.copy()
     rebasing = False
     keep_rebase = False
+    target = None
+    baseline_stash = None
     tmp_index = None
     pathspec_file = None
 
@@ -229,6 +319,7 @@ def main(argv):
             git_out(["rev-parse", "--show-toplevel"], env=real_env).strip()
         )
         os.chdir(toplevel)
+        baseline_stash = rev_parse_optional("refs/stash", real_env)
         if path is not None:
             absolute = (
                 path if os.path.isabs(path) else os.path.join(invocation_cwd, path)
@@ -707,9 +798,14 @@ def main(argv):
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        if rebasing and not keep_rebase:
-            abort_rebase(real_env)
-        raise
+        report_interrupt(
+            real_env,
+            rebasing=rebasing,
+            keep_rebase=keep_rebase,
+            target=target,
+            baseline_stash=baseline_stash,
+        )
+        return 130
     finally:
         if tmp_index:
             for suffix in ("", ".lock"):
@@ -725,4 +821,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print(f"{PROG}: interrupted again; check 'git status'", file=sys.stderr)
+        sys.exit(130)

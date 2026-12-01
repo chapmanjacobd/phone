@@ -70,6 +70,39 @@ def answer_add_p(monkeypatch: pytest.MonkeyPatch, answers: str) -> None:
     monkeypatch.setattr(subprocess, "run", run)
 
 
+def interrupt_at_add_p(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise KeyboardInterrupt instead of starting the interactive hunk picker."""
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if (
+            isinstance(command, (list, tuple))
+            and len(command) >= 2
+            and command[0] == "git"
+            and command[1] == "add"
+            and "-p" in command
+        ):
+            raise KeyboardInterrupt
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def interrupt_after(
+    monkeypatch: pytest.MonkeyPatch, module, expected_args: list[str]
+) -> None:
+    """Run the matching git command for real, then raise KeyboardInterrupt."""
+    real_run = module.git_run
+
+    def run(args, **kwargs):
+        result = real_run(args, **kwargs)
+        if list(args) == expected_args:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(module, "git_run", run)
+
+
 def test_split_z_and_join_z_round_trip() -> None:
     """Empty, single, multiple, and space-containing paths survive NUL framing."""
     assert ge.split_z(b"") == []
@@ -452,3 +485,126 @@ def test_path_is_relative_to_invocation_directory(
     assert repo.output("log", "-1", "--format=%B").strip() == "target"
     assert "second-change" in repo.file("sub/a.txt").read_text()
     repo.assert_no_transient_state()
+
+
+def test_interrupt_at_add_p_restores_original_history(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl-C at the hunk picker aborts the rebase and leaves no traceback."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.commit_file("later.txt", "later\n", "later")
+    before = repo.rev_parse()
+
+    interrupt_at_add_p(monkeypatch)
+    assert ge.main([target]) == 130
+
+    err = capsys.readouterr().err
+    assert "interrupted" in err
+    assert "Traceback" not in err
+    assert repo.rev_parse() == before
+    assert repo.output("status", "--porcelain") == ""
+    repo.assert_no_transient_state()
+
+
+def test_interrupt_after_amend_keeps_edit_and_resumable_rebase(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl-C after the amend keeps the new commit and a rebase that can finish."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.commit_file("later.txt", "later\n", "later")
+
+    answer_add_p(monkeypatch, "y\nn\n\n")
+    interrupt_after(
+        monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"]
+    )
+    assert ge.main([target]) == 130
+
+    err = capsys.readouterr().err
+    assert "git rebase --continue" in err
+    assert "git rebase --abort" in err
+    assert repo.has_rebase_state()
+    assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
+    assert repo.run_git("diff", "--cached", "--quiet").returncode == 0
+    assert "second-change" in repo.run_git("diff", "--", "file.txt").stdout
+
+    repo.run_git("stash", "push", "-m", "unselected")
+    assert repo.run_git("rebase", "--continue").returncode == 0
+    assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
+        "base",
+        "target",
+        "later",
+    ]
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
+    repo.run_git("stash", "pop")
+    assert "second-change" in repo.file("file.txt").read_text()
+
+
+def test_interrupt_after_rebase_continue_names_the_stash(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl-C once the rebase finished reports the stash holding unselected hunks."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.commit_file("later.txt", "later\n", "later")
+
+    answer_add_p(monkeypatch, "y\nn\n\n")
+    interrupt_after(monkeypatch, ge, ["rebase", "--continue"])
+    assert ge.main([target]) == 130
+
+    err = capsys.readouterr().err
+    stash = repo.rev_parse("refs/stash")
+    assert stash in err
+    assert "git stash apply" in err
+    assert not repo.has_rebase_state()
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
+
+    repo.run_git("stash", "pop")
+    assert "second-change" in repo.file("file.txt").read_text()
+
+
+def test_interrupt_after_amend_in_head_edit_leaves_changes_unstaged(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ctrl-C after amending HEAD syncs the index so unselected hunks are unstaged."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    repo.commit_file("file.txt", two_hunks(), "target")
+
+    answer_add_p(monkeypatch, "y\nn\n\n")
+    interrupt_after(
+        monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"]
+    )
+    assert ge.main(["HEAD"]) == 130
+
+    err = capsys.readouterr().err
+    assert "amended" in err
+    assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
+    assert repo.run_git("diff", "--cached", "--quiet").returncode == 0
+    assert "second-change" in repo.run_git("diff", "--", "file.txt").stdout
+    assert not repo.has_rebase_state()
+    repo.assert_no_transient_state()
+
+
+def test_interrupt_before_validation_leaves_staged_changes_alone(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An interrupt during the early checks must not reset a dirty index."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    repo.file("file.txt").write_text("staged\n")
+    repo.run_git("add", "file.txt")
+
+    def interrupt(args, env):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ge, "diff_has_changes", interrupt)
+    assert ge.main(["HEAD"]) == 130
+
+    assert "interrupted" in capsys.readouterr().err
+    assert repo.output("diff", "--cached", "--name-only") == "file.txt"
+    assert repo.file("file.txt").read_text() == "staged\n"
