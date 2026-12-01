@@ -875,3 +875,4 @@ abbr -a -- low_battery_percent battery.percent.low
 abbr -a -- vol termux-volume
 abbr -a -- batt battery.percent
 abbr -a -- adbpair 'fakeroot adb pair 192.168.1.242:45492 263695'
+abbr -a -- wipa 'git add -u; commit (git-wip-message --staged) && git show HEAD'
