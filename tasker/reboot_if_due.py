@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import shlex
 import subprocess
 import sys
@@ -59,6 +60,7 @@ DEFAULT_DAYS = 3
 DEFAULT_UPTIME = Path("/proc/uptime")
 DEFAULT_TIMEOUT = 30.0
 SECONDS_PER_DAY = 24 * 60 * 60
+MAX_PLAUSIBLE_UPTIME = 10 * 365 * SECONDS_PER_DAY
 
 
 def read_uptime(path: Path = DEFAULT_UPTIME) -> float:
@@ -144,7 +146,7 @@ def format_uptime(seconds: float) -> str:
     >>> format_uptime(3600)
     '1h 0m'
     """
-    total_minutes = int(seconds // 60)
+    total_minutes = int(max(0.0, seconds) // 60)
     days, remainder = divmod(total_minutes, 24 * 60)
     hours, minutes = divmod(remainder, 60)
     if days:
@@ -223,6 +225,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         uptime = args.uptime if args.uptime is not None else current_uptime()
     except (OSError, ValueError) as error:
         print(f"error|uptime|{error}")
+        return 1
+    if (
+        not math.isfinite(uptime)
+        or uptime < 0
+        or uptime > MAX_PLAUSIBLE_UPTIME
+    ):
+        print(f"error|uptime|implausible uptime {uptime:g}s")
         return 1
 
     age = days_since_boot(now, uptime)

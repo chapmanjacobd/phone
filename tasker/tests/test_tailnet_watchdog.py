@@ -48,6 +48,34 @@ def test_tailnet_up_reads_the_tailscale_address() -> None:
     assert not tnw.tailnet_up("100.64.0.1", "        inet 100.64.0.10  netmask 255.255.255.0")
 
 
+def test_tailnet_up_reads_an_ipv6_address() -> None:
+    text = "tun0:\n        inet6 fd7a:115c:a1e0::1  prefixlen 64  scopeid 0x0\n"
+
+    assert tnw.tailnet_up("fd7a:115c:a1e0::1", text)
+    assert not tnw.tailnet_up("fd7a:115c:a1e0::10", text)
+    assert not tnw.tailnet_up("100.64.0.1", text)
+
+
+def test_default_tailnet_ip_rejects_a_non_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAILNET_IP", "not-an-address")
+
+    with pytest.raises(SystemExit, match="not an IP address"):
+        tnw.default_tailnet_ip()
+
+
+def test_restart_sshd_refuses_to_run_outside_android(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tnw, "android_shell_available", lambda: False)
+
+    ok, message = tnw.restart_sshd("100.64.0.1", 8022, wait=1.0)
+
+    assert not ok
+    assert "outside Android" in message
+
+
 def test_port_open_closes_the_probe_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -127,6 +155,7 @@ def test_restart_sshd_kills_only_the_listener(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(tnw, "android_shell_available", lambda: True)
     monkeypatch.setattr(tnw, "sshd_pids", lambda: [42])
     monkeypatch.setattr(tnw.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(tnw, "wait_for_port", lambda *args, **kwargs: True)

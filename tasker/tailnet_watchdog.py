@@ -35,6 +35,7 @@ False
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import re
@@ -62,13 +63,22 @@ def default_tailnet_ip() -> str:
     """Return the tracked tailnet address, with an optional env override."""
     override = os.environ.get("TAILNET_IP", "").strip()
     if override:
-        return override
+        return _valid_address(override, "TAILNET_IP")
     try:
         value = TAILNET_IP_FILE.read_text(encoding="utf-8").strip()
     except OSError as error:
         raise SystemExit(f"cannot read {TAILNET_IP_FILE}: {error}") from error
     if not value:
         raise SystemExit(f"{TAILNET_IP_FILE} is empty")
+    return _valid_address(value, str(TAILNET_IP_FILE))
+
+
+def _valid_address(value: str, source: str) -> str:
+    """Return *value* when it is an IPv4 or IPv6 address."""
+    try:
+        ipaddress.ip_address(value)
+    except ValueError as error:
+        raise SystemExit(f"{source} is not an IP address: {value!r}") from error
     return value
 
 
@@ -101,7 +111,14 @@ def tailnet_up(ip: str, text: str) -> bool:
     --------
     >>> tailnet_up("100.64.0.1", "inet 100.64.0.1 netmask 255.255.255.255")
     True
+    >>> tailnet_up("fd7a:115c:a1e0::1", "inet6 fd7a:115c:a1e0::1 prefixlen 64")
+    True
     """
+    if ":" in ip:
+        pattern = re.compile(rf"(?<![0-9A-Fa-f:]){re.escape(ip)}(?![0-9A-Fa-f:])")
+        return any(
+            "inet6 " in line and pattern.search(line) for line in text.splitlines()
+        )
     pattern = re.compile(rf"(?<![\d.]){re.escape(ip)}(?![\d.])")
     return any(
         "inet " in line and pattern.search(line) for line in text.splitlines()
@@ -168,8 +185,20 @@ def wait_for_port(host: str, port: int, wait: float) -> bool:
         time.sleep(1)
 
 
+def android_shell_available() -> bool:
+    """Return whether this is Android, where killing sshd is intentional.
+
+    The helper is meant to run from Termux. On a regular Linux host, an
+    executable named ``sshd`` is likely the system daemon and must not be
+    killed by a phone watchdog.
+    """
+    return bool(os.environ.get("ANDROID_ROOT")) or Path("/system/bin/am").is_file()
+
+
 def restart_sshd(host: str, port: int, wait: float) -> tuple[bool, str]:
     """Kill the sshd listener and wait for runsv to start a new one."""
+    if not android_shell_available():
+        return False, "refusing to kill sshd outside Android"
     pids = sshd_pids()
     for pid in pids:
         LOGGER.debug("stopping sshd pid %d", pid)
@@ -259,6 +288,15 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if any(event.startswith("error|") for event in events) else 0
 
 
+def address_argument(value: str) -> str:
+    """Return an IPv4 or IPv6 address for argparse."""
+    try:
+        ipaddress.ip_address(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not an IP address: {value!r}") from error
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the command-line parser."""
     parser = argparse.ArgumentParser(
@@ -274,7 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     check = subparsers.add_parser("check", help="run one watchdog pass")
-    check.add_argument("--tailnet-ip", default=default_tailnet_ip())
+    check.add_argument(
+        "--tailnet-ip",
+        type=address_argument,
+        default=default_tailnet_ip(),
+    )
     check.add_argument("--port", type=int, default=DEFAULT_PORT)
     check.add_argument(
         "--wait",

@@ -218,3 +218,12 @@ def test_check_reports_a_failed_reboot(
 def test_days_must_be_positive() -> None:
     with pytest.raises(SystemExit):
         rid.main(["check", "--uptime", "0", "--days", "0"])
+
+
+@pytest.mark.parametrize("uptime", ["nan", "-1", "inf", "999999999999"])
+def test_implausible_uptime_is_rejected(
+    uptime: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert rid.main(["check", "--uptime", uptime]) == 1
+
+    assert capsys.readouterr().out.startswith("error|uptime|")
