@@ -86,6 +86,7 @@ end
 echo "Merge conflicts; testing whether rebase applies cleanly..." >&2
 set -l scratch (mktemp -d /tmp/git-merge-or-rebase.XXXXXX)
 rmdir $scratch
+echo "git merge-or-rebase: scratch worktree $scratch; if interrupted, remove it with: git worktree remove --force $scratch" >&2
 if not git worktree add --quiet --detach $scratch HEAD
     echo >&2 "git merge-or-rebase: could not create scratch worktree at $scratch"
     rm -rf $scratch

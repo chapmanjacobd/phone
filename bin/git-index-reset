@@ -1,7 +1,22 @@
 #!/usr/bin/env fish
 # Defined interactively
-trash .git/index
-git reset
+set -l index (git rev-parse --git-path index)
+set -l backup "$index.old"
+
+if test -e $index
+    cp $index $backup
+    echo "git index-reset: rebuilding $index; backup is $backup" >&2
+    trash $index
+end
+
+if not git reset
+    if test -e $backup
+        mv -f $backup $index
+        echo "git index-reset: reset failed; restored the previous index" >&2
+    end
+    return 1
+end
+rm -f $backup
 
 set files
 git status -z \

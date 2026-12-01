@@ -22,4 +22,5 @@ or return
 git switch -
 or return
 
+echo "git pop: $branch keeps $commit; if interrupted, finish with: git reset --keep $commit^" >&2
 git reset --keep "$commit^"

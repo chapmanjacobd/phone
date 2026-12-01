@@ -1,4 +1,7 @@
 #!/usr/bin/env fish
 # Defined interactively
+# The two steps only refresh the index/worktree; print the recovery command
+# before the temporary staged deletions so an interrupt is explicable.
+echo "git reset-eol: refreshing $argv; if interrupted, run: git reset -- $argv" >&2
 git rm --cached -- $argv
 git restore --source=HEAD --staged --worktree -- $argv
