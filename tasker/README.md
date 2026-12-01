@@ -22,7 +22,9 @@ private storage; `capture` cannot create the first secrets file by itself.
 
 The secrets file also holds the random UUID action names for the backup and
 full-restore intents. Keeping those out of the tracked XML means other apps
-cannot read or guess the triggers.
+cannot read or guess the triggers. `capture` adds new values but never removes
+old ones; `python3 tasker/tasker.py secrets-prune` drops tokens the tracked XML
+no longer references.
 
 Rendered backup and restore files live under
 `/data/data/com.termux/files/home/.local/state/tasker/` on the phone. Tasker
@@ -76,6 +78,9 @@ python3 tasker/tasker.py --no-refresh diff
 # Verify that the tracked file contains no device secrets.
 python3 tasker/tasker.py check
 
+# Drop secrets that the tracked config no longer references.
+python3 tasker/tasker.py secrets-prune
+
 # Render the tracked config, import it as a project, and delete the render.
 python3 tasker/tasker.py push
 
@@ -119,6 +124,19 @@ Android scoped storage, so SSH cleanup falls back to adb. When several adb
 devices are connected, the fallback matches the SSH phone by product identity
 and prefers its USB transport. Use `--adb-serial` or `ANDROID_SERIAL` to choose
 a device explicitly (for example, `--adb-serial emulator-5554`).
+
+## State files
+
+Runtime state lives under `~/.local/state/tasker/`. The fish helpers also
+honor `$XDG_STATE_HOME/tasker/`. The JSON files are written through a temporary file
+with `fsync` and an atomic rename, and each read-modify-write holds a sidecar
+`.lock` file. Timestamps use `null` for "never"; older `0.0` sentinels are
+migrated on load. A state file written by a newer helper version is refused
+rather than overwritten.
+
+The append-only `wake-reasons.jsonl` and `errors.jsonl` files are not rotated;
+remove them manually if they grow too large. `notif clear` compacts the
+notification database after deleting rows.
 
 ## Tests
 
@@ -652,6 +670,12 @@ notification stays on one line. `notif import` moves the spool into
 the spool. The spool lives on shared storage until the import runs, so the
 ignore list is the privacy boundary.
 
+The importer passes every field to SQLite as a bound parameter, so quotes,
+tabs, and SQL operators in a notification cannot change the statement. It
+ignores duplicate records, resumes a `.importing` file left by an interrupted
+run, and appends malformed lines to `notifications.tsv.bad` instead of dropping
+them. The spool and database paths are shown by `notif spool` and `notif path`.
+
 The ignore list is the regex in the `Notification Archive` task's first `If`
 condition. It seeds Gmail, Google/AOSP/Samsung Messages, WhatsApp, Signal,
 Telegram, Messenger, Instagram, Discord, Slack, Tinder, Bumble, Hinge, Grindr,
@@ -770,9 +794,10 @@ checks in one pass:
   it through `bin/sshd-wait-tailscale`. `sshd-session` children are left alone,
   so existing sessions survive.
 
-`tasker/tailnet-ip` is the single tracked source for the address. Update it,
-rerun `.github/setup.sh` to install the sshd config, and restart the `sshd`
-service. `TAILNET_IP` and `--tailnet-ip` remain temporary overrides.
+`tasker/tailnet-ip` is the single tracked source for the address. It accepts an
+IPv4 or IPv6 address. Update it, rerun `.github/setup.sh` to install the sshd
+config, and restart the `sshd` service. `TAILNET_IP` and `--tailnet-ip` remain
+temporary overrides.
 
 The helper prints `ok`, `reconnect`, `restart`, or `error` lines. Tasker posts
 a `Tailnet watchdog` notification only when an error line appears. The profile
