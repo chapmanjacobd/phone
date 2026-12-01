@@ -1,4 +1,93 @@
-#!/usr/bin/env bash
-# Create and switch to a new branch.
-set -euo pipefail
-exec git switch -c "$@"
+#!/usr/bin/env fish
+# Create a branch. If the repository already has linked worktrees, create the
+# branch in its own worktree instead of switching an existing checkout.
+#
+# Prints the new worktree path on stdout when one is created, so fish wrappers
+# can cd into it and other shells can use `cd "$(git create NAME)"`.
+
+set -l branch
+set -l start
+set -l track
+set -l positionals
+
+for arg in $argv
+    switch $arg
+        case -t --track
+            set track --track
+        case --no-track
+            set track --no-track
+        case '-*'
+            # Keep the old behaviour for argument forms this wrapper does not
+            # understand, such as --orphan or --force.
+            exec command git switch -c $argv
+        case '*'
+            set -a positionals $arg
+    end
+end
+
+if test (count $positionals) -gt 2
+    echo 'git-create: too many arguments' >&2
+    exit 2
+end
+
+set branch $positionals[1]
+set start $positionals[2]
+
+if test -z "$branch"
+    exec command git switch -c $argv
+end
+
+# Find the main repository root even when called from a linked worktree.
+set -l common (command git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+if test -z "$common"
+    echo 'git-create: not inside a git repository' >&2
+    exit 1
+end
+
+set -l repo (dirname $common)
+if test (basename $common) != .git
+    set repo $common
+end
+
+# A single checkout keeps the normal in-place behaviour. Once the repository
+# uses worktrees, a new branch always gets a worktree of its own.
+set -l worktrees (command git -C $repo worktree list --porcelain | string match 'worktree *')
+if test (count $worktrees) -le 1
+    exec command git switch -c $branch $track $start
+end
+
+if command git -C $repo show-ref --verify --quiet refs/heads/$branch
+    echo "git-create: branch already exists: $branch" >&2
+    exit 1
+end
+
+set -l wt_path "$HOME/.git-worktrees/"(basename $repo)"/$branch"
+if test -e "$wt_path"
+    echo "git-create: worktree path already exists: $wt_path" >&2
+    exit 1
+end
+
+set -l dirty (command git status --porcelain --untracked-files=no 2>/dev/null)
+if test -n "$dirty"
+    printf 'git-create: uncommitted changes stay in %s\n' (pwd) >&2
+end
+
+mkdir -p (dirname $wt_path)
+
+set -l add_args worktree add -q -b $branch
+if test -n "$track"
+    set -a add_args $track
+end
+set -a add_args -- $wt_path
+if test -n "$start"
+    set -a add_args $start
+end
+
+command git $add_args
+set -l rc $status
+if test $rc -ne 0
+    exit $rc
+end
+
+printf '%s\n' $wt_path
+printf 'worktree: created %s\n' $wt_path >&2

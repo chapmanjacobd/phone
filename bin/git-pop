@@ -16,7 +16,7 @@ if git show-ref --verify --quiet refs/heads/$branch
     return 1
 end
 
-git switch -c $branch $commit
+command git switch -c $branch $commit
 or return
 
 git switch -
