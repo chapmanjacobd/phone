@@ -37,18 +37,27 @@ function errlog --description 'Append and search structured error messages'
             end
             test -n "$message"
             or set message '(empty)'
+            set message (string sub --length 4096 -- $message)
 
             mkdir -p $state_dir
             chmod 700 $state_dir
 
-            set --local timestamp (date --utc +%Y-%m-%dT%H:%M:%SZ)
-            jq --null-input --compact-output \
-                --arg ts $timestamp \
-                --arg source $source \
-                --arg message $message \
-                '{ts: $ts, source: $source, message: $message}' >>$file
-            or return 1
-            chmod 600 $file
+            begin
+                flock -x -w 5 9
+                or begin
+                    echo "errlog: could not lock $file" >&2
+                    return 1
+                end
+
+                set --local timestamp (date --utc +%Y-%m-%dT%H:%M:%SZ)
+                jq --null-input --compact-output \
+                    --arg ts $timestamp \
+                    --arg source $source \
+                    --arg message $message \
+                    '{ts: $ts, source: $source, message: $message}' >>$file
+                or return 1
+                chmod 600 $file
+            end 9>$file.lock
         case tail
             test -f $file
             or begin
@@ -59,6 +68,10 @@ function errlog --description 'Append and search structured error messages'
             set --local count 20
             if set -q argv[1]
                 set count $argv[1]
+            end
+            if not string match --quiet --regex '^[0-9]+$' -- $count
+                echo "errlog: count must be an integer" >&2
+                return 2
             end
             tail --lines $count $file \
                 | jq --raw-output '"\(.ts) [\(.source)] \(.message)"'
@@ -74,7 +87,16 @@ function errlog --description 'Append and search structured error messages'
                 return 1
             end
 
-            rg --ignore-case --no-heading --color never -- "$argv[1]" $file \
+            set --local lines (rg --ignore-case --no-heading --color never -- "$argv[1]" $file)
+            set --local rg_status $status
+            if test $rg_status -eq 2
+                echo "errlog: invalid search pattern" >&2
+                return 2
+            end
+            if test $rg_status -eq 1
+                return 0
+            end
+            printf '%s\n' $lines \
                 | jq --raw-output '"\(.ts) [\(.source)] \(.message)"'
         case stats
             test -f $file

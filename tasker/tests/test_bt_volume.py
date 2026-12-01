@@ -101,3 +101,22 @@ def test_list_prints_sorted_state(tmp_path: Path) -> None:
         "AA:AA:AA:AA:AA:AA": 26,
         "BB:BB:BB:BB:BB:BB": 7,
     }
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_invalid_bluetooth_address_is_rejected(tmp_path: Path) -> None:
+    result = _run(tmp_path, "get", "not-a-mac")
+
+    assert result.returncode == 1
+    assert "invalid Bluetooth address" in result.stderr
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_a_corrupt_stored_value_falls_back_to_the_default(tmp_path: Path) -> None:
+    state = tmp_path / "tasker" / "bt-volume.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"AA:BB:CC:DD:EE:FF": "loud"}))
+
+    result = _run(tmp_path, "get", "AA:BB:CC:DD:EE:FF")
+
+    assert result.stdout.strip() == "12"

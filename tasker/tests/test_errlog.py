@@ -95,3 +95,32 @@ def test_stats_and_clear(tmp_path: Path) -> None:
 
     assert _run(tmp_path, "clear").returncode == 0
     assert (tmp_path / "tasker" / "errors.jsonl").read_text() == ""
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_invalid_search_pattern_is_reported(tmp_path: Path) -> None:
+    _run(tmp_path, "add", "tasker", "one")
+
+    result = _run(tmp_path, "search", "[")
+
+    assert result.returncode == 2
+    assert "invalid search pattern" in result.stderr
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_long_messages_are_truncated(tmp_path: Path) -> None:
+    result = _run(tmp_path, "add", "tasker", "x" * 5000)
+
+    assert result.returncode == 0
+    entry = json.loads((tmp_path / "tasker" / "errors.jsonl").read_text())
+    assert len(entry["message"]) == 4096
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_non_integer_tail_count_is_rejected(tmp_path: Path) -> None:
+    _run(tmp_path, "add", "tasker", "one")
+
+    result = _run(tmp_path, "tail", "1; rm -rf /")
+
+    assert result.returncode == 2
+    assert "integer" in result.stderr
