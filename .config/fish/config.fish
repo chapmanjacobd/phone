@@ -60,7 +60,7 @@ fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processe
 # text, the matched substring, the spinner, the pointer, the marker and the
 # label.
 if not string match -q -- '*--color*' "$FZF_DEFAULT_OPTS"
-    set --global --export FZF_DEFAULT_OPTS "$FZF_DEFAULT_OPTS --color=dark,header:#3a3a3a,footer:#3a3a3a,info:#4a4a4a,prompt:#00457a,bg+:#4a4a4a,fg+:#ffffff,hl:#003cb4,spinner:#00457a,pointer:#003f9f,marker:#005a00,label:#4a4a4a"
+    set --global --export FZF_DEFAULT_OPTS "$FZF_DEFAULT_OPTS --color=dark,header:#343434,footer:#343434,info:#4a4a4a,prompt:#00457a,bg+:#4a4a4a,fg+:#ffffff,hl:#003cb4,spinner:#00457a,pointer:#003f9f,marker:#005a00,label:#4a4a4a"
 end
 bind alt-r history-pager
 bind --mode insert alt-r history-pager
