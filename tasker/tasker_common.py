@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -12,7 +13,14 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+MAX_STATE_BYTES = 1_048_576
+
+
+class StateError(RuntimeError):
+    """Raised when a state document cannot be trusted."""
 
 
 def configure_logging(args: argparse.Namespace) -> None:
@@ -122,31 +130,84 @@ def event_field(value: str) -> str:
     return " ".join(str(value).replace("|", "/").split())
 
 
+def clip(value: object, limit: int = 4096) -> str:
+    """Return *value* as text no longer than *limit* characters."""
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def read_state(
     path: Path,
     defaults: dict[str, object],
     *,
     logger: logging.Logger | None = None,
+    max_version: int | None = None,
+    max_bytes: int = MAX_STATE_BYTES,
 ) -> dict[str, object]:
     """Load a JSON state document over *defaults*.
 
     Missing, unreadable, and non-object files fall back to *defaults* so a
-    damaged state file does not stop a scheduled helper.
+    damaged state file does not stop a scheduled helper. A document written by
+    a newer version, or one that is implausibly large, raises :class:`StateError`
+    instead of being overwritten with defaults.
     """
+    log = logger or logging.getLogger(__name__)
     if not path.exists():
         return dict(defaults)
     try:
+        if path.stat().st_size > max_bytes:
+            raise StateError(f"{path} is larger than {max_bytes} bytes")
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        (logger or logging.getLogger(__name__)).warning(
-            "ignoring unreadable state %s: %s", path, error
-        )
+    except OSError as error:
+        log.warning("ignoring unreadable state %s: %s", path, error)
+        return dict(defaults)
+    except json.JSONDecodeError as error:
+        log.warning("ignoring unreadable state %s: %s", path, error)
         return dict(defaults)
     if not isinstance(data, dict):
         return dict(defaults)
+    version = data.get("version")
+    if max_version is not None and isinstance(version, int) and version > max_version:
+        raise StateError(
+            f"{path} has version {version}; this helper understands {max_version}"
+        )
     state = dict(defaults)
     state.update(data)
     return state
+
+
+def fsync_directory(path: Path) -> None:
+    """Flush directory entries so an atomic replace survives a power loss."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def atomic_write(
+    path: Path,
+    text: str,
+    *,
+    mode: int = 0o600,
+) -> None:
+    """Write *text* through a same-directory temporary file and fsync it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, delete=False
+    ) as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+        temporary = Path(handle.name)
+    temporary.chmod(mode)
+    os.replace(temporary, path)
+    fsync_directory(path.parent)
 
 
 def save_state(path: Path, state: dict[str, object]) -> None:
@@ -157,10 +218,17 @@ def save_state(path: Path, state: dict[str, object]) -> None:
     except OSError:
         logging.getLogger(__name__).debug("could not restrict %s", path.parent)
     payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        handle.write(payload)
-        temporary = Path(handle.name)
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
+    atomic_write(path, payload, mode=0o600)
+
+
+@contextmanager
+def state_lock(path: Path):
+    """Hold an exclusive advisory lock for a state file's read-modify-write."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
