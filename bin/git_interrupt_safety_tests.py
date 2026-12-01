@@ -100,6 +100,26 @@ def test_applyhead_rejects_a_bad_patch_without_touching_the_repo(
     assert not (repo.git_dir() / "temp-index").exists()
 
 
+def test_applyhead_works_from_a_subdirectory(
+    git_repo, run_fish, fish_env, tmp_path: Path
+) -> None:
+    """The temporary index and the index reset are independent of the cwd."""
+    repo = git_repo
+    repo.commit_file("sub/f.txt", "one\n", "base")
+    repo.file("sub/f.txt").write_text("two\n")
+    patch = tmp_path.parent / f"{tmp_path.name}-sub.patch"
+    patch.write_text(repo.run_git("diff").stdout)
+    repo.run_git("checkout", "--", "sub/f.txt")
+
+    result = run_fish(
+        "git-applyhead", str(patch), cwd=repo.path / "sub", env=fish_env
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert repo.run_git("show", "HEAD:sub/f.txt").stdout == "two\n"
+    assert repo.output("status", "--porcelain") == ""
+
+
 def test_applyhead_keeps_unrelated_staged_changes(
     git_repo, run_fish, fish_env, tmp_path: Path
 ) -> None:

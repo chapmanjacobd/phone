@@ -12,9 +12,10 @@ if not test -f $patch_file
 end
 
 # Isolate the index so a failed or interrupted apply leaves the real one alone.
-# --git-path puts the temporary index in the right place in linked worktrees
-# and when the git directory is not named .git.
-set -l temp_index (git rev-parse --git-path temp-index)
+# Resolve it with --path-format=absolute: a relative GIT_INDEX_FILE is
+# interpreted from the repository root, not from the current directory, and
+# --git-path also handles linked worktrees.
+set -l temp_index (git rev-parse --path-format=absolute --git-path temp-index)
 if test -z "$temp_index"
     echo "Error: not inside a git repository." >&2
     return 1
@@ -60,11 +61,13 @@ if not git update-ref HEAD $commit_hash
 end
 
 # Sync only the paths this commit changed, so unrelated staged work survives.
+# diff-tree reports paths from the repository root, so reset from there too.
+set -l toplevel (git rev-parse --show-toplevel)
 set -l changed (git diff-tree --no-commit-id --name-only -r --no-renames $commit_hash)
 if test (count $changed) -gt 0
-    git reset -q -- $changed
+    git -C $toplevel reset -q -- $changed
     or begin
-        echo "Error: HEAD moved but the index was not synced; run: git reset -- $changed" >&2
+        echo "Error: HEAD moved but the index was not synced; run: git -C $toplevel reset -- $changed" >&2
         return 1
     end
 end
