@@ -105,3 +105,64 @@ def test_malformed_line_is_skipped(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "no notifications to import" in result.stdout
+    assert "Missing text" in (tmp_path / "notifications.tsv.bad").read_text()
+
+
+@pytest.mark.skipif(_FISH is None or _SQLITE is None, reason="fish or sqlite3 missing")
+def test_spool_values_are_bound_parameters_not_sql(tmp_path: Path) -> None:
+    now = int(time.time())
+    spool = tmp_path / "notifications.tsv"
+    payload = "a'b\"; DROP TABLE notifications; --"
+    spool.write_text(
+        f"{now}\tcom.example.o'brien\tIt's here\t{payload}\n"
+    )
+
+    imported = _run(tmp_path, "import", spool=spool)
+    tail = _run(tmp_path, "tail", "1", spool=spool)
+
+    assert imported.returncode == 0
+    assert payload in tail.stdout
+    assert "com.example.o'brien" in tail.stdout
+
+
+@pytest.mark.skipif(_FISH is None or _SQLITE is None, reason="fish or sqlite3 missing")
+def test_a_duplicate_spool_line_is_imported_once(tmp_path: Path) -> None:
+    now = int(time.time())
+    spool = tmp_path / "notifications.tsv"
+    line = f"{now}\tcom.example.app\tSame\tBody\n"
+    spool.write_text(line)
+    _run(tmp_path, "import", spool=spool)
+
+    spool.write_text(line)
+    _run(tmp_path, "import", spool=spool)
+    tail = _run(tmp_path, "tail", "5", spool=spool)
+
+    assert tail.stdout.count("Same") == 1
+
+
+@pytest.mark.skipif(_FISH is None or _SQLITE is None, reason="fish or sqlite3 missing")
+def test_an_interrupted_importing_file_is_recovered(tmp_path: Path) -> None:
+    spool = tmp_path / "notifications.tsv"
+    importing = tmp_path / "notifications.tsv.importing"
+    importing.write_text(f"{int(time.time())}\tcom.example.app\tRecovered\tBody\n")
+
+    result = _run(tmp_path, "import", spool=spool)
+
+    assert result.returncode == 0
+    assert "imported 1 notification" in result.stdout
+    assert not importing.exists()
+    assert "Recovered" in _run(tmp_path, "tail", "1", spool=spool).stdout
+
+
+@pytest.mark.skipif(_FISH is None or _SQLITE is None, reason="fish or sqlite3 missing")
+@pytest.mark.parametrize(
+    "arguments",
+    [("tail", "1; DROP TABLE notifications"), ("stats", "x")],
+)
+def test_non_integer_limits_are_rejected(
+    tmp_path: Path, arguments: tuple[str, str]
+) -> None:
+    result = _run(tmp_path, *arguments)
+
+    assert result.returncode == 2
+    assert "integer" in result.stderr
