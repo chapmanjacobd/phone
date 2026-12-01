@@ -122,6 +122,17 @@ def test_save_secrets_is_private_and_versioned(tmp_path: Path) -> None:
     assert [item.name for item in tmp_path.iterdir()] == ["secrets.json"]
 
 
+def test_save_secrets_does_not_restrict_the_repository_directory(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "repo"
+    directory.mkdir(mode=0o755)
+
+    tc.save_secrets(directory / "secrets.json", {})
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+
+
 def test_load_secrets_rejects_unversioned_files(tmp_path: Path) -> None:
     path = tmp_path / "secrets.json"
     path.write_text('{"values": {}}', encoding="utf-8")
@@ -1673,3 +1684,145 @@ def test_tailnet_watchdog_runs_every_five_minutes_and_notifies_on_errors() -> No
     assert project is not None
     assert {"97", "98"} <= set(project.findtext("pids", "").split(","))
     assert {"94", "95"} <= set(project.findtext("tids", "").split(","))
+
+
+def test_trigger_backup_removes_the_old_backup_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "backup-action",
+        },
+    )
+    args = argparse.Namespace(
+        secrets=secrets,
+        phone="phone",
+        remote="/data/data/com.termux/files/home/.local/state/tasker/backup.xml",
+        transport="ssh",
+        adb_serial=None,
+        wait=0,
+    )
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: calls.append(("remove", remote)),
+    )
+    monkeypatch.setattr(
+        tc,
+        "broadcast",
+        lambda _phone, action, **kwargs: calls.append(("broadcast", action)),
+    )
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+
+    tc.trigger_backup(args)
+
+    assert calls == [
+        ("remove", args.remote),
+        ("broadcast", "backup-action"),
+    ]
+
+
+def test_apply_removes_the_shared_handoff_even_with_keep_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    args = _apply_args(tmp_path, tracked, secrets)
+    args.no_verify = True
+    args.keep_backup = True
+    removed: list[str] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc, "broadcast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: removed.append(remote),
+    )
+
+    assert tc.cmd_apply(args) == 0
+
+    assert removed == ["/storage/emulated/0/tasker-restore-restore-temp.xml"]
+
+
+def test_apply_refuses_missing_tokens_even_with_allow_missing(
+    tmp_path: Path,
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1">\n<Str>{{MISSING}}</Str>\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {})
+    args = _apply_args(tmp_path, tracked, secrets)
+    args.allow_missing = True
+
+    with pytest.raises(tc.MissingSecretsError, match="missing values"):
+        tc.cmd_apply(args)
+
+
+def test_secrets_prune_removes_tokens_not_in_the_tracked_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1">\n<Str>{{BT_MAC_1}}</Str>\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{BT_MAC_1}}": "AA:BB:CC:DD:EE:FF",
+            "{{BT_MAC_2}}": "11:22:33:44:55:66",
+        },
+    )
+    args = argparse.Namespace(
+        tracked=tracked,
+        secrets=secrets,
+        dry_run=False,
+    )
+
+    assert tc.cmd_secrets_prune(args) == 0
+
+    assert tc.load_secrets(secrets) == {"{{BT_MAC_1}}": "AA:BB:CC:DD:EE:FF"}
+    assert "removed 1 unused secret value(s)" in capsys.readouterr().out
+
+
+def test_config_diff_ignores_the_project_modification_time(
+    tmp_path: Path,
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1">\n'
+        '<Project sr="proj0"><mdate>111</mdate></Project>\n'
+        "</TaskerData>\n",
+        encoding="utf-8",
+    )
+    current = (
+        '<TaskerData sr="" dvi="1">\n'
+        '<Project sr="proj0"><mdate>222</mdate></Project>\n'
+        "</TaskerData>\n"
+    )
+
+    assert tc.config_diff(
+        tracked,
+        current,
+        phone="phone",
+        remote="/backup.xml",
+    ) == []

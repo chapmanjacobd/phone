@@ -33,6 +33,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from pathlib import Path
 
+from tasker_common import atomic_write
+
 DEFAULT_PHONE = "phone"
 DEFAULT_REMOTE = "/data/data/com.termux/files/home/.local/state/tasker/backup.xml"
 DEFAULT_RESTORE_REMOTE = "/data/data/com.termux/files/home/.local/state/tasker/restore.xml"
@@ -130,6 +132,22 @@ RUNTIME_RECORD_RE = re.compile(
     re.DOTALL,
 )
 
+# Tasker updates the project modification time on import, so comparing it
+# would make apply verification fail forever. The field carries no automation
+# meaning.
+PROJECT_MTIME_RE = re.compile(r"(<mdate>)[^<]*(</mdate>)")
+
+
+def normalize_volatile(text: str) -> str:
+    """Blank Tasker timestamps that change without a configuration change.
+
+    Examples
+    --------
+    >>> normalize_volatile("<Project><mdate>123</mdate></Project>")
+    '<Project><mdate>0</mdate></Project>'
+    """
+    return PROJECT_MTIME_RE.sub(r"\g<1>0\g<2>", text)
+
 
 class MissingSecretsError(RuntimeError):
     """Raised when the tracked XML refers to a token with no local value."""
@@ -176,16 +194,12 @@ def load_secrets(path: Path) -> dict[str, str]:
 
 def save_secrets(path: Path, values: dict[str, str]) -> None:
     """Write a token-to-value mapping with private file permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
     payload = {"version": SECRETS_VERSION, "values": dict(sorted(values.items()))}
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        temporary = Path(handle.name)
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
+    atomic_write(
+        path,
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        mode=0o600,
+    )
 
 
 def secret_value(values: dict[str, str], token: str) -> str:
@@ -424,11 +438,17 @@ def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
 def config_diff(
     tracked: Path, current: str, *, phone: str, remote: str
 ) -> list[str]:
-    """Compare sanitized *current* text with the tracked config."""
+    """Compare sanitized *current* text with the tracked config.
+
+    Tasker's project modification time is masked because an import updates it
+    without changing the automation configuration.
+    """
+    tracked_text = normalize_volatile(tracked.read_text(encoding="utf-8"))
+    current_text = normalize_volatile(current)
     return list(
         difflib.unified_diff(
-            tracked.read_text(encoding="utf-8").splitlines(keepends=True),
-            current.splitlines(keepends=True),
+            tracked_text.splitlines(keepends=True),
+            current_text.splitlines(keepends=True),
             fromfile=str(tracked),
             tofile=f"{phone}:{remote}",
         )
@@ -736,8 +756,18 @@ def import_xml(
 
 
 def trigger_backup(args: argparse.Namespace) -> None:
-    """Ask Tasker to write a fresh data backup, then wait for it to finish."""
+    """Ask Tasker to write a fresh data backup, then wait for it to finish.
+
+    The old backup is removed first so a slow Tasker write cannot be mistaken
+    for a successful refresh during verification.
+    """
     values = load_secrets(args.secrets)
+    remove_remote(
+        args.phone,
+        args.remote,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
     broadcast(
         args.phone,
         secret_value(values, BACKUP_ACTION_TOKEN),
@@ -796,28 +826,39 @@ def fresh_pull(args: argparse.Namespace) -> str:
 def cmd_capture(args: argparse.Namespace) -> int:
     """Pull the phone backup, sanitize it, and update the tracked file."""
     sanitized, values = sanitize_text(fresh_pull(args), args.secrets)
+    try:
+        unchanged = args.tracked.read_text(encoding="utf-8") == sanitized
+    except OSError:
+        unchanged = False
+    if unchanged:
+        print(f"{args.tracked} is unchanged")
+        return 0
     write_output(args.tracked, sanitized)
     print(f"wrote {args.tracked} ({len(values)} secret values in {args.secrets})")
     return 0
 
 
 def write_output(path: Path, text: str, *, private: bool = False) -> None:
-    """Write a file, creating its parent and optionally restricting access."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    if private:
-        path.chmod(0o600)
+    """Write a file atomically, optionally restricting access."""
+    atomic_write(path, text, mode=0o600 if private else 0o644)
 
 
 def render_file(
-    path: Path, args: argparse.Namespace
+    path: Path,
+    args: argparse.Namespace,
+    *,
+    allow_missing: bool | None = None,
 ) -> tuple[str, dict[str, str]]:
-    """Render a sanitized file with the configured secrets."""
+    """Render a sanitized file with the configured secrets.
+
+    Importing commands pass ``allow_missing=False`` so a literal ``{{TOKEN}}``
+    can never reach Tasker, regardless of the global flag.
+    """
     values = load_secrets(args.secrets)
     rendered = render(
         path.read_text(encoding="utf-8"),
         values,
-        allow_missing=args.allow_missing,
+        allow_missing=args.allow_missing if allow_missing is None else allow_missing,
     )
     return rendered, values
 
@@ -845,7 +886,7 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 def cmd_project(args: argparse.Namespace) -> int:
     """Write a Tasker project export from the sanitized backup."""
-    rendered, _ = render_file(Path(args.input), args)
+    rendered, _ = render_file(Path(args.input), args, allow_missing=False)
     write_output(
         Path(args.output), project_xml(rendered, args.name), private=True
     )
@@ -913,7 +954,9 @@ def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
 
 def cmd_apply(args: argparse.Namespace) -> int:
     """Upload a full backup and ask Tasker to import it via the UUID trigger."""
-    rendered, values = render_file(args.tracked, args)
+    rendered, values = render_file(
+        args.tracked, args, allow_missing=False
+    )
     upload(
         args.phone,
         args.restore_remote,
@@ -932,7 +975,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
     time.sleep(restore_wait)
 
     if args.no_verify:
-        if not args.keep_backup:
+        if args.keep_backup:
+            _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
+        else:
             cleanup_restore(args)
         print(f"uploaded {args.restore_remote}; restore not verified")
         return 0
@@ -948,7 +993,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         verified = not diff
     finally:
-        if not args.keep_backup:
+        # The shared handoff contains secrets and always goes away, even when
+        # --keep-backup asks to keep the private rendered file.
+        if args.keep_backup:
+            _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
+        else:
             cleanup_restore(args, remove_rendered=verified)
 
     if diff:
@@ -972,7 +1021,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_push(args: argparse.Namespace) -> int:
     """Render the tracked config and import it into Tasker."""
-    rendered, _ = render_file(args.tracked, args)
+    rendered, _ = render_file(args.tracked, args, allow_missing=False)
     project = project_xml(rendered, args.name)
     upload(
         args.phone,
@@ -1000,6 +1049,22 @@ def cmd_push(args: argparse.Namespace) -> int:
                 transport=args.transport,
                 adb_serial=args.adb_serial,
             )
+    return 0
+
+
+def cmd_secrets_prune(args: argparse.Namespace) -> int:
+    """Drop stored secrets that the tracked XML no longer references."""
+    tracked = args.tracked.read_text(encoding="utf-8")
+    used = {match.group(0) for match in TOKEN_RE.finditer(tracked)}
+    values = load_secrets(args.secrets)
+    kept = {token: value for token, value in values.items() if token in used}
+    removed = sorted(set(values) - set(kept))
+    if not args.dry_run:
+        save_secrets(args.secrets, kept)
+    action = "would remove" if args.dry_run else "removed"
+    print(f"{action} {len(removed)} unused secret value(s)")
+    for token in removed:
+        print(token)
     return 0
 
 
@@ -1050,7 +1115,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-missing",
         action="store_true",
-        help="leave unresolved tokens in place instead of failing",
+        help="render only: leave unresolved tokens in place instead of failing",
     )
     parser.add_argument(
         "--wait",
@@ -1114,6 +1179,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="verify tracked config has no secrets")
     check.set_defaults(func=cmd_check)
+
+    prune = sub.add_parser(
+        "secrets-prune",
+        help="remove secret values no longer referenced by the tracked config",
+    )
+    prune.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report unused tokens without rewriting the secrets file",
+    )
+    prune.set_defaults(func=cmd_secrets_prune)
 
     push = sub.add_parser("push", help="render and import the tracked config")
     push.add_argument(
