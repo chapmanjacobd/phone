@@ -55,6 +55,14 @@ set --global fzf_preview_file_cmd 'bat --style=numbers --color=always --wrap=cha
 fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processes=\cp --history=ctrl-r
 bind alt-r history-pager
 bind --mode insert alt-r history-pager
+
+# Pick a token (Alt-F) or a whole line (Alt-W) off the screen in kitty or tmux:
+# enter inserts at the cursor, Ctrl-C copies, Ctrl-E edits a path, Esc cancels.
+bind alt-f fzf.extract
+bind --mode insert alt-f fzf.extract
+bind alt-w fzf.extract.lines
+bind --mode insert alt-w fzf.extract.lines
+
 _env_vars_update_servers
 
 bind ctrl-backspace backward-kill-word
