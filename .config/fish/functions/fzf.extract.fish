@@ -11,7 +11,7 @@
 # In tmux the pane is captured with its scrollback. In plain kitty the window
 # text is read over kitty's remote control, trimmed to the same depth.
 function fzf.extract --description "Pick tokens or lines off the screen with fzf."
-    argparse 'l/lines' 'd/depth=' -- $argv
+    argparse l/lines 'd/depth=' -- $argv
     or return 2
 
     set -l depth 200
