@@ -6,9 +6,10 @@ Shows one conflict at a time and replaces it with the side you pick, like
 nothing is written until Enter confirms it.
 
 The default view is a base -> ours and base -> theirs diff with -/+ markers and
-changed words highlighted. The colors come from delta when it is installed;
-the built-in renderer is the fallback. Press d to see the raw conflict markers
-instead.
+changed words highlighted. The colors come from delta when it is installed,
+using its configured theme so a light syntax theme also gives light diff
+colors; the built-in renderer is the fallback. Press d to see the raw conflict
+markers instead.
 
     git conflicts                  # every unmerged file
     git conflicts path ...         # specific files
@@ -413,14 +414,17 @@ def delta_render(body, path):
     """Render unified-diff *body* with delta, or return None if that fails.
 
     The two git-style headers let delta infer the language from the path.
-    --color-only keeps the diff body intact, so delta only adds colors.
+    --color-only keeps the diff body intact, so delta only adds colors. The
+    user's delta configuration is left in place: its syntax theme tells delta
+    whether to use light or dark styles, and --no-gitconfig would silently
+    fall back to dark defaults on a light terminal.
     """
     delta = shutil.which("delta")
     if delta is None:
         return None
     diff = f"--- a/{path}\n+++ b/{path}\n" + "\n".join(body) + "\n"
     result = subprocess.run(
-        [delta, "--no-gitconfig", "--paging=never", "--color-only"],
+        [delta, "--paging=never", "--color-only"],
         input=diff,
         capture_output=True,
         text=True,
