@@ -2,6 +2,6 @@
 function gouninstall
     for arg in $argv
         file.lines.filter ~/.github/go_installed $arg
-        rm (which $arg)
+        rm -- (command which $arg)
     end
 end
