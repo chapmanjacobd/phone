@@ -1137,14 +1137,18 @@ def test_bt_volume_memory_uses_connection_event() -> None:
         "547",
         "547",
         "1256900802",
+        "30",
         "307",
         "43",
         "1256900802",
+        "30",
         "1256900802",
         "307",
         "547",
         "38",
     ]
+    waits = [action for action in actions if action.findtext("code") == "30"]
+    assert [wait.find("Int[@sr='arg1']").get("val") for wait in waits] == ["3", "3"]
     condition = actions[0].find("ConditionList/Condition")
     assert condition is not None
     assert condition.findtext("lhs") == "%bt_connected"

@@ -340,6 +340,12 @@ each Bluetooth MAC address in
 level. On disconnect it saves the current level and returns the phone speaker
 to its daytime default of 12.
 
+Both branches wait three seconds before setting the volume. Tasker fires the
+BT Connection event before Android finishes switching the media route, so a
+set that runs immediately changes the phone speaker's level while the headset
+keeps its own volume. The disconnect branch saves `%VOLM` before the wait,
+then waits for the route to leave the headset before restoring the speaker.
+
 Between 23:00 and 07:00 the helper caps both remembered and speaker volume at 5
 so a device that reconnects during Quiet Hours does not override the quiet
 level. The stored value itself is not changed; the daytime level comes back
