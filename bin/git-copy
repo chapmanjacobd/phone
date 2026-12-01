@@ -17,10 +17,11 @@
 # always dropped. With --existing-only, changes that add a file or rename one
 # are ignored, so the destination never gains a path it did not already have.
 # --new=ask asks once per such path whether to copy it; yes also copies the
-# commit that introduces it. Answering u at that prompt goes back to the
-# previous question, and any unrecognized answer is asked again instead of
-# being treated as no. --diff-filter selects which kinds of change are copied,
-# using the same letters as git diff --diff-filter.
+# commit that introduces it. Enter repeats the previous answer, which the
+# prompt shows in capitals, so the first question defaults to no. Answering u
+# goes back to the previous question, and any unrecognized answer is asked
+# again instead of being treated as no. --diff-filter selects which kinds of
+# change are copied, using the same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -87,10 +88,12 @@ Options:
                    them all (default), or copy none. Answering yes also copies
                    the commit that introduces the path. An addition of a path
                    the destination already has is treated as already applied
-                   and dropped, as with --existing-only. a and d answer every
-                   remaining path, and u goes back to the previous question.
-                   Any other answer asks again. With ask, an unanswered prompt
-                   exits 2 rather than silently leaving the paths out
+                   and dropped, as with --existing-only. Enter repeats the
+                   previous answer, which the prompt shows in capitals, so the
+                   first question defaults to no. u goes back to the previous
+                   question. Any other answer asks again. With ask, an
+                   unanswered prompt exits 2 rather than silently leaving the
+                   paths out
   -e, --exists, --existing-only
                    same as --new=skip: only apply changes to paths the
                    destination already has
@@ -274,8 +277,6 @@ declare -A new_source=()
 new_asked=()
 new_declined=()
 decision_order=()
-new_all=0
-new_none=0
 
 # The saved state belongs to one kind of copy: same source repository, paths
 # and filtering options. The commit list is deliberately left out, because a
@@ -376,6 +377,16 @@ decline_path() {
     new_declined+=("$path")
 }
 
+# Enter repeats the answer to the previous question, so the default follows the
+# decisions made so far. The first question has none and defaults to no, which
+# keeps a stray Enter from adding a path.
+new_default_yes() {
+    local last
+    ((${#decision_order[@]})) || return 1
+    last=${decision_order[-1]}
+    [[ ${new_decision[$last]:-0} == 1 ]]
+}
+
 # Ask once per path whether the copy may create it, and cache the answer for
 # the run. A dry run accepts everything for the preview and records the paths
 # in new_asked instead of prompting. Returns 0 when the path should be copied,
@@ -398,17 +409,6 @@ decide_new_path() {
         new_asked+=("$path")
         return 0
     fi
-    if ((new_all)); then
-        new_decision[$path]=1
-        save_state
-        return 0
-    fi
-    if ((new_none)); then
-        new_decision[$path]=0
-        decline_path "$path"
-        save_state
-        return 1
-    fi
 
     case $kind in
         A) detail="would be added by" ;;
@@ -427,10 +427,21 @@ decide_new_path() {
     fi
 
     while :; do
-        printf 'Copy it? [y/N/a/d/u] ' >&2
+        if new_default_yes; then
+            printf 'Copy it? [Y/n/u] ' >&2
+        else
+            printf 'Copy it? [y/N/u] ' >&2
+        fi
         if ! IFS= read -r answer <&3; then
             printf '\n' >&2
             die "no answer for '$path'; use --new=include or --new=skip"
+        fi
+        if [[ -z $answer ]]; then
+            if new_default_yes; then
+                answer=y
+            else
+                answer=n
+            fi
         fi
         case $answer in
             [yY]|[yY][eE][sS])
@@ -440,24 +451,7 @@ decide_new_path() {
                 save_state
                 return 0
                 ;;
-            ''|[nN]|[nN][oO])
-                new_decision[$path]=0
-                decision_interactive[$path]=1
-                decision_order+=("$path")
-                decline_path "$path"
-                save_state
-                return 1
-                ;;
-            [aA]|[aA][lL][lL])
-                new_all=1
-                new_decision[$path]=1
-                decision_interactive[$path]=1
-                decision_order+=("$path")
-                save_state
-                return 0
-                ;;
-            [dD]|[dD][eE][nN][yY]*)
-                new_none=1
+            [nN]|[nN][oO])
                 new_decision[$path]=0
                 decision_interactive[$path]=1
                 decision_order+=("$path")
@@ -480,7 +474,7 @@ decide_new_path() {
                 return 2
                 ;;
             *)
-                printf 'Please answer y, n, a, d, or u.\n' >&2
+                printf 'Please answer y, n, or u.\n' >&2
                 ;;
         esac
     done
@@ -663,8 +657,6 @@ reset_prepass() {
     new_asked=()
     new_declined=()
     declined_seen=()
-    new_all=0
-    new_none=0
     if [[ $new != include ]]; then
         snapshot_dest_paths
     fi

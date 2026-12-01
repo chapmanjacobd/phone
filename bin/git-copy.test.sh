@@ -839,10 +839,11 @@ fi
     fail 'new-ask-present did not update the existing file'
 
 # A commit whose only changes are declined new files is dropped without
-# turning the run into an error, so a copy cursor can move past it.
+# turning the run into an error, so a copy cursor can move past it. Enter
+# takes the default, which is no, so it declines both paths.
 new_dst new-ask-none
 head_before=$(git -C "$root/new-ask-none" rev-parse HEAD)
-if ! out=$(printf 'd\n' | git copy --new=ask "$mixed" \
+if ! out=$(printf '\n\n' | git copy --new=ask "$mixed" \
     "$root/new-ask-none" 2>&1); then
     fail "new-ask-none failed: $out"
 fi
@@ -853,32 +854,40 @@ fi
 [ -e "$root/new-ask-none/notes/skip" ] &&
     fail 'new-ask-none added notes/skip'
 prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
-[ "$prompts" -eq 1 ] ||
-    fail "new-ask-none asked $prompts times, want 1"
+[ "$prompts" -eq 2 ] ||
+    fail "new-ask-none asked $prompts times, want 2"
+case $out in
+    *'Copy it? [y/N/u]'*) ;;
+    *) fail "new-ask-none did not show the no default: $out" ;;
+esac
 case $out in
     *'left these new paths out:'*'bin/tool'*'notes/skip'*) ;;
     *) fail "new-ask-none did not list the declined paths: $out" ;;
 esac
 
-# Answering a accepts every remaining new path without asking again.
-new_dst new-ask-all
-if ! out=$(printf 'a\n' | git copy --new=ask "$mixed" \
-    "$root/new-ask-all" 2>&1); then
-    fail "new-ask-all failed: $out"
+# Answering yes makes it the default for the next question: the prompt changes
+# to Y and Enter accepts without the answer being typed again.
+new_dst new-ask-default
+if ! out=$(printf 'y\n\n' | git copy --new=ask "$mixed" \
+    "$root/new-ask-default" 2>&1); then
+    fail "new-ask-default failed: $out"
 fi
-[ -e "$root/new-ask-all/bin/tool" ] ||
-    fail 'new-ask-all did not add bin/tool'
-[ -e "$root/new-ask-all/notes/skip" ] ||
-    fail 'new-ask-all did not add notes/skip'
-prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
-[ "$prompts" -eq 1 ] ||
-    fail "new-ask-all asked $prompts times, want 1"
+[ -e "$root/new-ask-default/bin/tool" ] ||
+    fail 'new-ask-default did not add bin/tool'
+[ -e "$root/new-ask-default/notes/skip" ] ||
+    fail 'new-ask-default did not add notes/skip'
+no_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [y/N/u]' || true)
+[ "$no_default" -eq 1 ] ||
+    fail "new-ask-default showed the no default $no_default times, want 1"
+yes_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [Y/n/u]' || true)
+[ "$yes_default" -eq 1 ] ||
+    fail "new-ask-default showed the yes default $yes_default times, want 1"
 want='base
 add tool and notes'
-[ "$(subjects "$root/new-ask-all")" = "$want" ] ||
-    fail "new-ask-all subjects: $(subjects "$root/new-ask-all")"
-[ ! -e "$(git -C "$root/new-ask-all" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
-    fail 'new-ask-all left progress behind after copying everything'
+[ "$(subjects "$root/new-ask-default")" = "$want" ] ||
+    fail "new-ask-default subjects: $(subjects "$root/new-ask-default")"
+[ ! -e "$(git -C "$root/new-ask-default" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
+    fail 'new-ask-default left progress behind after copying everything'
 
 # An unrecognized answer is rejected and asked again, and u undoes the
 # previous answer so it can be changed. Here bin/tool is first accepted and
@@ -896,7 +905,7 @@ fi
 [ -e "$root/new-ask-undo/notes/skip" ] &&
     fail 'new-ask-undo added the declined path'
 case $out in
-    *'Please answer y, n, a, d, or u.'*) ;;
+    *'Please answer y, n, or u.'*) ;;
     *) fail "new-ask-undo did not reject the invalid answer: $out" ;;
 esac
 case $out in
