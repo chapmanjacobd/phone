@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import re
 import shlex
 import subprocess
@@ -63,16 +64,18 @@ from pathlib import Path
 
 import tasker_common
 from tasker_common import (
+    StateError,
     configure_logging,
     event_field,
     read_state,
     run_script,
     save_state,
+    state_lock,
 )
 
 LOGGER = logging.getLogger("screen_off_drain")
 
-STATE_VERSION = 2
+STATE_VERSION = 3
 DEFAULT_STATE = Path.home() / ".local/state/tasker/screen-off-drain.json"
 DEFAULT_ALLOWLIST = (
     "com.android.deskclock",
@@ -89,7 +92,7 @@ DEFAULT_MIN_IDLE_SECONDS = 30 * 60.0
 DEFAULT_MIN_WINDOW_SECONDS = 30 * 60.0
 DEFAULT_MIN_MAH = 5.0
 DEFAULT_MAX_KILLS = 3
-DEFAULT_RECONCILE_SECONDS = 5 * 60.0
+DEFAULT_RECONCILE_SECONDS = 60.0
 DEFAULT_ERROR_REPEAT_SECONDS = 60 * 60.0
 DEFAULT_RISH_RETRY_SECONDS = 30 * 60.0
 
@@ -106,6 +109,25 @@ _PACKAGE_RE = re.compile(r"package:(\S+) uid:(\d+)")
 _SAFE_PACKAGE_RE = re.compile(r"^[A-Za-z0-9_.]+$")
 _TOP_LEVEL_MAH_RE = re.compile(r"(?<![:\w])([a-z_]+)=([0-9]+(?:\.[0-9]+)?)")
 _SECTION_RE = re.compile(r"^##(?P<name>[A-Z]+)$", re.MULTILINE)
+# Only sum the top-level power categories Android documents for the state line.
+# An unknown "key=number" field would otherwise inflate the estimate and cause
+# a false force-stop.
+_MAH_KEYS = frozenset(
+    {
+        "audio",
+        "bluetooth",
+        "camera",
+        "cpu",
+        "flashlight",
+        "gnss",
+        "mobile_radio",
+        "radio",
+        "sensors",
+        "video",
+        "wakelock",
+        "wifi",
+    }
+)
 _MEDIA_USAGES = {
     "USAGE_MEDIA",
     "USAGE_GAME",
@@ -186,7 +208,9 @@ def parse_charging(text: str) -> bool | None:
 
     Battery protection can stop current at 80% while the charger stays
     connected, so the powered flags are more reliable than ``status``. An
-    empty or truncated dump must not look like an unplugged phone.
+    empty or truncated dump must not look like an unplugged phone. A single
+    ``true`` flag is still definitive; only an all-false dump needs the full
+    flag set to rule out a truncated read.
 
     Examples
     --------
@@ -194,13 +218,17 @@ def parse_charging(text: str) -> bool | None:
     False
     >>> parse_charging("AC powered: false\\nWireless powered: true")
     True
+    >>> parse_charging("AC powered: true") is True
+    True
+    >>> parse_charging("AC powered: false") is None
+    True
     >>> parse_charging("") is None
     True
     """
     values = _POWER_RE.findall(text)
-    if len(values) < 2:
-        return None
-    return any(value == "true" for value in values)
+    if any(value == "true" for value in values):
+        return True
+    return False if len(values) >= 2 else None
 
 
 def uid_number(value: str) -> int | None:
@@ -226,10 +254,12 @@ def uid_number(value: str) -> int | None:
 
 
 def parse_screen_off_mah(text: str) -> float:
-    """Sum the top-level power categories on a screen-off state line.
+    """Sum the documented top-level power categories on a state line.
 
     Sub-categories such as ``cpu:bg=`` are ignored so they are not counted
-    twice. The result is the same mAh estimate the battery settings page shows.
+    twice, and unknown fields are ignored so a new vendor metric cannot inflate
+    the estimate. The result is the same mAh estimate the battery settings page
+    shows.
 
     Examples
     --------
@@ -237,9 +267,15 @@ def parse_screen_off_mah(text: str) -> float:
     3.0
     >>> parse_screen_off_mah("(on battery, screen off/doze) sensors=1.25")
     1.25
+    >>> parse_screen_off_mah("(on battery, screen off/doze) cpu=1 mystery=99")
+    1.0
     """
     return round(
-        sum(float(value) for _, value in _TOP_LEVEL_MAH_RE.findall(text)),
+        sum(
+            float(value)
+            for key, value in _TOP_LEVEL_MAH_RE.findall(text)
+            if key in _MAH_KEYS
+        ),
         3,
     )
 
@@ -340,25 +376,54 @@ def new_state() -> dict[str, object]:
         "baseline_at": None,
         "baseline": {},
         "last_check_at": None,
-        "last_error_at": 0.0,
-        "rish_retry_at": 0.0,
+        "last_error_at": None,
+        "rish_retry_at": None,
     }
+
+
+def _optional_time(value: object) -> float | None:
+    """Return a stored timestamp, treating the old ``0.0`` sentinel as never."""
+    number = seconds(value)
+    return number if number is not None and number > 0 else None
 
 
 def load_state(path: Path) -> dict[str, object]:
     """Load the state file, tolerating a missing, partial, or older document."""
-    state = read_state(path, new_state(), logger=LOGGER)
+    defaults = new_state()
+    loaded = read_state(
+        path,
+        defaults,
+        logger=LOGGER,
+        max_version=STATE_VERSION,
+    )
+    state = {key: loaded.get(key, default) for key, default in defaults.items()}
     state["version"] = STATE_VERSION
-    if not isinstance(state.get("allowlist"), list):
-        state["allowlist"] = []
+    allow_values = state.get("allowlist")
+    state["allowlist"] = (
+        [
+            value
+            for value in allow_values
+            if isinstance(value, str) and _SAFE_PACKAGE_RE.match(value)
+        ]
+        if isinstance(allow_values, list)
+        else []
+    )
     baseline_values = state.get("baseline")
     if not isinstance(baseline_values, dict):
         baseline_values = {}
     state["baseline"] = {
         str(package): float(mah)
         for package, mah in baseline_values.items()
-        if isinstance(mah, (int, float))
+        if isinstance(mah, (int, float)) and math.isfinite(float(mah))
     }
+    for key in (
+        "sleep_started_at",
+        "baseline_at",
+        "last_check_at",
+        "last_error_at",
+        "rish_retry_at",
+    ):
+        state[key] = _optional_time(state.get(key))
     return state
 
 
@@ -369,7 +434,11 @@ def allowlist(state: dict[str, object]) -> set[str]:
     accidentally leave Termux or the clock unprotected.
     """
     values = state.get("allowlist")
-    stored = {str(value) for value in values} if isinstance(values, list) else set()
+    stored = (
+        {str(value) for value in values if isinstance(value, str)}
+        if isinstance(values, list)
+        else set()
+    )
     return set(DEFAULT_ALLOWLIST) | stored
 
 
@@ -421,9 +490,8 @@ def format_duration(seconds: float) -> str:
 
 def error_event(state: dict[str, object], now: float, message: str) -> str | None:
     """Return a rate-limited collector error event."""
-    last_value = state.get("last_error_at")
-    last = float(last_value) if isinstance(last_value, (int, float)) else 0.0
-    if now - last < DEFAULT_ERROR_REPEAT_SECONDS:
+    last = _optional_time(state.get("last_error_at"))
+    if last is not None and 0 <= now - last < DEFAULT_ERROR_REPEAT_SECONDS:
         return None
     state["last_error_at"] = now
     return f"error|android|collector|{event_field(message)}"
@@ -458,6 +526,8 @@ def window_needs_arming(
     screen_off = observation.screen_off_seconds
     if started is None or screen_off is None:
         return True
+    if now < started:
+        return True
     return abs((now - started) - screen_off) > config.reconcile_seconds
 
 
@@ -472,10 +542,14 @@ def window_is_due(
 ) -> bool:
     """Return whether the baseline is old enough and no recent check ran."""
     elapsed = window_elapsed(state, now)
-    if elapsed is None or elapsed < config.min_idle_seconds:
+    if elapsed is None or elapsed < 0 or elapsed < config.min_idle_seconds:
         return False
     last_check = seconds(state.get("last_check_at"))
-    return last_check is None or now - last_check >= config.min_window_seconds
+    recent = (
+        last_check is not None
+        and (now < last_check or now - last_check < config.min_window_seconds)
+    )
+    return not recent
 
 
 def needs_usage_sample(
@@ -560,8 +634,16 @@ def decide(
         if uid in observation.packages
     }
     current = current_mah(observation.usage, observation.packages)
-    baseline = state.get("baseline")
-    assert isinstance(baseline, dict)
+    baseline_value = state.get("baseline")
+    baseline = (
+        {
+            str(package): float(mah)
+            for package, mah in baseline_value.items()
+            if isinstance(mah, (int, float))
+        }
+        if isinstance(baseline_value, dict)
+        else {}
+    )
     last_check = seconds(state.get("last_check_at"))
 
     if not force:
@@ -570,14 +652,32 @@ def decide(
             return []
         if not window_is_due(state, now=now, config=config):
             return []
+        if baseline and (
+            sum(current.values()) + config.min_mah < sum(baseline.values())
+        ):
+            # batterystats was reset, or the UID map changed under us. Treat
+            # this poll as a fresh baseline instead of reporting negative or
+            # inflated deltas.
+            LOGGER.info("battery counters went backwards; re-arming the window")
+            arm_window(state, observation, now=now)
+            return []
 
     window_start = (
         last_check if last_check is not None else seconds(state.get("baseline_at"))
     )
-    deltas = {
-        package: round(mah - float(baseline.get(package, 0.0)), 3)
-        for package, mah in current.items()
-    }
+    deltas: dict[str, float] = {}
+    next_baseline = dict(current)
+    for package, mah in current.items():
+        if package in baseline:
+            delta = mah - baseline[package]
+            deltas[package] = round(max(0.0, delta), 3)
+        elif force:
+            deltas[package] = round(mah, 3)
+        else:
+            # A package installed during the window has no previous sample.
+            # Counting its cumulative estimate as a delta would force-stop it
+            # for drain that started before the window.
+            LOGGER.debug("new package %s; seeding its baseline", package)
     candidates = [
         (delta, package)
         for package, delta in deltas.items()
@@ -605,11 +705,15 @@ def decide(
             events.append(
                 f"error|{event_field(package)}|kill_failed|{event_field(message)}"
             )
+            # Keep the old baseline so the next window retries the app rather
+            # than letting a still-draining process escape forever.
+            if package in baseline:
+                next_baseline[package] = baseline[package]
 
     if force and dry_run and not events:
         events.append(f"ok|screen-off|no candidate above {config.min_mah:g} mAh")
 
-    state["baseline"] = current
+    state["baseline"] = next_baseline
     state["last_check_at"] = now
     return events
 
@@ -798,9 +902,8 @@ def rish_allowed(state: dict[str, object], now: float, shell: str | None) -> boo
     """
     if shell is not None:
         return True
-    retry_at = state.get("rish_retry_at")
-    retry_at = float(retry_at) if isinstance(retry_at, (int, float)) else 0.0
-    return now >= retry_at
+    retry_at = _optional_time(state.get("rish_retry_at"))
+    return retry_at is None or now >= retry_at
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
@@ -808,7 +911,6 @@ def cmd_poll(args: argparse.Namespace) -> int:
     if args.force and not args.dry_run:
         print("error|android|config|--force is diagnostic only; add --dry-run")
         return 2
-    state = load_state(args.state)
     now = args.now if args.now is not None else time.time()
     config = Configuration(
         min_idle_seconds=args.min_idle,
@@ -816,49 +918,54 @@ def cmd_poll(args: argparse.Namespace) -> int:
         min_mah=args.min_mah,
         max_kills=args.max_kills,
     )
-    if args.shell is None and not rish_allowed(state, now, args.shell):
-        args.shell = "sh -c"
 
-    if args.input or args.force:
-        observation, diagnostic = collect_observation(args, need_usage=True)
-    else:
-        observation, diagnostic = collect_observation(args, need_usage=False)
-        if observation is not None and needs_usage_sample(
-            state, observation, now=now, config=config
-        ):
+    with state_lock(args.state):
+        state = load_state(args.state)
+        if args.shell is None and not rish_allowed(state, now, args.shell):
+            args.shell = "sh -c"
+
+        if args.input or args.force:
             observation, diagnostic = collect_observation(args, need_usage=True)
+        else:
+            observation, diagnostic = collect_observation(args, need_usage=False)
+            if observation is not None and needs_usage_sample(
+                state, observation, now=now, config=config
+            ):
+                observation, diagnostic = collect_observation(
+                    args, need_usage=True
+                )
 
-    if observation is None:
-        if args.shell is None:
-            state["rish_retry_at"] = now + DEFAULT_RISH_RETRY_SECONDS
-        event = error_event(state, now, diagnostic or "no Android shell data")
+        if observation is None:
+            if args.shell is None and not args.input:
+                state["rish_retry_at"] = now + DEFAULT_RISH_RETRY_SECONDS
+            event = error_event(state, now, diagnostic or "no Android shell data")
+            if not args.dry_run:
+                save_state(args.state, state)
+            if event:
+                print(event)
+            return 0
+
+        state["rish_retry_at"] = None
+
+        def killer(package: str) -> tuple[bool, str]:
+            if args.dry_run:
+                LOGGER.info("dry run: would force-stop %s", package)
+                return True, "dry run"
+            return force_stop(
+                package, shell=args.shell, timeout=args.shell_timeout
+            )
+
+        events = decide(
+            state,
+            observation,
+            now=now,
+            config=config,
+            killer=killer,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
         if not args.dry_run:
             save_state(args.state, state)
-        if event:
-            print(event)
-        return 0
-
-    state["rish_retry_at"] = 0.0
-
-    def killer(package: str) -> tuple[bool, str]:
-        if args.dry_run:
-            LOGGER.info("dry run: would force-stop %s", package)
-            return True, "dry run"
-        return force_stop(
-            package, shell=args.shell, timeout=args.shell_timeout
-        )
-
-    events = decide(
-        state,
-        observation,
-        now=now,
-        config=config,
-        killer=killer,
-        force=args.force,
-        dry_run=args.dry_run,
-    )
-    if not args.dry_run:
-        save_state(args.state, state)
     for event in events:
         print(event)
     return 0
@@ -885,6 +992,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "sleep_started_at": state["sleep_started_at"],
         "baseline_at": state["baseline_at"],
         "last_check_at": state["last_check_at"],
+        "last_error_at": state["last_error_at"],
         "rish_retry_at": state["rish_retry_at"],
         "baseline": state["baseline"],
     }
@@ -892,16 +1000,24 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _valid_package(package: str) -> bool:
+    return bool(_SAFE_PACKAGE_RE.match(package))
+
+
 def cmd_allow(args: argparse.Namespace) -> int:
     """Add a package to the allowlist."""
-    state = load_state(args.state)
-    values = allowlist(state)
-    values.add(args.package)
-    state["allowlist"] = sorted(values - set(DEFAULT_ALLOWLIST))
-    baseline = state["baseline"]
-    assert isinstance(baseline, dict)
-    baseline.pop(args.package, None)
-    save_state(args.state, state)
+    if not _valid_package(args.package):
+        print(f"error|android|config|invalid package name {args.package!r}")
+        return 2
+    with state_lock(args.state):
+        state = load_state(args.state)
+        values = allowlist(state)
+        values.add(args.package)
+        state["allowlist"] = sorted(values - set(DEFAULT_ALLOWLIST))
+        baseline = state["baseline"]
+        assert isinstance(baseline, dict)
+        baseline.pop(args.package, None)
+        save_state(args.state, state)
     print(f"allowlisted {args.package}")
     return 0
 
@@ -911,23 +1027,66 @@ def cmd_unallow(args: argparse.Namespace) -> int:
     if args.package in DEFAULT_ALLOWLIST:
         print(f"{args.package} is built in and always protected")
         return 1
-    state = load_state(args.state)
-    values = allowlist(state)
-    values.discard(args.package)
-    state["allowlist"] = sorted(values - set(DEFAULT_ALLOWLIST))
-    save_state(args.state, state)
+    if not _valid_package(args.package):
+        print(f"error|android|config|invalid package name {args.package!r}")
+        return 2
+    with state_lock(args.state):
+        state = load_state(args.state)
+        values = allowlist(state)
+        values.discard(args.package)
+        state["allowlist"] = sorted(values - set(DEFAULT_ALLOWLIST))
+        save_state(args.state, state)
     print(f"removed {args.package} from the allowlist")
     return 0
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
     """Forget the current screen-off window and retry a failed Shizuku now."""
-    state = load_state(args.state)
-    reset_window(state)
-    state["rish_retry_at"] = 0.0
-    save_state(args.state, state)
+    with state_lock(args.state):
+        state = load_state(args.state)
+        reset_window(state)
+        state["rish_retry_at"] = None
+        save_state(args.state, state)
     print("cleared the screen-off drain window")
     return 0
+
+
+def finite_float(value: str) -> float:
+    """Return a finite float for argparse."""
+    try:
+        number = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from error
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("must be finite")
+    return number
+
+
+def nonnegative_float(value: str) -> float:
+    """Return a finite, non-negative float for argparse."""
+    number = finite_float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return number
+
+
+def positive_float(value: str) -> float:
+    """Return a finite, positive float for argparse."""
+    number = finite_float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return number
+
+
+def nonnegative_int(value: str) -> int:
+    """Return a non-negative integer for argparse."""
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from error
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -953,30 +1112,30 @@ def build_parser() -> argparse.ArgumentParser:
     poll = subparsers.add_parser("poll", help="check once and print events")
     poll.add_argument(
         "--min-idle",
-        type=float,
+        type=nonnegative_float,
         default=DEFAULT_MIN_IDLE_SECONDS,
         help="seconds the screen must have been off (default: %(default)s)",
     )
     poll.add_argument(
         "--min-window",
-        type=float,
+        type=nonnegative_float,
         default=DEFAULT_MIN_WINDOW_SECONDS,
         help="seconds between kill windows (default: %(default)s)",
     )
     poll.add_argument(
         "--min-mah",
-        type=float,
+        type=positive_float,
         default=DEFAULT_MIN_MAH,
         help="screen-off mAh needed before an app is stopped (default: %(default)s)",
     )
     poll.add_argument(
         "--max-kills",
-        type=int,
+        type=nonnegative_int,
         default=DEFAULT_MAX_KILLS,
         help="maximum apps stopped per window (default: %(default)s)",
     )
     poll.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
-    poll.add_argument("--shell-timeout", type=float, default=20.0)
+    poll.add_argument("--shell-timeout", type=nonnegative_float, default=20.0)
     poll.add_argument(
         "--force",
         action="store_true",
@@ -992,15 +1151,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=argparse.SUPPRESS,
     )
-    poll.add_argument("--now", type=float, help=argparse.SUPPRESS)
+    poll.add_argument("--now", type=finite_float, help=argparse.SUPPRESS)
     poll.set_defaults(func=cmd_poll)
 
     ranking = subparsers.add_parser(
         "ranking", help="print current screen-off mAh per package"
     )
     ranking.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
-    ranking.add_argument("--shell-timeout", type=float, default=20.0)
-    ranking.add_argument("--min-mah", type=float, default=0.0)
+    ranking.add_argument("--shell-timeout", type=nonnegative_float, default=20.0)
+    ranking.add_argument("--min-mah", type=nonnegative_float, default=0.0)
     ranking.add_argument("--input", type=Path, help=argparse.SUPPRESS)
     ranking.set_defaults(func=cmd_ranking)
 
@@ -1025,7 +1184,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except StateError as error:
+        print(f"error|state|{event_field(error)}")
+        return 1
 
 
 if __name__ == "__main__":

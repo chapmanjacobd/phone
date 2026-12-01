@@ -41,8 +41,12 @@ Current Battery Service state:
     assert sod.parse_screen_off_seconds(power) == 1830.0
     assert sod.parse_charging(battery) is True
     assert sod.parse_charging("  AC powered: false") is None
+    assert sod.parse_charging("  AC powered: true") is True
     assert sod.parse_charging("AC powered: false\nUSB powered: false") is False
     assert sod.parse_charging("") is None
+    assert sod.parse_screen_off_mah(
+        "(on battery, screen off/doze) cpu=1 mystery=99"
+    ) == 1.0
 
 
 def test_parse_screen_off_usage_ignores_subcategories() -> None:
@@ -207,7 +211,7 @@ def test_a_successful_poll_clears_the_rish_retry(
     )
 
     assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 0
-    assert sod.load_state(state_path)["rish_retry_at"] == 0.0
+    assert sod.load_state(state_path)["rish_retry_at"] is None
 
 
 def _observation(
@@ -576,7 +580,7 @@ def test_allow_and_reset_round_trip(tmp_path: Path) -> None:
     assert state["sleep_started_at"] is None
     assert state["baseline_at"] is None
     assert state["baseline"] == {}
-    assert state["rish_retry_at"] == 0.0
+    assert state["rish_retry_at"] is None
 
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved["allowlist"] == ["com.example.app"]
@@ -892,3 +896,146 @@ def test_ranking_prints_screen_off_mah_per_package(
     assert sod.main(["ranking", "--min-mah", "2"]) == 0
 
     assert capsys.readouterr().out == "com.example.drain\t12.50\n"
+
+
+def test_a_package_installed_mid_window_is_seeded_without_a_kill() -> None:
+    state = sod.new_state()
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={10450: 1.0},
+            packages={10450: "com.example.old"},
+        ),
+        now=10_000,
+    )
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={10450: 2.0, 10451: 80.0},
+            packages={10450: "com.example.old", 10451: "com.example.new"},
+        ),
+        now=11_860,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["baseline"]["com.example.new"] == 80.0
+
+
+def test_battery_counters_going_backwards_rearm_the_window() -> None:
+    state = sod.new_state()
+    state["sleep_started_at"] = 9_000.0
+    state["baseline_at"] = 9_500.0
+    state["baseline"] = {"com.example.app": 100.0}
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=2860,
+            usage={10450: 2.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=11_860,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["baseline"] == {"com.example.app": 2.0}
+    assert state["baseline_at"] == 11_860
+    assert state["last_check_at"] is None
+
+
+def test_a_failed_kill_keeps_the_old_baseline_for_a_retry() -> None:
+    state = sod.new_state()
+    state["sleep_started_at"] = 9_000.0
+    state["baseline_at"] = 9_500.0
+    state["baseline"] = {"com.example.app": 0.0}
+
+    def failing(package: str) -> tuple[bool, str]:
+        return False, "blocked"
+
+    events = sod.decide(
+        state,
+        _observation(
+            screen_off_seconds=2860,
+            usage={10450: 6.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=11_860,
+        config=sod.Configuration(),
+        killer=failing,
+    )
+
+    assert events == ["error|com.example.app|kill_failed|blocked"]
+    assert state["baseline"] == {"com.example.app": 0.0}
+    assert state["last_check_at"] == 11_860
+
+
+def test_a_backwards_clock_rearms_instead_of_waiting_forever() -> None:
+    state = sod.new_state()
+    state["sleep_started_at"] = 9_000.0
+    state["baseline_at"] = 10_000.0
+    state["baseline"] = {"com.example.app": 1.0}
+
+    events, calls = _killed(
+        state,
+        _observation(
+            screen_off_seconds=1_000,
+            usage={10450: 2.0},
+            packages={10450: "com.example.app"},
+        ),
+        now=9_000,
+    )
+
+    assert events == []
+    assert calls == []
+    assert state["baseline_at"] == 9_000
+
+
+def test_input_failure_does_not_arm_the_rish_backoff(
+    tmp_path: Path,
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    input_path = tmp_path / "broken.txt"
+    input_path.write_text("##POWER\n", encoding="utf-8")
+
+    assert sod.main(
+        [
+            "--state",
+            str(state_path),
+            "poll",
+            "--input",
+            str(input_path),
+            "--now",
+            "1000",
+        ]
+    ) == 0
+
+    assert sod.load_state(state_path)["rish_retry_at"] is None
+
+
+def test_a_newer_state_version_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    state_path.write_text('{"version": 99}', encoding="utf-8")
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 1
+
+    assert capsys.readouterr().out.startswith("error|state|")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["poll", "--min-mah", "nan"],
+        ["poll", "--max-kills", "-1"],
+        ["poll", "--min-idle", "-1"],
+    ],
+)
+def test_invalid_numeric_arguments_are_rejected(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        sod.main([*arguments, "--dry-run"])
