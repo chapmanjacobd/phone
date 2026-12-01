@@ -1129,6 +1129,22 @@ def _actions_in_order(task: ET.Element) -> list[ET.Element]:
     )
 
 
+def test_tracked_actions_use_tasker_export_order() -> None:
+    """Tasker writes action keys in string order when it exports a backup.
+
+    ``apply`` compares a fresh export with the tracked file, so a task stored
+    in any other order fails verification even though Tasker runs the actions
+    in numeric ``sr`` order.
+    """
+    out_of_order = {}
+    for task in _tracked_root().findall("Task"):
+        ids = [action.get("sr", "") for action in task.findall("Action")]
+        if ids != sorted(ids):
+            out_of_order[task.findtext("nme") or task.get("sr", "")] = ids
+
+    assert not out_of_order
+
+
 def test_bt_volume_memory_uses_connection_event() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "BT Volume Memory")
