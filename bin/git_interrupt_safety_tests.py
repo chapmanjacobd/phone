@@ -55,10 +55,12 @@ def test_ignore_get_keeps_the_old_file_when_the_download_fails(
 
     assert result.returncode != 0
     assert repo.file(".gitignore").read_text() == "old\n"
+    assert list(repo.path.glob(".gitignore.*")) == []
 
     result = run_fish("git-ignore-get", "Python", cwd=repo.path, env=env)
     assert result.returncode == 0
     assert repo.file(".gitignore").read_text() == "downloaded\n"
+    assert list(repo.path.glob(".gitignore.*")) == []
 
 
 def test_applyhead_commits_the_patch_and_syncs_the_index(
@@ -96,6 +98,55 @@ def test_applyhead_rejects_a_bad_patch_without_touching_the_repo(
     assert repo.output("log", "-1", "--format=%s") == "base"
     assert repo.output("status", "--porcelain") == ""
     assert not (repo.git_dir() / "temp-index").exists()
+
+
+def test_applyhead_keeps_unrelated_staged_changes(
+    git_repo, run_fish, fish_env, tmp_path: Path
+) -> None:
+    """Committing the patch must not unstage work on other files."""
+    repo = git_repo
+    repo.commit_file("patched.txt", "one\n", "base")
+    repo.commit_file("staged.txt", "one\n", "add staged")
+    repo.file("patched.txt").write_text("two\n")
+    patch = tmp_path.parent / f"{tmp_path.name}-staged.patch"
+    patch.write_text(repo.run_git("diff").stdout)
+    repo.run_git("checkout", "--", "patched.txt")
+    repo.file("staged.txt").write_text("two\n")
+    repo.run_git("add", "staged.txt")
+
+    result = run_fish("git-applyhead", str(patch), cwd=repo.path, env=fish_env)
+
+    assert result.returncode == 0, result.stderr
+    assert repo.run_git("show", "HEAD:patched.txt").stdout == "two\n"
+    assert repo.output("diff", "--cached", "--name-only") == "staged.txt"
+    assert repo.run_git("diff", "--cached", "--", "staged.txt").stdout != ""
+
+
+def test_applyhead_reports_a_failed_commit(
+    git_repo, run_fish, fish_env, tmp_path: Path
+) -> None:
+    """A failed commit-tree is an error, not a silent success."""
+    repo = git_repo
+    repo.commit_file("f.txt", "one\n", "base")
+    repo.file("f.txt").write_text("two\n")
+    patch = tmp_path.parent / f"{tmp_path.name}-commit.patch"
+    patch.write_text(repo.run_git("diff").stdout)
+    repo.run_git("checkout", "--", "f.txt")
+
+    real_git = shutil.which("git")
+    env = fake_command(
+        repo,
+        tmp_path,
+        "git",
+        f'if [ "$1" = commit-tree ]; then exit 1; fi\nexec {real_git} "$@"\n',
+    )
+    result = run_fish("git-applyhead", str(patch), cwd=repo.path, env=env)
+
+    assert result.returncode != 0
+    assert "could not create the commit" in result.stderr
+    assert repo.output("log", "-1", "--format=%s") == "base"
+    assert not (repo.git_dir() / "temp-index").exists()
+
 
 
 def test_index_reset_rebuilds_the_index_without_leaving_a_backup(
@@ -220,6 +271,26 @@ def test_untrack_reports_the_stash_used_around_the_pull(
     assert repo.output("ls-files", "--", "untracked.txt") == ""
     assert repo.file("untracked.txt").read_text() == "data\n"
     assert "untracked.txt" in repo.file(".git/info/exclude").read_text()
+
+
+def test_untrack_leaves_an_unrelated_stash_alone(git_repo, run_fish, fish_env) -> None:
+    """A run that stashes nothing must not report or pop an older stash."""
+    repo = git_repo
+    repo.commit_file("keep.txt", "keep\n", "base")
+    repo.commit_file("drop.txt", "data\n", "add drop")
+    repo.file("keep.txt").write_text("stashed\n")
+    repo.run_git("stash", "push", "-m", "unrelated")
+    repo.file("drop.txt").unlink()
+
+    result = run_fish("git-untrack", "drop.txt", cwd=repo.path, env=fish_env)
+
+    assert result.returncode == 0, result.stderr
+    assert "working changes are in stash" not in result.stderr
+    entries = repo.stash_entries()
+    assert len(entries) == 1
+    assert "unrelated" in entries[0]
+    assert repo.file("keep.txt").read_text() == "keep\n"
+
 
 
 def test_rebranch_commits_prints_the_rewind_before_resetting_the_source(

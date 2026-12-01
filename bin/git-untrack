@@ -1,25 +1,38 @@
 #!/usr/bin/env fish
 # Defined interactively
 git rm --cached $argv
+or return
 commit untrack
+or return
 git add .
 # Name the stash and show its commit so an interrupted pull is recoverable.
+# Only a stash created by this run is restored later; an older stash stays put.
+set -l stash_before (git rev-parse --verify --quiet refs/stash)
 echo "git untrack: stashing working changes; find them with: git stash list" >&2
 git stash push -m "git-untrack: before pull"
+or begin
+    echo "git untrack: could not stash the working changes; nothing was pulled" >&2
+    return 1
+end
 set -l stash (git rev-parse --verify --quiet refs/stash)
+if test "$stash" = "$stash_before"
+    set stash ''
+end
 if test -n "$stash"
     echo "git untrack: working changes are in stash $stash" >&2
 end
 if confirm
-    git pull
-    or begin
+    if not git pull
         if test -n "$stash"
-            echo "git untrack: pull failed; your changes are in stash $stash" >&2
+            echo "git untrack: pull failed; restoring your changes from stash $stash" >&2
         else
             echo "git untrack: pull failed" >&2
         end
     end
-    git stash pop
+    if test -n "$stash"
+        git stash pop
+        or echo "git untrack: could not restore stash $stash; it is still in 'git stash list'" >&2
+    end
     added | tee -a .git/info/exclude
     git reset
 end

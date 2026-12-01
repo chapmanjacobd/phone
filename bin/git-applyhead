@@ -12,7 +12,14 @@ if not test -f $patch_file
 end
 
 # Isolate the index so a failed or interrupted apply leaves the real one alone.
-set -gx GIT_INDEX_FILE .git/temp-index
+# --git-path puts the temporary index in the right place in linked worktrees
+# and when the git directory is not named .git.
+set -l temp_index (git rev-parse --git-path temp-index)
+if test -z "$temp_index"
+    echo "Error: not inside a git repository." >&2
+    return 1
+end
+set -gx GIT_INDEX_FILE $temp_index
 git read-tree HEAD
 # read-tree leaves no stat data, and `git apply --index` needs a matching index.
 git update-index --refresh >/dev/null 2>&1
@@ -28,24 +35,37 @@ end
 
 # The temporary index is no longer needed once the tree has been written.
 set -e GIT_INDEX_FILE
-rm -f .git/temp-index
+rm -f $temp_index
 
 if test $applied = 0
     echo "Error: Patch failed to apply cleanly." >&2
     return 1
 end
 
-if test -n "$commit_hash"
-    # Print the new commit before moving HEAD so an interrupt here is recoverable.
-    echo "Creating commit $commit_hash from patch."
-    if not git update-ref HEAD $commit_hash
-        echo "Error: could not move HEAD; the patch is applied but not committed." >&2
-        return 1
-    end
-    git reset -q
-    or begin
-        echo "Error: HEAD moved but the index was not synced; run: git reset" >&2
-        return 1
-    end
-    echo "Successfully created commit $commit_hash from patch."
+if test -z "$tree_hash"
+    echo "Error: could not write the patched tree." >&2
+    return 1
 end
+
+if test -z "$commit_hash"
+    echo "Error: could not create the commit; the patch is applied in the worktree." >&2
+    return 1
+end
+
+# Print the new commit before moving HEAD so an interrupt here is recoverable.
+echo "Creating commit $commit_hash from patch."
+if not git update-ref HEAD $commit_hash
+    echo "Error: could not move HEAD; the patch is applied but not committed." >&2
+    return 1
+end
+
+# Sync only the paths this commit changed, so unrelated staged work survives.
+set -l changed (git diff-tree --no-commit-id --name-only -r --no-renames $commit_hash)
+if test (count $changed) -gt 0
+    git reset -q -- $changed
+    or begin
+        echo "Error: HEAD moved but the index was not synced; run: git reset -- $changed" >&2
+        return 1
+    end
+end
+echo "Successfully created commit $commit_hash from patch."
