@@ -45,11 +45,8 @@ function fzf.extract --description "Pick tokens or lines off the screen with fzf
         return 1
     end
 
-    # fzf's dark scheme paints the header in ANSI 109 (#87afaf), which washes
-    # out on a light terminal. Use a dark gray that reads on both backgrounds.
     set -l out (printf '%s\n' $items | _fzf_wrapper --multi \
         --bind ctrl-a:toggle-all --expect=ctrl-c,ctrl-e \
-        --color='header:#3a3a3a' \
         --prompt="$prompt" \
         --header='enter insert · ctrl-a all · ctrl-c copy · ctrl-e edit · tab mark · esc cancel')
     set -l fzf_status $status

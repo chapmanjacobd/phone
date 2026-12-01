@@ -53,6 +53,13 @@ end
 set --global fzf_directory_opts --preview-window=wrap
 set --global fzf_preview_file_cmd 'bat --style=numbers --color=always --wrap=character'
 fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processes=\cp --history=ctrl-r
+
+# fzf chooses its dark base scheme on a 256-colour terminal. Against the light
+# kitty background that leaves the header, info line and prompt too pale, so
+# darken those three for every fzf, not just one picker.
+if not string match -q -- '*--color*' "$FZF_DEFAULT_OPTS"
+    set --global --export FZF_DEFAULT_OPTS "$FZF_DEFAULT_OPTS --color=dark,header:#3a3a3a,info:#4a4a4a,prompt:#00457a"
+end
 bind alt-r history-pager
 bind --mode insert alt-r history-pager
 
