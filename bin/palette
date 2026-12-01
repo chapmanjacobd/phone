@@ -2,10 +2,10 @@
 #
 #   This file echoes a bunch of color codes to the
 #   terminal to demonstrate what's available.  Each
-#   line is the color code of one foreground color,
-#   out of 18 (default + 16 escapes + bold default),
-#   followed by a test use of that color on all nine
-#   background colors (default + 8 escapes).
+#   line is the color code of one forground color,
+#   out of 17 (default + 16 escapes), followed by a
+#   test use of that color on all nine background
+#   colors (default + 8 escapes).
 #
 #   Copied from http://tldp.org/HOWTO/Bash-Prompt-HOWTO/x329.html
 
@@ -25,18 +25,3 @@ for FGs in '    m' '   1m' '  30m' '1;30m' '  31m' '1;31m' '  32m' \
   echo;
 done
 echo
-cat <<'EOF'
-Contrast notes
-  37m on 47m puts the normal white slot on the same slot as the background:
-  that is exactly 1:1. 1;37m on 47m uses the bright-white slot, which a
-  light-background theme also keeps dark, so that pair stays near 1:1.
-  Read the 47m column with another foreground row; the unreadable sample is
-  a palette property, not a rendering bug.
-
-  The normal-weight rows on the dark background swatches are dark-on-dark
-  for the same reason (30m on 40m, 31m on 41m, 32m on 42m, 34m on 44m, and
-  the rest of that diagonal). The 1;30m ... 1;37m rows select the bright
-  slots (colours 8-15) and are the readable pairing on those backgrounds.
-  30m-37m are kept dark so they stay readable on the light background this
-  theme uses.
-EOF
