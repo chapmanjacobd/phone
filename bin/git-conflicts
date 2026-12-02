@@ -747,6 +747,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
     initial = parse_conflicts(lines)
     total_conflicts = len(initial)
     had_conflicts = bool(initial)
+    redraw = True
 
     while True:
         conflicts = parse_conflicts(lines)
@@ -755,10 +756,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             break
         conf = pending[0]
         position = total_conflicts - len(conflicts) + conflicts.index(conf) + 1
-        show(conf, display, position, total_conflicts, opts.full, opts.diff, style)
         hint, why = suggestion(conf)
-        if preview is not None:
-            show_result(conf, preview, style)
+        if redraw:
+            show(conf, display, position, total_conflicts, opts.full, opts.diff, style)
+            if preview is not None:
+                show_result(conf, preview, style)
+        if not redraw:
+            # The notice already sits above the previous prompt; only ask again.
+            prompt = ""
+        elif preview is not None:
             prompt = (
                 "\n"
                 + style.dim(
@@ -776,14 +782,20 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         if key is None:
             return resolved, True, len(parse_conflicts(lines)), False
 
+        # Only redraw when the key changed what the screen would show; a key
+        # that just prints a notice keeps the conflict and prompt in place.
+        redraw = True
+
         if key in ("o", "t", "b", "B", "m", "n", "a"):
             if key == "a" and conf.base is None:
                 print(style.dim("no base version in this conflict (diff3 adds one)"))
+                redraw = False
                 continue
             if key == "m":
                 error = merge_error(conf)
                 if error:
                     print(style.dim(f"cannot merge both sides' changes: {error}"))
+                    redraw = False
                     continue
             preview = key
             continue
@@ -805,6 +817,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                 error = merge_error(conf) if opts.last_action == "m" else None
                 if error:
                     print(style.dim(f"cannot merge both sides' changes: {error}"))
+                    redraw = False
                 else:
                     preview = opts.last_action
             else:
@@ -813,6 +826,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                         "no suggested side and no previous choice: pick o/t/b/B/m/n/a"
                     )
                 )
+                redraw = False
             continue
 
         if key == "e":
@@ -846,6 +860,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                 write_text(abs_path, "".join(lines))
             else:
                 print(style.dim("nothing to undo"))
+                redraw = False
         elif key == "s":
             preview = None
             cursor = conf.end + 1
@@ -858,6 +873,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             return resolved, True, len(parse_conflicts(lines)), False
         else:
             print(style.dim(f"unknown key: {key!r}"))
+            redraw = False
 
     remaining = parse_conflicts(lines)
     if remaining:
