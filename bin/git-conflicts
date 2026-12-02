@@ -18,6 +18,7 @@ markers instead.
 Keys:
     o / t   preview taking ours / theirs
     b / B   preview taking both (ours then theirs / theirs then ours)
+    m       preview merging both sides' changes onto the base
     n / a   preview taking neither or the base version
     Enter   preview the suggested side, or the previous choice, when nothing
             is previewed; otherwise confirm the previewed result
@@ -174,11 +175,67 @@ def suggestion(conf):
             and conf.ours[: len(conf.theirs)] == conf.theirs
         ):
             return "o", "ours only adds lines to theirs"
-    if not conf.ours and conf.base:
-        return "t", "only ours removed the lines"
-    if not conf.theirs and conf.base:
-        return "o", "only theirs removed the lines"
     return None, ""
+
+
+class MergeConflict(Exception):
+    """Both sides rewrote the same base lines, so neither change can be applied."""
+
+
+def edit_script(base, side):
+    """Return the (start, end, replacement) edits that turn *base* into *side*."""
+    matcher = difflib.SequenceMatcher(None, base, side, autojunk=False)
+    return [
+        (i1, i2, list(side[j1:j2]))
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+        if tag != "equal"
+    ]
+
+
+def combine_edits(ours, theirs):
+    """Merge two edit lists relative to the same base, or raise MergeConflict.
+
+    An insertion at the edge of a range the other side deleted is not a
+    conflict: the insertion survives at that edge. An insertion anchored
+    inside the deleted range, or two different rewrites of one range, is.
+    """
+    merged = []
+    i = j = 0
+    while i < len(ours) and j < len(theirs):
+        old, new = ours[i], theirs[j]
+        if old == new:
+            merged.append(old)
+            i += 1
+            j += 1
+        elif old[0] == old[1] and new[0] == new[1] and old[0] == new[0]:
+            # Both sides insert at the same place; keep both, ours first.
+            merged.append((old[0], old[0], old[2] + new[2]))
+            i += 1
+            j += 1
+        elif old[1] <= new[0]:
+            merged.append(old)
+            i += 1
+        elif new[1] <= old[0]:
+            merged.append(new)
+            j += 1
+        else:
+            raise MergeConflict("both sides changed the same lines")
+    merged.extend(ours[i:])
+    merged.extend(theirs[j:])
+    return merged
+
+
+def merge_changes(base, ours, theirs):
+    """Apply both sides' changes relative to *base*."""
+    merged = combine_edits(edit_script(base, ours), edit_script(base, theirs))
+    result = []
+    position = 0
+    for start, end, replacement in merged:
+        result.extend(base[position:start])
+        result.extend(replacement)
+        position = end
+    result.extend(base[position:])
+    return result
 
 
 def resolution(conf, key):
@@ -192,9 +249,22 @@ def resolution(conf, key):
         return list(conf.theirs) + list(conf.ours)
     if key == "a":
         return list(conf.base or [])
+    if key == "m":
+        if conf.base is None:
+            raise MergeConflict("this conflict has no base version (diff3 adds one)")
+        return merge_changes(conf.base, conf.ours, conf.theirs)
     if key == "n":
         return []
     raise KeyError(key)
+
+
+def merge_error(conf):
+    """Return why both sides cannot be merged, or None when they can."""
+    try:
+        resolution(conf, "m")
+    except MergeConflict as exc:
+        return str(exc)
+    return None
 
 
 # ------------------------------------------------------------------ rendering
@@ -321,6 +391,7 @@ RESULT_LABELS = {
     "t": "theirs",
     "b": "both (ours then theirs)",
     "B": "both (theirs then ours)",
+    "m": "merged changes",
     "n": "neither (remove the lines)",
     "a": "base",
 }
@@ -328,7 +399,13 @@ RESULT_LABELS = {
 
 def show_result(conf, key, style):
     """Preview the hunk that *key* would leave behind."""
-    result = resolution(conf, key)
+    try:
+        result = resolution(conf, key)
+    except MergeConflict as exc:
+        print()
+        print(style.bold("result") + " — cannot merge both sides' changes")
+        print(style.dim(f"  {exc}; pick a side instead"))
+        return
     print()
     print(
         f"{style.bold('result')} — take {style.bold(RESULT_LABELS[key])} "
@@ -614,7 +691,7 @@ def edit_file(path, line_no):
 
 
 KEYS = (
-    " o ours   t theirs   b both   B both-reversed   n neither   a base\n"
+    " o ours   t theirs   b both   B both-reversed   m merge   n neither   a base\n"
     " Enter preview suggestion/previous, or confirm the preview\n"
     " e edit (applies a preview)   d raw view   v full context\n"
     " s skip   S skip file   u undo/cancel preview   ? help   q quit"
@@ -699,10 +776,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         if key is None:
             return resolved, True, len(parse_conflicts(lines)), False
 
-        if key in ("o", "t", "b", "B", "n", "a"):
+        if key in ("o", "t", "b", "B", "m", "n", "a"):
             if key == "a" and conf.base is None:
                 print(style.dim("no base version in this conflict (diff3 adds one)"))
                 continue
+            if key == "m":
+                error = merge_error(conf)
+                if error:
+                    print(style.dim(f"cannot merge both sides' changes: {error}"))
+                    continue
             preview = key
             continue
 
@@ -720,11 +802,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             elif hint:
                 preview = hint
             elif opts.last_action:
-                preview = opts.last_action
+                error = merge_error(conf) if opts.last_action == "m" else None
+                if error:
+                    print(style.dim(f"cannot merge both sides' changes: {error}"))
+                else:
+                    preview = opts.last_action
             else:
                 print(
                     style.dim(
-                        "no suggested side and no previous choice: pick o/t/b/B/n/a"
+                        "no suggested side and no previous choice: pick o/t/b/B/m/n/a"
                     )
                 )
             continue

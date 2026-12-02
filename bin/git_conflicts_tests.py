@@ -255,6 +255,22 @@ def test_suggestion_covers_trivial_cases(ours, theirs, base, expected) -> None:
 
 
 @pytest.mark.parametrize(
+    ("ours", "theirs", "base", "expected"),
+    [
+        ([], ["new\n", "base\n"], ["base\n"], (None, "")),
+        (["new\n", "base\n"], [], ["base\n"], (None, "")),
+        ([], ["base\n"], ["base\n"], ("o", "only ours changed")),
+        (["base\n"], [], ["base\n"], ("t", "only theirs changed")),
+    ],
+)
+def test_suggestion_does_not_pick_a_side_when_both_sides_changed(
+    ours, theirs, base, expected
+) -> None:
+    """A deletion on one side and an addition on the other is not a one-sided change."""
+    assert gc.suggestion(make_conflict(ours, theirs, base)) == expected
+
+
+@pytest.mark.parametrize(
     ("key", "expected"),
     [
         ("o", ["ours\n"]),
@@ -277,6 +293,73 @@ def test_resolution_unknown_key_and_missing_base() -> None:
     assert gc.resolution(conflict, "a") == []
     with pytest.raises(KeyError):
         gc.resolution(conflict, "x")
+
+
+TMUX_BASE = [
+    'set-option -gw window-status-current-format "#I:#W "\n',
+    "set-option -g window-status-current-style fg=default,bold,bg=#e2e2e2\n",
+    (
+        "if-shell '[[ -n \"$SSH_TTY\" ]]' 'set-option -g window-status-style "
+        "fg=#444444; set-option -g window-status-current-style fg=#444444,bold'\n"
+    ),
+    "\n",
+    "bind t new-window -a -c '#{pane_current_path}'\n",
+]
+TMUX_ADDED = [
+    "# Termux does not report its background, so tmux treats that client as dark and\n",
+    "# draws the pale dark-theme colours on a light screen. Both terminals use a\n",
+    "# light theme, so force the one kitty already detects.\n",
+    "set -g theme light\n",
+    "\n",
+]
+
+
+def test_merge_applies_a_deletion_and_an_insertion_independently() -> None:
+    """Deleting lines on one side and prepending to them on the other keeps only the additions."""
+    conflict = make_conflict([], TMUX_ADDED + TMUX_BASE, TMUX_BASE)
+
+    assert gc.resolution(conflict, "m") == TMUX_ADDED
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "base", "expected"),
+    [
+        (
+            ["A\n", "b\n", "c\n"],
+            ["a\n", "b\n", "C\n"],
+            ["a\n", "b\n", "c\n"],
+            ["A\n", "b\n", "C\n"],
+        ),
+        (["a\n", "b\n"], ["a\n", "b\n", "c\n"], ["a\n", "b\n"], ["a\n", "b\n", "c\n"]),
+        ([], ["a\n", "b\n"], ["a\n", "b\n"], []),
+        (["a\n", "b\n"], [], ["a\n", "b\n"], []),
+    ],
+)
+def test_merge_combines_edits_that_touch_different_lines(
+    ours, theirs, base, expected
+) -> None:
+    """Non-overlapping changes from both sides are both kept."""
+    assert gc.resolution(make_conflict(ours, theirs, base), "m") == expected
+
+
+def test_merge_reports_the_same_line_changed_differently() -> None:
+    """When both sides rewrite one line, there is nothing deterministic to combine."""
+    with pytest.raises(gc.MergeConflict):
+        gc.resolution(make_conflict(["x\n"], ["y\n"], ["base\n"]), "m")
+
+
+def test_merge_rejects_an_insertion_inside_deleted_lines() -> None:
+    """An insertion anchored inside a block the other side deleted has nowhere to go."""
+    conflict = make_conflict([], ["a\n", "new\n", "b\n"], ["a\n", "b\n"])
+
+    with pytest.raises(gc.MergeConflict):
+        gc.resolution(conflict, "m")
+
+
+def test_merge_requires_a_base() -> None:
+    """A two-way conflict cannot say which lines are additions."""
+    with pytest.raises(gc.MergeConflict):
+        gc.resolution(make_conflict(["a\n"], ["b\n"]), "m")
 
 
 @pytest.mark.parametrize(
@@ -690,6 +773,50 @@ def test_diff3_base_resolution(git_repo, monkeypatch: pytest.MonkeyPatch) -> Non
     assert gc.main([]) == 0
 
     assert repo.file("conflict.txt").read_text() == "base\n"
+    assert not unmerged(repo, "conflict.txt")
+
+
+def test_m_key_writes_the_merged_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """m keeps the additions of the side that did not delete the lines."""
+    text = (
+        "<<<<<<< ours\n||||||| base\none\ntwo\n=======\nnew\none\ntwo\n>>>>>>> theirs\n"
+    )
+
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["m", ""], monkeypatch)
+
+    assert (resolved, left) == (1, 0)
+    assert path.read_text() == "new\n"
+    assert "merged changes (m): 1 line(s)" in capsys.readouterr().out
+
+
+def test_m_key_explains_overlapping_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """m declines instead of guessing when both sides rewrote the same line."""
+    text = "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
+
+    (resolved, _, left, _), path = resolve_path(
+        tmp_path, text, ["m", "o", "", "q"], monkeypatch
+    )
+
+    assert (resolved, left) == (1, 0)
+    assert path.read_text() == "ours\n"
+    assert "cannot merge" in capsys.readouterr().out
+
+
+def test_m_resolves_a_modify_delete_conflict(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tmux case end to end: ours deletes the block, theirs adds to it."""
+    repo = git_repo
+    conflicted_repo(repo, base="a\nb\n", main="", side="new\na\nb\n", style="diff3")
+    scripted_keys(monkeypatch, ["m", ""], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert repo.file("conflict.txt").read_text() == "new\n"
     assert not unmerged(repo, "conflict.txt")
 
 
