@@ -511,7 +511,8 @@ def collection_script(lookback_seconds: int) -> str:
         "  fi\n"
         "fi\n"
         "printf '%s\\n' \"$output\" "
-        "| grep -E 'Waking up from|WakeUpreason' | tail -3 || true"
+        "| grep -iE 'Waking up from|WakeUpreason|PowerManagerService|"
+        "PowerManagerServiceImpl|Wakefulness|Dozing' | tail -40 || true"
     )
 
 
@@ -619,13 +620,18 @@ def cmd_classify(args: argparse.Namespace) -> int:
     if args.stdin:
         text = sys.stdin.read()
     elif args.local:
-        text, diagnostic = collect(
-            collection_script(args.lookback),
-            shell=args.shell,
-            timeout=args.shell_timeout,
-            marker="##WAKE",
-            error_marker="##LOGCAT_ERROR",
-        )
+        for attempt in range(2):
+            text, diagnostic = collect(
+                collection_script(args.lookback),
+                shell=args.shell,
+                timeout=args.shell_timeout,
+                marker="##WAKE",
+                error_marker="##LOGCAT_ERROR",
+            )
+            if parse_wake(text) is not None or attempt == 1:
+                break
+            if args.retry_delay > 0:
+                time.sleep(args.retry_delay)
     elif args.input:
         text = Path(args.input).read_text(encoding="utf-8")
     else:
@@ -635,19 +641,36 @@ def cmd_classify(args: argparse.Namespace) -> int:
     reason = wake.reason if wake else "unreadable"
     details = clip(wake.details if wake else "", 512)
     diagnostic = clip(diagnostic, 4096)
+    log_tail = ""
+    if wake is None:
+        log_tail = clip(text.strip(), 4096)
+        if not log_tail or log_tail == "##WAKE":
+            log_tail = f"no power/wake/screen line in {args.lookback}s of logcat"
 
     with state_lock(args.state):
         state = load_state(args.state)
         config = guard_config(state)
         if not config.enabled:
             return 0
+        source = (
+            "stdin"
+            if args.stdin
+            else "local"
+            if args.local
+            else "input"
+            if args.input
+            else "none"
+        )
         record: dict[str, object] = {
             "at": now,
             "reason": reason,
             "details": details,
             "kind": kind,
             "action": "allowed",
+            "source": source,
         }
+        if args.local:
+            record["lookback"] = args.lookback
         if kind in ("machine", "application"):
             if args.record_only:
                 record["action"] = "would-block"
@@ -693,6 +716,7 @@ def cmd_classify(args: argparse.Namespace) -> int:
         if kind == "unreadable":
             record["action"] = "failed-open"
             record["diagnostic"] = diagnostic
+            record["log_tail"] = log_tail
             if not _append_log(args.log, record):
                 return 1
             last_error = _optional_time(state.get("last_error_at"))
@@ -785,6 +809,14 @@ def finite_float(value: str) -> float:
     return number
 
 
+def nonnegative_float(value: str) -> float:
+    """Return a non-negative finite float for argparse."""
+    number = finite_float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return number
+
+
 def nonnegative_int(value: str) -> int:
     """Return a non-negative integer for argparse."""
     try:
@@ -864,6 +896,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=nonnegative_int,
         default=DEFAULT_LOOKBACK_SECONDS,
         help="seconds of system log to search (default: %(default)s)",
+    )
+    classify_cmd.add_argument(
+        "--retry-delay",
+        type=nonnegative_float,
+        default=1.0,
+        help="seconds to wait before retrying a local read with no wake line "
+        "(default: %(default)s)",
     )
     classify_cmd.add_argument("--shell", help="shell prefix, e.g. 'rish -c'")
     classify_cmd.add_argument("--shell-timeout", type=float, default=15.0)

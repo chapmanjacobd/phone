@@ -38,6 +38,7 @@ def test_collection_script_uses_the_android_logcat() -> None:
     assert "/system/bin/logcat" in script
     assert "READ_LOGS" in script
     assert "WakeUpreason" in script
+    assert "PowerManagerServiceImpl" in script
     assert "-s PowerManagerService:V" not in script
     assert "##LOGCAT_ERROR" in script
     assert '2>"$err"' in script
@@ -580,6 +581,91 @@ def test_cli_classify_unreadable_is_logged_and_rate_limited(
         json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
     ]
     assert [record["action"] for record in records] == ["failed-open", "failed-open"]
+
+
+def test_cli_classify_retries_a_missed_wake_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+    calls: list[str] = []
+    wake_line = (
+        "PowerManagerService: Waking up from Dozing "
+        "(reason=WAKE_REASON_POWER_BUTTON, details=android.policy:POWER)..."
+    )
+
+    def fake_collect(
+        script: str, **kwargs: object
+    ) -> tuple[str, str]:
+        calls.append(script)
+        if len(calls) == 1:
+            return "##WAKE\nPowerManagerServiceImpl: screen turned on\n", ""
+        return f"##WAKE\n{wake_line}\n", ""
+
+    monkeypatch.setattr(swg, "collect", fake_collect)
+
+    result = swg.main(
+        [
+            "--state",
+            str(state_path),
+            "--log",
+            str(log_path),
+            "classify",
+            "--local",
+            "--retry-delay",
+            "0",
+            "--now",
+            "1000",
+        ]
+    )
+
+    assert result == 0
+    assert len(calls) == 2
+    record = json.loads(log_path.read_text(encoding="utf-8"))
+    assert record["reason"] == "WAKE_REASON_POWER_BUTTON"
+    assert record["kind"] == "user"
+    assert record["source"] == "local"
+    assert record["lookback"] == swg.DEFAULT_LOOKBACK_SECONDS
+
+
+def test_cli_unreadable_record_saves_the_log_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_path = tmp_path / "wake-guard.json"
+    log_path = tmp_path / "wake-reasons.jsonl"
+
+    monkeypatch.setattr(
+        swg,
+        "collect",
+        lambda script, **kwargs: (
+            "##WAKE\nPowerManagerServiceImpl: display turned on\n",
+            "",
+        ),
+    )
+
+    assert (
+        swg.main(
+            [
+                "--state",
+                str(state_path),
+                "--log",
+                str(log_path),
+                "classify",
+                "--local",
+                "--retry-delay",
+                "0",
+                "--now",
+                "1000",
+            ]
+        )
+        == 0
+    )
+
+    record = json.loads(log_path.read_text(encoding="utf-8"))
+    assert record["action"] == "failed-open"
+    assert "PowerManagerServiceImpl" in record["log_tail"]
 
 
 def test_cli_unknown_wake_is_blocked_by_default(

@@ -592,8 +592,12 @@ newest wake line from the system log and maps the reason. It reads the whole
 buffer rather than filtering on one log tag because HyperOS logs wake reasons
 under `PowerManagerServiceImpl` as well as `PowerManagerService`.
 `.github/setup-tasker.sh` grants Termux `READ_LOGS`, so the helper reads the log
-with the local shell. If the read fails it falls back to `rish`. In record-only
-mode a machine wake is logged as `would-block` and the screen is left alone.
+with the local shell. If the read fails it falls back to `rish`. A local read
+that finds no wake line retries once after one second, because logd can lag the
+Display On event. In record-only mode a machine wake is logged as `would-block`
+and the screen is left alone. An unreadable record keeps the matching
+power/wake/screen lines in `log_tail`, along with `lookback` and `source`, so a
+missing line can be told apart from a wake format the parser does not know.
 
 Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
 key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
