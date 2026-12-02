@@ -6,7 +6,7 @@
 	email = 7908073+chapmanjacobd@users.noreply.github.com
 
 [push]
-	default = upstream
+	default = simple
 	autosetupremote = true
 	followtags = true
     #useForceIfIncludes = true
@@ -68,7 +68,7 @@
 
 [branch]
 	sort = -committerdate
-
+	autoSetupMerge = simple
 [tag]
 	sort = -taggerdate
 
