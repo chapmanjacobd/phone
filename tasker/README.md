@@ -134,8 +134,7 @@ with `fsync` and an atomic rename, and each read-modify-write holds a sidecar
 migrated on load. A state file written by a newer helper version is refused
 rather than overwritten.
 
-The append-only `wake-reasons.jsonl`, `screen-off-drain.jsonl`, and
-`errors.jsonl` files are not rotated; remove them manually if they grow too
+The append-only `screen-off-drain.jsonl` and `errors.jsonl` files are not rotated; remove them manually if they grow too
 large. `notif clear` compacts the notification database after deleting rows.
 
 ## Tests
@@ -154,7 +153,7 @@ profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
 morning restore and brightness resets, package delivery, ADB stay awake, Sunrise
 Google Home, Tailscale on boot, the tailnet watchdog, the every-3-days reboot,
-and the screen-off drain and wake guard work.
+and the screen-off drain work.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
@@ -281,8 +280,7 @@ name.
 
 Tasker can toggle Airplane Mode with `WRITE_SECURE_SETTINGS`, which
 `.github/setup-tasker.sh` grants. It may also use Shizuku or ADB Wi-Fi when one
-is available. Shizuku is still started for the screen-off drain and the
-wake-guard logcat read. If the airplane action fails, check the
+is available. Shizuku is still started for the screen-off drain. If the airplane action fails, check the
 `WRITE_SECURE_SETTINGS` grant first, then restart Shizuku.
 
 ## Package delivery alert
@@ -581,112 +579,6 @@ Trigger the dry run without waiting for a screen-off window:
 adb shell am broadcast -a com.chapmanjacobd.phone.SCREEN_OFF_DRAIN_TEST
 ```
 
-## Screen wake guard
-
-The tracked config contains:
-
-- Profile `Screen Wake Guard` (Display On event)
-- Profile `Screen Wake Guard Test` (manual intent trigger)
-- Task `Screen Wake Guard` (reads the wake reason, records machine wakes)
-- Task `Screen Wake Guard Test` (reports the classification)
-
-Android logs why it left doze in the system log buffer:
-
-```text
-PowerManagerService: Waking up from Dozing (uid=1000,
-  reason=WAKE_REASON_PLUGGED_IN,
-  details=android.server.power:PLUGGED:true)...
-```
-
-The profile is a Display On event. The task runs
-`.shortcuts/tasks/wake-guard.sh classify --local --record-only`, which reads the
-newest wake line from the system log and maps the reason. It reads the whole
-buffer rather than filtering on one log tag because HyperOS logs wake reasons
-under `PowerManagerServiceImpl` as well as `PowerManagerService`.
-`.github/setup-tasker.sh` grants Termux `READ_LOGS`, so the helper reads the log
-with the local shell. If the read fails it falls back to `rish`. A local read
-that finds no wake line retries once after one second, because logd can lag the
-Display On event. In record-only mode a machine wake is logged as `would-block`
-and the screen is left alone. An unreadable record keeps the matching
-power/wake/screen lines in `log_tail`, along with `lookback` and `source`, so a
-missing line can be told apart from a wake format the parser does not know.
-
-Allowed reasons are power button, tap, lift, camera launch, biometric, and wake
-key. A vendor fingerprint unlock that reports `WAKE_REASON_UNKNOWN` with
-`android.policy:FINGERPRINT` in the details is allowed too. Application wakes
-stay on only when the details mark a full-screen alarm or call intent
-(`com.android.systemui:full_screen_intent`); shell and other application wakes
-are treated as machine wakes. Plugged-in, lid, unfold, tilt, gesture, motion,
-other unknown, display group, dream finish, HDMI, and dock are treated as
-machine wakes. Notification wakes are already disabled
-(`wakeup_for_keyguard_notification=0`). Always-on Display is off
-(`doze_always_on=0`).
-
-Enforcement is paused while the wake reasons are collected. The sleep step is
-still in the task behind the `^block` condition; remove `--record-only` from the
-classify arguments to turn the screen off with Tasker's `Turn Off` action. If
-the logcat read fails the screen stays on and the task reports the failure.
-Logcat read errors are rate-limited to one notification per hour.
-
-When enforcement is on, Tasker-initiated screen-offs are capped at five per
-minute. Any further machine wake inside that minute is left alone and logged,
-so an app that keeps waking the screen cannot turn the guard into a wake/sleep
-loop. Record-only mode does not use the cap because it never sleeps.
-
-Tasker's Device Administrator is intentionally not enabled. It changed the lock
-screen and broke fingerprint unlock on this phone. The sleep step uses Tasker's
-`Turn Off` action, which does not need Device Administrator. The system log read
-uses Termux's `READ_LOGS` grant, with `rish` only as a fallback.
-
-`double_tap_to_wake` and `gesture_wakeup` are user gestures. The guard allows
-tap/lift reasons but blocks `WAKE_REASON_GESTURE`; turn those system settings
-off if you do not want the gestures at all.
-
-Every wake is appended to
-`/data/data/com.termux/files/home/.local/state/tasker/wake-reasons.jsonl`,
-including the application wakes that stay on, the machine wakes that were only
-recorded as `would-block`, and the wakes whose reason could not be read. User
-wakes are recorded too so the log shows what the guard saw and what it did. The
-Tasker action defaults to the repo at `$HOME`; set `WAKE_GUARD_REPO` if the
-checkout lives somewhere else.
-
-Inspect and tune the guard from the phone:
-
-```sh
-python3 tasker/screen_wake_guard.py history 20
-python3 tasker/screen_wake_guard.py status
-python3 tasker/screen_wake_guard.py allow-reason WAKE_REASON_GESTURE
-python3 tasker/screen_wake_guard.py block-unknown false
-python3 tasker/screen_wake_guard.py enable false
-```
-
-See which non-user wakes happen most often each week:
-
-```sh
-# All recorded weeks, ten most common reasons per week.
-python3 tasker/screen_wake_guard.py stats
-
-# The last four weeks, five reasons per week.
-python3 tasker/screen_wake_guard.py stats --weeks 4 --limit 5
-
-# Machine-readable counts for other tooling.
-python3 tasker/screen_wake_guard.py stats --json
-```
-
-`stats` uses local ISO weeks, Monday through Sunday. It excludes power-button,
-tap, lift, camera, biometric, fingerprint, and other user wakes, and full-screen
-alarm or call wakes, but keeps other application wakes because an app started
-them. Wakes whose reason could not be read appear as `unreadable`, which shows
-how often the logcat read failed instead of a real wake cause.
-
-The test intent runs the same local classifier with `--report --record-only`
-and shows the result without consuming the screen-off rate limit. Trigger it
-after a wake:
-
-```sh
-adb shell am broadcast -a com.chapmanjacobd.phone.WAKE_GUARD_TEST
-```
-
 ## Notification archive
 
 The tracked config contains:
@@ -911,9 +803,9 @@ adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
   phone's current config is not overwritten until the bootstrap restore is
   deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
-  it grants Tasker's restricted permissions and Termux's `READ_LOGS`, installs
-  the `Tasker Settings` helper (or uses `TASKER_SETTINGS_APK`) for the
-  `Custom Setting` actions, starts Shizuku
+  it grants Tasker's restricted permissions, installs the `Tasker Settings`
+  helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
+  starts Shizuku
   for the screen-off drain, and imports the tracked project or adds missing
   profiles and tasks. The add-missing path runs over SSH because it reads the
   Termux-private backup; without SSH the helper imports the whole project over

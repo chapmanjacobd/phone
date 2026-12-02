@@ -83,15 +83,6 @@ if adb shell pm list packages "$tasker_settings_package" | grep -q "package:$tas
     adb shell dumpsys deviceidle whitelist +"$tasker_settings_package" >/dev/null 2>&1 || true
 fi
 
-# The screen-wake guard reads PowerManagerService from the system log buffer as
-# Termux. READ_LOGS is grantable over adb and makes the local shell sufficient;
-# if it is missing the helper falls back to Shizuku/rish.
-adb shell pm grant com.termux android.permission.READ_LOGS 2>/dev/null || true
-
-# Device Administrator is intentionally not used: it changed the lock screen and
-# broke fingerprint unlock on this phone. The guard sleeps the screen with
-# Tasker's Turn Off action instead.
-
 # The package-delivery profile listens for Gmail notifications. Tasker's
 # Notification event needs its listener service enabled in Android settings.
 adb shell cmd notification allow_listener \
@@ -113,9 +104,9 @@ for package in com.termux "$tasker_package"; do
     adb shell dumpsys deviceidle whitelist +"$package" >/dev/null 2>&1 || true
 done
 
-# Shizuku is used by the Termux helpers for screen-off drain and the wake
-# guard's system log read. Tasker's Airplane Mode action can use
-# WRITE_SECURE_SETTINGS, but Tasker also treats Shizuku as a fallback.
+# Shizuku is used by the Termux helpers for screen-off drain. Tasker's Airplane
+# Mode action can use WRITE_SECURE_SETTINGS, but Tasker also treats Shizuku as
+# a fallback.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     # Keep Shizuku reachable from Termux. Without the whitelist entry rish can
     # wait for a timeout before reporting that the connection was blocked.
