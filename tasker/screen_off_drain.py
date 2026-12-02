@@ -15,6 +15,10 @@ reported duration is the interval the delta actually covers. A check is only
 run once the baseline is at least ``min_idle_seconds`` old and
 ``min_window_seconds`` have passed since the last one.
 
+Each check that runs is appended to ``screen-off-drain.jsonl`` next to the
+state file, so the ``history`` command can show whether the helper ever finds
+or stops anything.
+
 The helper is meant to be called from Tasker. It prints zero or more
 Tasker-friendly lines and exits quietly when there is nothing to do::
 
@@ -53,11 +57,13 @@ import argparse
 import json
 import logging
 import math
+import os
 import re
 import shlex
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -425,6 +431,54 @@ def load_state(path: Path) -> dict[str, object]:
     ):
         state[key] = _optional_time(state.get(key))
     return state
+
+
+def log_path(state_path: Path) -> Path:
+    """Return the JSONL check history that belongs to a state file."""
+    return state_path.with_suffix(".jsonl")
+
+
+def append_log(path: Path, record: dict[str, object]) -> None:
+    """Append one JSON record to the check history."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, sort_keys=True) + "\n"
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+        path.chmod(0o600)
+    except OSError as error:
+        LOGGER.warning("could not append to %s: %s", path, error)
+
+
+def check_record(
+    state: dict[str, object],
+    observation: Observation,
+    events: list[str],
+    *,
+    now: float,
+    previous_check: float | None,
+    dry_run: bool,
+    force: bool,
+) -> dict[str, object]:
+    """Describe one executed check for the history file."""
+    window_start = (
+        previous_check
+        if previous_check is not None
+        else _optional_time(state.get("baseline_at"))
+    )
+    return {
+        "at": now,
+        "charging": observation.charging,
+        "dry_run": dry_run,
+        "events": events,
+        "force": force,
+        "screen_off_seconds": observation.screen_off_seconds,
+        "window_seconds": (
+            None if force or window_start is None else round(now - window_start, 1)
+        ),
+    }
 
 
 def allowlist(state: dict[str, object]) -> set[str]:
@@ -919,8 +973,11 @@ def cmd_poll(args: argparse.Namespace) -> int:
         max_kills=args.max_kills,
     )
 
+    history = args.log if args.log is not None else log_path(args.state)
+
     with state_lock(args.state):
         state = load_state(args.state)
+        previous_check = seconds(state.get("last_check_at"))
         if args.shell is None and not rish_allowed(state, now, args.shell):
             args.shell = "sh -c"
 
@@ -938,9 +995,20 @@ def cmd_poll(args: argparse.Namespace) -> int:
         if observation is None:
             if args.shell is None and not args.input:
                 state["rish_retry_at"] = now + DEFAULT_RISH_RETRY_SECONDS
-            event = error_event(state, now, diagnostic or "no Android shell data")
+            message = diagnostic or "no Android shell data"
+            event = error_event(state, now, message)
             if not args.dry_run:
                 save_state(args.state, state)
+            append_log(
+                history,
+                {
+                    "at": now,
+                    "dry_run": args.dry_run,
+                    "error": message,
+                    "events": [],
+                    "force": args.force,
+                },
+            )
             if event:
                 print(event)
             return 0
@@ -964,10 +1032,37 @@ def cmd_poll(args: argparse.Namespace) -> int:
             force=args.force,
             dry_run=args.dry_run,
         )
+        checked = state.get("last_check_at") == now
+        errored = state.get("last_error_at") == now
         if not args.dry_run:
             save_state(args.state, state)
+        if checked or errored:
+            append_log(
+                history,
+                check_record(
+                    state,
+                    observation,
+                    events,
+                    now=now,
+                    previous_check=previous_check,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                ),
+            )
     for event in events:
         print(event)
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """Print the most recent drain checks."""
+    path = args.log if args.log is not None else log_path(args.state)
+    if not path.exists() or args.count <= 0:
+        return 0
+    with path.open(encoding="utf-8") as handle:
+        recent = deque(handle, maxlen=args.count)
+    for line in recent:
+        print(line.rstrip("\n"))
     return 0
 
 
@@ -1101,6 +1196,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="state file (default: %(default)s)",
     )
     parser.add_argument(
+        "--log",
+        type=Path,
+        default=None,
+        help="JSONL check history (default: next to the state file)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -1108,6 +1209,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="increase log verbosity (-v info, -vv debug)",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    history = subparsers.add_parser("history", help="show recent drain checks")
+    history.add_argument("count", nargs="?", type=nonnegative_int, default=20)
+    history.set_defaults(func=cmd_history)
 
     poll = subparsers.add_parser("poll", help="check once and print events")
     poll.add_argument(

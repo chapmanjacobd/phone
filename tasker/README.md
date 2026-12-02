@@ -134,9 +134,9 @@ with `fsync` and an atomic rename, and each read-modify-write holds a sidecar
 migrated on load. A state file written by a newer helper version is refused
 rather than overwritten.
 
-The append-only `wake-reasons.jsonl` and `errors.jsonl` files are not rotated;
-remove them manually if they grow too large. `notif clear` compacts the
-notification database after deleting rows.
+The append-only `wake-reasons.jsonl`, `screen-off-drain.jsonl`, and
+`errors.jsonl` files are not rotated; remove them manually if they grow too
+large. `notif clear` compacts the notification database after deleting rows.
 
 ## Tests
 
@@ -547,7 +547,15 @@ python3 tasker/screen_off_drain.py status
 python3 tasker/screen_off_drain.py allow com.example.app
 python3 tasker/screen_off_drain.py unallow com.example.app
 python3 tasker/screen_off_drain.py reset
+python3 tasker/screen_off_drain.py history 20
 ```
+
+Every executed check appends one JSON line to
+`~/.local/state/tasker/screen-off-drain.jsonl`, and collector failures are
+logged too. A record carries the timestamp, the events that were printed, the
+screen-off duration, the interval between checks, and whether it was a
+dry run. `history` prints the raw JSONL records so you can tell whether the
+helper is actually finding and stopping anything.
 
 Use `poll --dry-run --force` to see what would be stopped without stopping
 anything. `--force` skips the timing guards and is refused without `--dry-run`;

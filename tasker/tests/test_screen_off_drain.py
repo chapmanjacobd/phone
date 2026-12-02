@@ -552,6 +552,107 @@ package:com.example.app uid:10450
     assert not state_path.exists()
 
 
+def test_poll_appends_a_check_record(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain-test-state.json"
+    input_path = tmp_path / "screen-off-drain-test-input.txt"
+    input_path.write_text(
+        """\
+##POWER
+mWakefulness=Asleep
+mLastSleepTime=1 (600000 ms ago)
+##BATTERY
+AC powered: false
+USB powered: false
+##USAGE
+    UID u0a450: 238
+      (on battery, screen off/doze) cpu=12.5 wakelock=0.5
+##PLAYERS
+##PKGS
+package:com.example.app uid:10450
+""",
+        encoding="utf-8",
+    )
+
+    result = sod.main(
+        [
+            "--state",
+            str(state_path),
+            "poll",
+            "--input",
+            str(input_path),
+            "--force",
+            "--dry-run",
+            "--min-mah",
+            "1",
+            "--now",
+            "10000",
+        ]
+    )
+
+    assert result == 0
+    capsys.readouterr()
+    records = [
+        json.loads(line)
+        for line in sod.log_path(state_path).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(records) == 1
+    record = records[0]
+    assert record["at"] == 10_000
+    assert record["dry_run"] is True
+    assert record["force"] is True
+    assert record["screen_off_seconds"] == 600.0
+    assert any(
+        event.startswith("would-kill|com.example.app|") for event in record["events"]
+    )
+
+
+def test_poll_does_not_log_a_check_that_did_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    monkeypatch.setattr(
+        sod,
+        "collect_observation",
+        lambda args, *, need_usage: (
+            _observation(screen_off_seconds=None, charging=True),
+            "",
+        ),
+    )
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 0
+    assert not sod.log_path(state_path).exists()
+
+
+def test_history_prints_recent_checks(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    history = sod.log_path(state_path)
+    history.write_text('{"at": 1}\n{"at": 2}\n', encoding="utf-8")
+
+    assert sod.main(["--state", str(state_path), "history", "1"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"at": 2}
+
+
+def test_collector_failure_is_logged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    monkeypatch.setattr(
+        sod,
+        "collect_observation",
+        lambda args, *, need_usage: (None, "boom"),
+    )
+
+    assert sod.main(["--state", str(state_path), "poll", "--now", "1000"]) == 0
+
+    record = json.loads(sod.log_path(state_path).read_text(encoding="utf-8"))
+    assert record["error"] == "boom"
+
+
 def test_built_in_allowlist_survives_an_older_state(tmp_path: Path) -> None:
     state_path = tmp_path / "screen-off-drain.json"
     state = sod.new_state()
