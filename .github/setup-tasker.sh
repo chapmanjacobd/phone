@@ -83,8 +83,8 @@ if adb shell pm list packages "$tasker_settings_package" | grep -q "package:$tas
     adb shell dumpsys deviceidle whitelist +"$tasker_settings_package" >/dev/null 2>&1 || true
 fi
 
-# The package-delivery profile listens for Gmail notifications. Tasker's
-# Notification event needs its listener service enabled in Android settings.
+# The notification archive uses Tasker's Notification event, which needs its
+# listener service enabled in Android settings.
 adb shell cmd notification allow_listener \
     net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService \
     2>/dev/null || true
@@ -96,13 +96,6 @@ adb shell cmd notification allow_listener \
 # the other half of the same policy on MIUI. See tasker/README.md#notification-screen-wake.
 adb shell settings put global heads_up_notifications_enabled 0
 adb shell settings put system power_center_wakeup_notification 0
-
-# Install the package-delivery alert sound and make MediaStore index it so
-# Tasker's Play Ringtone action can find it by title.
-alert_sound_remote=/storage/emulated/0/Notifications/truck-reversing-beep.ogg
-adb push "$repo_root/tasker/sounds/truck-reversing-beep.ogg" "$alert_sound_remote" >/dev/null
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
-    -d "file://$alert_sound_remote" >/dev/null
 
 # The screen-off drain helper runs from Termux and needs Shizuku, and both it
 # and Tasker are stopped from running when Android puts them in Doze. Termux

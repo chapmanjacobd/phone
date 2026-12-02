@@ -151,9 +151,9 @@ uv run --with pytest --with hypothesis pytest -q tasker/tests
 Tasker automations are hidden from the Running Tasks notification by default:
 profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
-morning restore and brightness resets, package delivery, ADB stay awake, Sunrise
-Google Home, Tailscale on boot, the tailnet watchdog, the every-3-days reboot,
-and the screen-off drain work.
+morning restore and brightness resets, ADB stay awake, Sunrise Google Home,
+Tailscale on boot, the tailnet watchdog, the every-3-days reboot, and the
+screen-off drain work.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
@@ -311,65 +311,6 @@ Tasker can toggle Airplane Mode with `WRITE_SECURE_SETTINGS`, which
 `.github/setup-tasker.sh` grants. It may also use Shizuku or ADB Wi-Fi when one
 is available. Shizuku is still started for the screen-off drain. If the airplane action fails, check the
 `WRITE_SECURE_SETTINGS` grant first, then restart Shizuku.
-
-## Package delivery alert
-
-The tracked config contains:
-
-- Profile `Package Delivery Email` (Notification event)
-- Task `Package Delivery From Notification` (passes the notification fields on)
-- Task `Package Delivery Alert` (filters and plays the sound)
-- Profile `Package Delivery Test` (manual intent trigger)
-- Task `Package Delivery Test` (sample `USPS` / delivered alert)
-
-It only reacts to Gmail notifications between 08:00 and 23:00, any day of the
-week. Outside that window the profile stays inactive, so a late-night delivery
-email does not play the alert. Within the window it only matches Gmail
-notifications whose title + text contain the whole word `delivered`. `out for
-delivery` and subjects that merely contain `delivery` do not match. On a match it plays a generated `Truck reversing beep` warning on the
-media stream, temporarily raising media volume to maximum and restoring the
-previous level afterward.
-
-The profile leaves Tasker's Owner Application field empty and the task checks
-`%evtprm1` against `com.google.android.gm` itself. That is deliberate: the
-Owner Application field did not match the notifications used while testing,
-while the task-side package check did. The profile therefore wakes for every
-notification, but the task exits immediately unless the package is Gmail and
-the title + text contain `delivered`.
-
-Tasker does not post a second notification. The Gmail notification is already
-the corresponding notification, and tapping it opens that specific email
-thread. The automation only adds the short sound.
-
-The tasks set `Show In Notification` to false and the profiles set
-`Hide In Notification`, so neither the task nor the profile flashes in Tasker's
-Running Tasks notification.
-
-Tasker's notification listener must be enabled. `.github/setup-tasker.sh` does
-this over USB; manually:
-
-```sh
-adb shell cmd notification allow_listener \
-  net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService
-```
-
-Trigger the sample alert without waiting for a real email:
-
-```sh
-adb shell am broadcast -a com.chapmanjacobd.phone.PACKAGE_DELIVERY_TEST
-```
-
-The `Play Ringtone` action uses the MediaStore title `Truck reversing beep`,
-which points at
-`/storage/emulated/0/Notifications/truck-reversing-beep.ogg` on this phone. The
-generated sound is tracked at `tasker/sounds/truck-reversing-beep.ogg` and
-`.github/setup-tasker.sh` pushes and rescans it. It follows the reference
-recording's ~1.13 kHz pitch and one-second pulse spacing. When no Bluetooth
-device is connected, the task saves `%VOLM` and raises media volume to 12 (40%
-of the device's 30 steps) only when the current level is lower; higher levels
-are left alone. It plays the sound, waits three seconds, then restores the saved
-level if it changed anything. While Bluetooth is connected, it plays at the
-device's remembered volume and leaves media volume untouched.
 
 ## Per-device media volume
 
@@ -620,6 +561,9 @@ The tracked config contains:
 - Manual `Intent Received` triggers:
   - `com.chapmanjacobd.phone.NOTIF_ARCHIVE_TEST`
   - `com.chapmanjacobd.phone.NOTIF_IMPORT`
+
+Tasker's notification listener must be enabled for the Notification event.
+`.github/setup-tasker.sh` enables it over USB.
 
 Tasker appends non-ignored notifications to
 `/storage/emulated/0/Documents/.tasker-notifications.tsv` as timestamp, package, title,

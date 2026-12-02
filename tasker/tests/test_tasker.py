@@ -1134,37 +1134,6 @@ def test_music_tasks_no_longer_set_media_volume() -> None:
         ] == [], name
 
 
-def test_delivery_alert_stops_only_when_the_notification_lacks_delivered() -> None:
-    root = _tracked_root()
-    task = _named(root, "Task", "Package Delivery Alert")
-    condition = next(
-        condition
-        for condition in task.findall("Action/ConditionList/Condition")
-        if condition.findtext("lhs") == "%par1 %pd_text"
-    )
-
-    assert condition.findtext("op") == "5"
-    assert condition.findtext("rhs") == r"(?i)\bdelivered\b"
-
-
-def test_delivery_volume_is_only_changed_when_no_bluetooth_is_connected() -> None:
-    root = _tracked_root()
-    task = _named(root, "Task", "Package Delivery Alert")
-    conditions = [
-        condition
-        for condition in task.findall("Action/ConditionList/Condition")
-        if condition.findtext("lhs") == "%BtConnected"
-    ]
-
-    assert len(conditions) == 2
-    assert all(condition.findtext("op") == "1" for condition in conditions)
-    assert all(condition.findtext("rhs") == "1" for condition in conditions)
-    volume_actions = [
-        action for action in task.findall("Action") if action.findtext("code") == "307"
-    ]
-    assert len(volume_actions) == 2
-
-
 def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "Morning Restore")
