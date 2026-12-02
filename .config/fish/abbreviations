@@ -413,6 +413,8 @@ abbr -a -- wtm wt -m 4 --fstack
 abbr -a -- ip.addr ip.public
 abbr -a -- added.unstaged untracked
 abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
+abbr -a -- display set -gx DISPLAY :0
+abbr -a -- large.folders 'parallel lb filesystem usage --db {} --parents -D=-7 --folder-size=+500G ::: ~/disks/*.duckdb'
 abbr -a -- ps.size "ps -eo size,pid,user,command --sort -size | grep -v '^\\s*0'"
 abbr -a -- unshallow git fetch --unshallow
 abbr -a -- magnetsdl "aria2c --bt-metadata-only=true --bt-save-metadata=true (cb | grep -E '^magnet:')"
