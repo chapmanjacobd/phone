@@ -1213,7 +1213,7 @@ def test_bt_volume_memory_uses_connection_event() -> None:
 
 def test_music_tasks_no_longer_set_media_volume() -> None:
     root = _tracked_root()
-    for name in ("Music", "OtherMusic", "MusicOff"):
+    for name in ("OtherMusic", "MusicOff"):
         task = _named(root, "Task", name)
         assert [
             action.findtext("code")
@@ -1499,21 +1499,6 @@ def test_notification_import_runs_at_three_ten() -> None:
     assert action.findtext("Bundle/Vals/com.termux.execute.arguments") == (
         "-c 'notif import'"
     )
-
-
-def test_log_error_feeds_task_message_to_errlog() -> None:
-    root = _tracked_root()
-    task = _named(root, "Task", "Log Error")
-    action = task.find("Action")
-
-    assert action is not None
-    assert action.findtext("code") == "1256900802"
-    values = action.find("Bundle/Vals")
-    assert values is not None
-    assert values.findtext("com.termux.execute.arguments") == (
-        "-c 'errlog add --stdin tasker'"
-    )
-    assert values.findtext("com.termux.tasker.extra.STDIN") == "%par1"
 
 
 def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:

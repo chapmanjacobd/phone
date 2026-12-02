@@ -391,10 +391,10 @@ bt.volume list
 
 `list` omits the helper's internal `speaker` and `connected` entries.
 
-`Music`, `OtherMusic`, and `MusicOff` no longer set media volume; the
-connection profile owns it. `WatchMovie` and `Quiet Hours` keep their
-content-specific levels. The package-delivery alert still raises the speaker
-level for the beep, but leaves media volume alone while Bluetooth is connected.
+`OtherMusic` and `MusicOff` no longer set media volume; the connection profile
+owns it. `Quiet Hours` keeps its content-specific level. The package-delivery
+alert still raises the speaker level for the beep, but leaves media volume
+alone while Bluetooth is connected.
 
 ## Morning restore
 
@@ -726,10 +726,6 @@ errlog search failed
 errlog stats
 errlog clear
 ```
-
-The `Log Error` Tasker task runs `errlog add --stdin tasker` with `%par1` as
-stdin. Tasks that opt into `Continue Task After Error` can end with
-`Perform Task Log Error` and pass `%errmsg` in `%par1`.
 
 ## Nightly BasicSync
 
