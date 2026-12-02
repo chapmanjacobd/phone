@@ -152,9 +152,9 @@ uv run --with pytest --with hypothesis pytest -q tasker/tests
 Tasker automations are hidden from the Running Tasks notification by default:
 profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
-morning restore, package delivery, ADB stay awake, Sunrise Google Home,
-Tailscale on boot, the tailnet watchdog, the every-3-days reboot, and the
-screen-off drain and wake guard work.
+morning restore and brightness resets, package delivery, ADB stay awake, Sunrise
+Google Home, Tailscale on boot, the tailnet watchdog, the every-3-days reboot,
+and the screen-off drain and wake guard work.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
@@ -407,18 +407,30 @@ On the first unlock after 07:00 the task restores media volume to the connected
 Bluetooth device's remembered level, or to 5 when the phone speaker is in use.
 A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
 
-## Late morning brightness
+## Morning brightness
 
 The tracked config contains:
 
+- Profile `Charger Off Brightness` (Power disconnected)
+- Task `Charger Off Brightness` (reads Extra Dim before resetting)
 - Profile `Late Morning Brightness` (10:00-10:02)
 - Task `Late Morning Brightness` (runs once per date)
+- Task `Brightness Reset` (shared reset sequence)
 
-At 10:00 the task temporarily disables auto-brightness, sets the display
+`Brightness Reset` temporarily disables auto-brightness, sets the display
 brightness to 1 with Tasker's low-level safeguard disabled, turns Extra Dim off,
 waits one second, and re-enables auto-brightness. Disabling it first lets Android
 recalibrate from the new lighting instead of immediately overriding the reset.
-A date guard in `%BRIGHTNESS_DATE` prevents a second run that day.
+
+`Charger Off Brightness` runs when the charger disconnects. It reads the secure
+setting `reduce_bright_colors_activated` and calls `Brightness Reset` only when
+Extra Dim is on, so unplugging after the nightly dim restores the screen
+immediately.
+
+`Late Morning Brightness` is the fallback for a phone that stays on the charger
+past 10:00. It checks the same setting and skips the reset when Extra Dim is
+already off. A date guard in `%BRIGHTNESS_DATE` prevents a second reset that
+day.
 
 ## Night charge ExtraDim
 
@@ -430,13 +442,13 @@ The tracked config contains:
 The profile runs `ExtraDimOn` once when the phone starts charging inside the
 window. It also runs at 22:30 if the phone is already charging. Reconnecting
 inside the window reapplies the same setting. The task disables auto-brightness,
-sets the display brightness to 1, and enables Extra Dim. `Late Morning
-Brightness` turns Extra Dim off and re-enables auto-brightness at 10:00.
+sets the display brightness to 1, and enables Extra Dim. `Charger Off Brightness`
+resets the screen when the charger disconnects, and `Late Morning Brightness`
+does the same at 10:00 if the phone is still charging.
 
 Tasker's Display Brightness range is 0-255. Level 0 and level 1 both clamp to
 the panel's hardware minimum on this phone (about 0.00085 normalized), so the
-task uses 1: it is the ordinary minimum step and matches `Late Morning
-Brightness`.
+task uses 1: it is the ordinary minimum step and matches `Brightness Reset`.
 
 The profile is hidden from Tasker's Running Tasks notification. `ExtraDimOn`
 and `ExtraDimOff` are hidden there too, so the nightly dim and the morning

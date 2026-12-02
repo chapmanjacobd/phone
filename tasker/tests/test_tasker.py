@@ -1291,7 +1291,7 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     assert actions[7].findtext("Str[@sr='arg1']") == "%DATE"
 
 
-def test_late_morning_brightness_runs_at_ten() -> None:
+def test_late_morning_brightness_resets_only_when_extra_dim_is_on() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "Late Morning Brightness")
     task = _named(root, "Task", "Late Morning Brightness")
@@ -1306,11 +1306,10 @@ def test_late_morning_brightness_runs_at_ten() -> None:
     assert [action.findtext("code") for action in actions] == [
         "37",
         "235",
-        "810",
+        "37",
         "130",
-        "30",
-        "235",
         "547",
+        "38",
         "38",
     ]
     date_condition = actions[0].find("ConditionList/Condition")
@@ -1319,24 +1318,99 @@ def test_late_morning_brightness_runs_at_ten() -> None:
     assert date_condition.findtext("op") == "1"
     assert date_condition.findtext("rhs") == "%DATE"
 
-    custom_off = actions[1]
+    read_extra_dim = actions[1]
+    assert read_extra_dim.find("Int[@sr='arg0']").get("val") == "1"
+    assert read_extra_dim.findtext("Str[@sr='arg1']") == (
+        "reduce_bright_colors_activated"
+    )
+    assert read_extra_dim.findtext("Str[@sr='arg2']") == ""
+    assert read_extra_dim.findtext("Str[@sr='arg4']") == "%extra_dim_on"
+
+    extra_dim_condition = actions[2].find("ConditionList/Condition")
+    assert extra_dim_condition is not None
+    assert extra_dim_condition.findtext("lhs") == "%extra_dim_on"
+    assert extra_dim_condition.findtext("op") == "0"
+    assert extra_dim_condition.findtext("rhs") == "1"
+
+    assert actions[3].findtext("Str[@sr='arg0']") == "Brightness Reset"
+    assert actions[4].findtext("Str[@sr='arg0']") == "%BRIGHTNESS_DATE"
+    assert actions[4].findtext("Str[@sr='arg1']") == "%DATE"
+
+
+def test_brightness_reset_recalibrates_before_enabling_auto() -> None:
+    root = _tracked_root()
+    task = _named(root, "Task", "Brightness Reset")
+
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "235",
+        "810",
+        "130",
+        "30",
+        "235",
+    ]
+
+    custom_off = actions[0]
+    assert custom_off.find("Int[@sr='arg0']").get("val") == "0"
     assert custom_off.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
     assert custom_off.findtext("Str[@sr='arg2']") == "0"
 
-    brightness = actions[2]
+    brightness = actions[1]
     assert brightness.find("Int[@sr='arg0']").get("val") == "1"
     assert brightness.find("Int[@sr='arg1']").get("val") == "1"
     assert brightness.find("Int[@sr='arg2']").get("val") == "1"
 
-    assert actions[3].findtext("Str[@sr='arg0']") == "ExtraDimOff"
-    assert actions[4].find("Int[@sr='arg1']").get("val") == "1"
+    assert actions[2].findtext("Str[@sr='arg0']") == "ExtraDimOff"
+    assert actions[3].find("Int[@sr='arg1']").get("val") == "1"
 
-    custom_on = actions[5]
+    custom_on = actions[4]
+    assert custom_on.find("Int[@sr='arg0']").get("val") == "0"
     assert custom_on.findtext("Str[@sr='arg1']") == "screen_brightness_mode"
     assert custom_on.findtext("Str[@sr='arg2']") == "1"
 
-    assert actions[6].findtext("Str[@sr='arg0']") == "%BRIGHTNESS_DATE"
-    assert actions[6].findtext("Str[@sr='arg1']") == "%DATE"
+
+def test_charge_off_brightness_resets_only_when_extra_dim_is_on() -> None:
+    root = _tracked_root()
+    profile = _named(root, "Profile", "Charger Off Brightness")
+    task = _named(root, "Task", "Charger Off Brightness")
+
+    power = profile.find("State[@sr='con0']")
+    assert power is not None
+    assert power.findtext("code") == "10"
+    assert power.findtext("pin") == "true"
+    assert power.find("Int[@sr='arg0']").get("val") == "0"
+    assert profile.findtext("mid0") == "97"
+    assert profile.findtext("flags") == "11"
+
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "235",
+        "37",
+        "130",
+        "38",
+    ]
+
+    read_extra_dim = actions[0]
+    assert read_extra_dim.find("Int[@sr='arg0']").get("val") == "1"
+    assert read_extra_dim.findtext("Str[@sr='arg1']") == (
+        "reduce_bright_colors_activated"
+    )
+    assert read_extra_dim.findtext("Str[@sr='arg4']") == "%extra_dim_on"
+
+    condition = actions[1].find("ConditionList/Condition")
+    assert condition is not None
+    assert condition.findtext("lhs") == "%extra_dim_on"
+    assert condition.findtext("op") == "0"
+    assert condition.findtext("rhs") == "1"
+
+    assert actions[2].findtext("Str[@sr='arg0']") == "Brightness Reset"
+    assert task.findtext("showinnot") == "false"
+    assert _named(root, "Task", "Brightness Reset").findtext("showinnot") == "false"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"96", "97"} <= set(project.findtext("tids", "").split(","))
+    assert "99" in project.findtext("pids", "").split(",")
 
 
 def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
