@@ -1164,23 +1164,30 @@ def test_bt_volume_memory_uses_connection_event() -> None:
         "547",
         "547",
         "1256900802",
-        "30",
-        "307",
         "43",
-        "1256900802",
-        "30",
-        "1256900802",
-        "307",
         "547",
+        "1256900802",
         "38",
     ]
-    waits = [action for action in actions if action.findtext("code") == "30"]
-    assert [wait.find("Int[@sr='arg1']").get("val") for wait in waits] == ["3", "3"]
     condition = actions[0].find("ConditionList/Condition")
     assert condition is not None
     assert condition.findtext("lhs") == "%bt_connected"
     assert condition.findtext("op") == "0"
     assert condition.findtext("rhs") == "true"
+
+    variables = [
+        (
+            action.findtext("Str[@sr='arg0']"),
+            action.findtext("Str[@sr='arg1']"),
+        )
+        for action in actions
+        if action.findtext("code") == "547"
+    ]
+    assert variables == [
+        ("%BtAddress", "%bt_address"),
+        ("%BtConnected", "1"),
+        ("%BtConnected", "0"),
+    ]
 
     commands = [
         action.find("Bundle/Vals/com.termux.execute.arguments").text
@@ -1188,9 +1195,8 @@ def test_bt_volume_memory_uses_connection_event() -> None:
         if action.findtext("code") == "1256900802"
     ]
     assert commands == [
-        "-c 'bt.volume get %bt_address'",
-        "-c 'bt.volume set %bt_address %VOLM'",
-        "-c 'bt.volume speaker'",
+        "-c 'bt.volume connect %bt_address'",
+        "-c 'bt.volume disconnect %bt_address'",
     ]
 
 

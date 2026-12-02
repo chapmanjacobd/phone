@@ -18,6 +18,39 @@ _REPO = Path(__file__).parents[2]
 _FUNCTION = _REPO / ".config" / "fish" / "functions" / "bt.volume.fish"
 _FISH = shutil.which("fish")
 
+_FAKE_VOLUME = """\
+#!/bin/sh
+if [ "$#" -eq 0 ]; then
+    value=0
+    if [ -s "$FAKE_TERMUX_VOLUME_READS" ]; then
+        value=$(head -n 1 "$FAKE_TERMUX_VOLUME_READS")
+        sed -i '1d' "$FAKE_TERMUX_VOLUME_READS"
+    fi
+    printf '[{"stream":"music","volume":%s,"max_volume":30}]\\n' "$value"
+else
+    printf '%s\\n' "$*" >> "$FAKE_TERMUX_VOLUME_LOG"
+fi
+"""
+
+
+def _install_fake_volume(tmp_path: Path, reads: list[str]) -> None:
+    """Put a scripted ``termux-volume`` first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "termux-volume"
+    fake.write_text(_FAKE_VOLUME)
+    fake.chmod(0o755)
+    (tmp_path / "volume-reads").write_text("\n".join(reads) + "\n")
+    (tmp_path / "volume.log").write_text("")
+
+
+def _set_reads(tmp_path: Path, reads: list[str]) -> None:
+    (tmp_path / "volume-reads").write_text("\n".join(reads) + "\n")
+
+
+def _volume_log(tmp_path: Path) -> list[str]:
+    return (tmp_path / "volume.log").read_text().splitlines()
+
 
 def _run(
     tmp_path: Path,
@@ -30,6 +63,11 @@ def _run(
         "HOME": str(tmp_path),
         "XDG_STATE_HOME": str(tmp_path),
         "BT_VOLUME_HOUR": hour,
+        "BT_VOLUME_POLL_ATTEMPTS": "3",
+        "BT_VOLUME_POLL_INTERVAL": "0",
+        "FAKE_TERMUX_VOLUME_LOG": str(tmp_path / "volume.log"),
+        "FAKE_TERMUX_VOLUME_READS": str(tmp_path / "volume-reads"),
+        "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
     }
     command = f"source {shlex.quote(str(_FUNCTION))}; bt.volume {shlex.join(arguments)}"
     return subprocess.run(
@@ -120,3 +158,111 @@ def test_a_corrupt_stored_value_falls_back_to_the_default(tmp_path: Path) -> Non
     result = _run(tmp_path, "get", "AA:BB:CC:DD:EE:FF")
 
     assert result.stdout.strip() == "12"
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_mutes_then_restores_the_remembered_level(tmp_path: Path) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "26"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 0", "music 26"]
+    state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
+    assert state == {
+        "AA:BB:CC:DD:EE:FF": 26,
+        "connected": "AA:BB:CC:DD:EE:FF",
+        "speaker": 18,
+    }
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_restores_after_the_poll_times_out(tmp_path: Path) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "0", "0", "0", "0"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path)[-1] == "music 26"
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_does_not_run_twice_for_the_same_device(tmp_path: Path) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "26"])
+    _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+    _set_reads(tmp_path, ["26"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 0", "music 26"]
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_disconnect_saves_the_device_level_and_restores_the_prior_speaker_level(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "26"])
+    _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+    _set_reads(tmp_path, ["22", "0"])
+
+    result = _run(tmp_path, "disconnect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 0", "music 26", "music 18"]
+    state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
+    assert state["AA:BB:CC:DD:EE:FF"] == 22
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_disconnect_caps_the_restored_speaker_level_during_quiet_hours(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["20", "26"])
+    _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", hour="22")
+    _set_reads(tmp_path, ["26", "0"])
+
+    _run(tmp_path, "disconnect", "AA:BB:CC:DD:EE:FF", hour="23")
+
+    assert _volume_log(tmp_path)[-1] == "music 5"
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_disconnect_without_a_saved_speaker_level_uses_the_default(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["26", "0"])
+
+    _run(tmp_path, "disconnect", "AA:BB:CC:DD:EE:FF")
+
+    assert _volume_log(tmp_path)[-1] == "music 12"
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_disconnect_without_a_tracked_connection_keeps_the_device_level(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["12", "0"])
+
+    _run(tmp_path, "disconnect", "AA:BB:CC:DD:EE:FF")
+
+    state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
+    assert state["AA:BB:CC:DD:EE:FF"] == 26
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_list_hides_the_saved_speaker_and_connection_state(tmp_path: Path) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "26"])
+    _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+
+    result = _run(tmp_path, "list")
+
+    assert json.loads(result.stdout) == {"AA:BB:CC:DD:EE:FF": 26}
