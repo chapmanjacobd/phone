@@ -89,6 +89,14 @@ adb shell cmd notification allow_listener \
     net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService \
     2>/dev/null || true
 
+# HyperOS lights the screen for interruptive (heads-up) notifications even when
+# the lock-screen notification wake setting is off. Disable heads-up globally
+# so an app notification cannot wake the screen; notifications still arrive in
+# the shade with their sound and vibration. The vendor powerkeeper switch is
+# the other half of the same policy on MIUI. See tasker/README.md#notification-screen-wake.
+adb shell settings put global heads_up_notifications_enabled 0
+adb shell settings put system power_center_wakeup_notification 0
+
 # Install the package-delivery alert sound and make MediaStore index it so
 # Tasker's Play Ringtone action can find it by title.
 alert_sound_remote=/storage/emulated/0/Notifications/truck-reversing-beep.ogg

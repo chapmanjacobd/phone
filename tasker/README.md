@@ -236,6 +236,35 @@ Inspect the result with:
 adb shell settings get global stay_on_while_plugged_in
 ```
 
+## Notification screen wake
+
+HyperOS lights the screen for interruptive (heads-up) notifications even when
+the lock-screen notification wake setting is off
+(`system wakeup_for_keyguard_notification=0`). Two settings stop it:
+
+- `global heads_up_notifications_enabled=0` disables heads-up pop-ups. This is
+  the switch that prevents the screen wake: with heads-up on, an interruptive
+  notification re-post woke the screen; with it off, the same re-post logged
+  `note_interruptive` and `notification_alert` but stayed in Doze.
+- `system power_center_wakeup_notification=0` turns off MIUI powerkeeper's
+  notification wake policy.
+
+Notifications still arrive in the shade with their sound and vibration; they
+just do not pop over the screen or light it. `.github/setup-tasker.sh` applies
+both settings. To undo them:
+
+```sh
+adb shell settings put global heads_up_notifications_enabled 1
+adb shell settings put system power_center_wakeup_notification -1
+```
+
+Inspect them with:
+
+```sh
+adb shell settings get global heads_up_notifications_enabled
+adb shell settings get system power_center_wakeup_notification
+```
+
 ## Sunrise Google Home
 
 The tracked config contains:
@@ -805,8 +834,8 @@ adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
   it grants Tasker's restricted permissions, installs the `Tasker Settings`
   helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
-  starts Shizuku
-  for the screen-off drain, and imports the tracked project or adds missing
+  starts Shizuku for the screen-off drain, applies the notification
+  screen-wake settings, and imports the tracked project or adds missing
   profiles and tasks. The add-missing path runs over SSH because it reads the
   Termux-private backup; without SSH the helper imports the whole project over
   adb instead.
