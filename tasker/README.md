@@ -157,11 +157,10 @@ Tailscale on boot, the tailnet watchdog, the every-3-days reboot, and the
 screen-off drain and wake guard work.
 
 The only visible tasks are the Bluetooth music playback actions:
-`CarMusic`, `OtherMusic`, `lt pause`, `MusicOff`, `Next Music`, and
-`SSH Music Next`. Their profiles (`CarMusic`, `TravelMusic`, `Pause Music`,
-`NextMusic`, and `SSH NextMusic`) stay visible too. Add `showinnot` and
-`flags` back only when a notification from another automation is explicitly
-wanted.
+`OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
+(`TravelMusic`, `NextMusic`, and `SSH NextMusic`) stay visible too. Add
+`showinnot` and `flags` back only when a notification from another automation
+is explicitly wanted.
 
 ## Fast full restore with a UUID trigger
 
@@ -392,8 +391,8 @@ bt.volume list
 
 `list` omits the helper's internal `speaker` and `connected` entries.
 
-`Music`, `OtherMusic`, `CarMusic`, and `MusicOff` no longer set media volume;
-the connection profile owns it. `WatchMovie` and `Quiet Hours` keep their
+`Music`, `OtherMusic`, and `MusicOff` no longer set media volume; the
+connection profile owns it. `WatchMovie` and `Quiet Hours` keep their
 content-specific levels. The package-delivery alert still raises the speaker
 level for the beep, but leaves media volume alone while Bluetooth is connected.
 

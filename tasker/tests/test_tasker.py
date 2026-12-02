@@ -254,6 +254,17 @@ def test_url_password_and_auth_header_are_redacted() -> None:
     assert tc.render(sanitized, values) == raw
 
 
+def test_tracked_profiles_are_enabled() -> None:
+    root = _tracked_root()
+    disabled = [
+        profile.findtext("nme")
+        for profile in root.findall("Profile")
+        if profile.findtext("limit") == "true"
+    ]
+
+    assert disabled == []
+
+
 def test_project_xml_contains_all_profiles_and_tasks() -> None:
     backup = """<TaskerData sr="" dvi="1" tv="6.6.20">
 \t<Profile sr="prof1" ve="2"><id>1</id><nme>P</nme><mid0>10</mid0></Profile>
@@ -1202,7 +1213,7 @@ def test_bt_volume_memory_uses_connection_event() -> None:
 
 def test_music_tasks_no_longer_set_media_volume() -> None:
     root = _tracked_root()
-    for name in ("Music", "OtherMusic", "CarMusic", "MusicOff"):
+    for name in ("Music", "OtherMusic", "MusicOff"):
         task = _named(root, "Task", name)
         assert [
             action.findtext("code")
