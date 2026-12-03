@@ -397,6 +397,7 @@ def test_apply_uploads_broadcasts_and_verifies(
         allow_missing=False,
         wait=0,
         no_verify=False,
+        live=False,
         keep_backup=False,
     )
 
@@ -445,6 +446,7 @@ def _apply_args(
         allow_missing=False,
         wait=0,
         no_verify=False,
+        live=False,
         keep_backup=False,
     )
 
@@ -532,6 +534,101 @@ def test_apply_keeps_the_rendered_restore_when_no_verify_persist_fails(
 
     assert args.restore_remote not in removed
     assert "/storage/emulated/0/tasker-restore-restore-temp.xml" in removed
+
+
+def test_apply_live_verifies_but_skips_the_editor_save(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "backup-action",
+            "{{TASKER_BACKUP_TEMP_ID}}": "backup-temp",
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    broadcasts: list[str] = []
+    removed: list[str] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        tc, "broadcast", lambda _phone, action, **kwargs: broadcasts.append(action)
+    )
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        tc,
+        "pull",
+        lambda *args, **kwargs: tc.render(
+            tracked.read_text(encoding="utf-8"), tc.load_secrets(secrets)
+        ),
+    )
+    monkeypatch.setattr(
+        tc,
+        "persist_live_config",
+        lambda *args, **kwargs: pytest.fail("live apply must not save"),
+    )
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: removed.append(remote),
+    )
+
+    args = _apply_args(tmp_path, tracked, secrets)
+    args.live = True
+
+    assert tc.cmd_apply(args) == 0
+
+    assert broadcasts == ["restore-action", "backup-action"]
+    assert args.restore_remote in removed
+
+
+def test_apply_live_no_verify_skips_the_backup_and_editor_save(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "backup-action",
+            "{{TASKER_BACKUP_TEMP_ID}}": "backup-temp",
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    broadcasts: list[str] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        tc, "broadcast", lambda _phone, action, **kwargs: broadcasts.append(action)
+    )
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        tc,
+        "persist_live_config",
+        lambda *args, **kwargs: pytest.fail("live apply must not save"),
+    )
+    monkeypatch.setattr(tc, "remove_remote", lambda *args, **kwargs: None)
+
+    args = _apply_args(tmp_path, tracked, secrets)
+    args.live = True
+    args.no_verify = True
+
+    assert tc.cmd_apply(args) == 0
+
+    assert broadcasts == ["restore-action"]
+    assert "running config only" in capsys.readouterr().out
 
 
 def test_persist_live_config_runs_the_phone_restore_helper(

@@ -1016,55 +1016,38 @@ def cmd_apply(args: argparse.Namespace) -> int:
     print(f"restore triggered; waiting {restore_wait:g}s")
     time.sleep(restore_wait)
 
-    if args.no_verify:
-        try:
-            persist_live_config(args, rendered, values)
-        except SystemExit as error:
-            if args.keep_backup:
-                _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
-            else:
-                cleanup_restore(args, remove_rendered=False)
-            print(
-                f"restored the running config but could not save it: {error}",
-                file=sys.stderr,
-            )
-            print(
-                f"kept {args.restore_remote}; start Shizuku or unlock the "
-                "phone, then retry",
-                file=sys.stderr,
-            )
-            return 1
-        if args.keep_backup:
-            _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
-        else:
-            cleanup_restore(args)
-        print(f"uploaded {args.restore_remote}; restore saved but not verified")
-        return 0
-
     keep_rendered = True
     persist_error: SystemExit | None = None
     diff: list[str] = []
     try:
-        trigger_backup(args)
-        raw = pull_backup(args)
-        current, _ = redact(raw, values)
-        diff = config_diff(
-            args.tracked, current, phone=args.phone, remote=args.remote
-        )
-        if not diff:
+        raw: str | None = None
+        if not args.no_verify:
+            trigger_backup(args)
+            raw = pull_backup(args)
+            current, _ = redact(raw, values)
+            diff = config_diff(
+                args.tracked, current, phone=args.phone, remote=args.remote
+            )
+        if not diff and not args.live:
             try:
-                persist_live_config(args, raw, values)
+                persist_live_config(
+                    args, rendered if raw is None else raw, values
+                )
             except SystemExit as error:
                 persist_error = error
             else:
-                trigger_backup(args)
-                raw = pull_backup(args)
-                current, _ = redact(raw, values)
-                diff = config_diff(
-                    args.tracked, current, phone=args.phone, remote=args.remote
-                )
-                if not diff:
-                    keep_rendered = False
+                if not args.no_verify:
+                    trigger_backup(args)
+                    raw = pull_backup(args)
+                    current, _ = redact(raw, values)
+                    diff = config_diff(
+                        args.tracked,
+                        current,
+                        phone=args.phone,
+                        remote=args.remote,
+                    )
+        if not diff and persist_error is None:
+            keep_rendered = False
     finally:
         # The shared handoff contains secrets and always goes away, even when
         # --keep-backup asks to keep the private rendered file.
@@ -1093,7 +1076,15 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         return 1
 
-    print("applied; phone config matches tracked config")
+    if args.live:
+        print(
+            "applied to Tasker's running config only; it will revert on "
+            "the next editor save or Tasker restart"
+        )
+    elif args.no_verify:
+        print(f"uploaded {args.restore_remote}; restore saved but not verified")
+    else:
+        print("applied; phone config matches tracked config")
     return 0
 
 
@@ -1254,6 +1245,12 @@ def build_parser() -> argparse.ArgumentParser:
     apply_cmd = sub.add_parser(
         "apply",
         help="upload and restore the tracked config through the UUID trigger",
+    )
+    apply_cmd.add_argument(
+        "--live",
+        action="store_true",
+        help="only update Tasker's running config; do not save it through "
+        "the editor, so it reverts on the next editor save or restart",
     )
     apply_cmd.add_argument(
         "--no-verify",

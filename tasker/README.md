@@ -70,6 +70,10 @@ python3 tasker/tasker.py sanitize backup.xml -o tasker/tasker.xml
 # files from the phone.
 python3 tasker/tasker.py apply
 
+# Update only Tasker's running config. This skips the editor save, so it
+# reverts on the next editor save or Tasker restart.
+python3 tasker/tasker.py apply --live
+
 # See what changed on the phone since the last capture (triggers a backup).
 python3 tasker/tasker.py diff
 
@@ -202,6 +206,12 @@ restore, prints its path, and exits nonzero: the running config may match, but
 it will not survive a restart. `--no-verify` skips the two backup comparisons
 but still uses the editor save, so it has the same requirement. If the restore
 trigger is not installed yet, bootstrap it with `restore.py`.
+
+`apply --live` takes the fast route: it updates Tasker's running configuration
+and stops there. It still verifies the running config with a backup unless
+`--no-verify` is also given. This is useful when the phone is locked or Shizuku
+is not available and the running config only needs to be correct until the
+next editor save or Tasker restart.
 
 ## Bootstrap full restore with rish
 
