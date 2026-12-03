@@ -312,6 +312,53 @@ Tasker can toggle Airplane Mode with `WRITE_SECURE_SETTINGS`, which
 is available. Shizuku is still started for the screen-off drain. If the airplane action fails, check the
 `WRITE_SECURE_SETTINGS` grant first, then restart Shizuku.
 
+## Silent and DND timer
+
+The tracked config contains:
+
+- Profile `Quiet Timer Silent On` (Custom Setting event, global `mode_ringer` becomes `0`)
+- Profile `Quiet Timer DND Priority On` (Custom Setting event, global `zen_mode` becomes `1`)
+- Profile `Quiet Timer DND None On` (Custom Setting event, global `zen_mode` becomes `2`)
+- Profile `Quiet Timer DND Alarms On` (Custom Setting event, global `zen_mode` becomes `3`)
+- Profile `Quiet Timer Morning` (09:30-09:32 daily)
+- Task `Quiet Timer On` (starts the fallback timer and prompts)
+- Task `Quiet Timer Prompt` (list of durations)
+- Task `Quiet Timer Start` (wait, then turn quiet mode off)
+- Task `Quiet Timer Default` (wait 24h, then turn quiet mode off)
+- Task `Quiet Timer Cancel` (stops the prompt and pending timers)
+- Task `Quiet Timer Disable` (turns off silent mode and DND)
+- Task `Quiet Timer Enable` (turns on DND, which arms the timer through the
+  DND profile)
+- Manual `Intent Received` triggers for testing:
+  - `com.chapmanjacobd.phone.QUIET_TIMER`
+  - `com.chapmanjacobd.phone.QUIET_TIMER_OFF`
+
+Pressing the volume-down key until the ringer is silent, or choosing any
+Do Not Disturb mode (priority, none, or alarms only), starts the same timer.
+`Quiet Timer On` first starts a 24-hour fallback timer, then opens a Tasker list
+dialog with these choices:
+
+- `30m`
+- `1h 40m`
+- `3h`
+- `8h`
+- `24h` (default)
+
+Choosing a duration starts a second timer. Whichever timer fires first calls
+`Quiet Timer Disable` and stops the other timer and the prompt. If the dialog
+cannot be shown, for example while the phone is locked, the 24-hour fallback
+still runs.
+
+Turning silent mode off, or turning DND off, runs `Quiet Timer Cancel`. It only
+stops the prompt and pending timers; it does not change the other quiet setting.
+The 09:30 profile is the hard reset: it stops the prompt and timers, sets DND to
+`All`, and turns silent mode off even when either was enabled manually.
+
+The profiles watch the Android global settings `mode_ringer` and `zen_mode`
+through the settings observer, so they use the `Custom Setting` permission
+rather than the notification listener. `.github/setup-tasker.sh` grants
+`WRITE_SECURE_SETTINGS` for the disable actions.
+
 ## Per-device media volume
 
 The tracked config contains:

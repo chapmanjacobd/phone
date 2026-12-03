@@ -634,13 +634,157 @@
 			<Int sr="arg0" val="0"/>
 		</State>
 	</Profile>
+	<Profile sr="prof9900" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9900</id>
+		<mid0>9900</mid0>
+		<nme>Quiet Timer Silent On</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">mode_ringer</Str>
+			<Str sr="arg2" ve="3">0</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9901" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9901</id>
+		<mid0>9900</mid0>
+		<nme>Quiet Timer DND Priority On</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">zen_mode</Str>
+			<Str sr="arg2" ve="3">1</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9902" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9902</id>
+		<mid0>9900</mid0>
+		<nme>Quiet Timer DND None On</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">zen_mode</Str>
+			<Str sr="arg2" ve="3">2</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9903" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9903</id>
+		<mid0>9900</mid0>
+		<nme>Quiet Timer DND Alarms On</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">zen_mode</Str>
+			<Str sr="arg2" ve="3">3</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9904" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9904</id>
+		<mid0>9904</mid0>
+		<nme>Quiet Timer Silent Vibrate</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">mode_ringer</Str>
+			<Str sr="arg2" ve="3">1</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9905" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9905</id>
+		<mid0>9904</mid0>
+		<nme>Quiet Timer Silent Normal</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">mode_ringer</Str>
+			<Str sr="arg2" ve="3">2</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9906" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9906</id>
+		<mid0>9904</mid0>
+		<nme>Quiet Timer DND Off</nme>
+		<Event sr="con0" ve="2">
+			<code>2075</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">zen_mode</Str>
+			<Str sr="arg2" ve="3">0</Str>
+		</Event>
+	</Profile>
+	<Profile sr="prof9907" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9907</id>
+		<mid0>9905</mid0>
+		<nme>Quiet Timer Morning</nme>
+		<Time sr="con0">
+			<fh>9</fh>
+			<fm>30</fm>
+			<th>9</th>
+			<tm>32</tm>
+		</Time>
+	</Profile>
+	<Profile sr="prof9908" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9908</id>
+		<mid0>9906</mid0>
+		<nme>Quiet Timer On (manual)</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.QUIET_TIMER</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
+	<Profile sr="prof9909" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>9909</id>
+		<mid0>9905</mid0>
+		<nme>Quiet Timer Off (manual)</nme>
+		<Event sr="con0" ve="2">
+			<code>599</code>
+			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.QUIET_TIMER_OFF</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+		</Event>
+	</Profile>
 	<Project sr="proj0" ve="2">
 		<cdate>1665100902950</cdate>
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,25,29,54,56,59,62,64,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,87,88,89,90,91,92,93,94,95,96,97,98,99</pids>
-		<tids>6,10,4,13,14,16,18,21,22,23,24,26,28,53,55,58,64,69,70,72,73,74,75,76,78,79,81,82,83,84,87,88,89,90,91,92,93,94,95,96,97</tids>
+		<pids>2,8,9,25,29,54,56,59,62,64,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,87,88,89,90,91,92,93,94,95,96,97,98,99,9900,9901,9902,9903,9904,9905,9906,9907,9908,9909</pids>
+		<tids>6,10,4,13,14,16,18,21,22,23,24,26,28,53,55,58,64,69,70,72,73,74,75,76,78,79,81,82,83,84,87,88,89,90,91,92,93,94,95,96,97,9900,9901,9902,9903,9904,9905,9906</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -3015,6 +3159,418 @@ Terminal Session</com.twofortyfouram.locale.intent.extra.BLURB>
 		</Action>
 		<Action sr="act3" ve="7">
 			<code>38</code>
+		</Action>
+	</Task>
+	<Task sr="task9900">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9900</id>
+		<nme>Quiet Timer On</nme>
+		<pri>6</pri>
+		<rty>1</rty>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer Default</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer Prompt</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task9901">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9901</id>
+		<nme>Quiet Timer Default</nme>
+		<pri>6</pri>
+		<rty>1</rty>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>30</code>
+			<Int sr="arg0" val="0"/>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="1"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer Disable</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task9902">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9902</id>
+		<nme>Quiet Timer Prompt</nme>
+		<pri>6</pri>
+		<rty>1</rty>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">1440</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>378</code>
+			<se>false</se>
+			<Bundle sr="arg0">
+				<Vals sr="val">
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES>&lt;StringArray sr=""/&gt;</net.dinglisch.android.tasker.RELEVANT_VARIABLES>
+					<net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>[Ljava.lang.String;</net.dinglisch.android.tasker.RELEVANT_VARIABLES-type>
+				</Vals>
+			</Bundle>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Int sr="arg11" val="0"/>
+			<Int sr="arg12" val="0"/>
+			<Str sr="arg13" ve="3">Default: 24h.</Str>
+			<Str sr="arg2" ve="3">When should silent mode and Do Not Disturb turn off?</Str>
+			<Str sr="arg3" ve="3">30m,1h 40m,3h,8h,24h</Str>
+			<Str sr="arg4" ve="3">24h</Str>
+			<Str sr="arg5" ve="3"/>
+			<Str sr="arg6" ve="3">OK</Str>
+			<Str sr="arg7" ve="3"/>
+			<Str sr="arg8" ve="3"/>
+			<Int sr="arg9" val="20"/>
+		</Action>
+		<Action sr="act10" ve="7">
+			<code>43</code>
+		</Action>
+		<Action sr="act11" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">1440</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act12" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act13" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer Start</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3">%quiet_minutes</Str>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%ld_selected</lhs>
+					<op>0</op>
+					<rhs>30m</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">30</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>43</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%ld_selected</lhs>
+					<op>0</op>
+					<rhs>1h 40m</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act5" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">100</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act6" ve="7">
+			<code>43</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%ld_selected</lhs>
+					<op>0</op>
+					<rhs>3h</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act7" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">180</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act8" ve="7">
+			<code>43</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%ld_selected</lhs>
+					<op>0</op>
+					<rhs>8h</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act9" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">480</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task9903">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9903</id>
+		<nme>Quiet Timer Start</nme>
+		<pri>6</pri>
+		<rty>1</rty>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">%par1</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%quiet_minutes</lhs>
+					<op>5</op>
+					<rhs>^[0-9]+$</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_minutes</Str>
+			<Str sr="arg1" ve="3">1440</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_days</Str>
+			<Str sr="arg1" ve="3">floor(%quiet_minutes / 1440)</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="1"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act5" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_hours</Str>
+			<Str sr="arg1" ve="3">floor((%quiet_minutes - (%quiet_days * 1440)) / 60)</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="1"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act6" ve="7">
+			<code>547</code>
+			<Str sr="arg0" ve="3">%quiet_remainder</Str>
+			<Str sr="arg1" ve="3">%quiet_minutes - (%quiet_days * 1440) - (%quiet_hours * 60)</Str>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="1"/>
+			<Int sr="arg4" val="0"/>
+			<Int sr="arg5" val="3"/>
+			<Int sr="arg6" val="0"/>
+		</Action>
+		<Action sr="act7" ve="7">
+			<code>30</code>
+			<Int sr="arg0" val="0"/>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2">
+				<var>%quiet_remainder</var>
+			</Int>
+			<Int sr="arg3">
+				<var>%quiet_hours</var>
+			</Int>
+			<Int sr="arg4">
+				<var>%quiet_days</var>
+			</Int>
+		</Action>
+		<Action sr="act8" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer Disable</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task9904">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9904</id>
+		<nme>Quiet Timer Cancel</nme>
+		<pri>6</pri>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Start</Str>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Prompt</Str>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Default</Str>
+		</Action>
+	</Task>
+	<Task sr="task9905">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9905</id>
+		<nme>Quiet Timer Disable</nme>
+		<pri>6</pri>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Start</Str>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Prompt</Str>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>137</code>
+			<Int sr="arg0" val="0"/>
+			<Str sr="arg1" ve="3">Quiet Timer Default</Str>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>312</code>
+			<Int sr="arg0" val="2"/>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Str sr="arg4" ve="3"/>
+			<Str sr="arg5" ve="3"/>
+			<Bundle sr="arg6"/>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>310</code>
+			<Int sr="arg0" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task9906">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<id>9906</id>
+		<nme>Quiet Timer Enable</nme>
+		<pri>6</pri>
+		<showinnot>false</showinnot>
+		<Action sr="act0" ve="7">
+			<code>312</code>
+			<Int sr="arg0" val="0"/>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg2" val="0"/>
+			<Int sr="arg3" val="0"/>
+			<Str sr="arg4" ve="3"/>
+			<Str sr="arg5" ve="3"/>
+			<Bundle sr="arg6"/>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>130</code>
+			<Str sr="arg0" ve="3">Quiet Timer On</Str>
+			<Int sr="arg1" val="0"/>
+			<Int sr="arg10" val="0"/>
+			<Str sr="arg2" ve="3"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Int sr="arg5" val="0"/>
+			<Int sr="arg6" val="0"/>
+			<Str sr="arg7" ve="3"/>
+			<Int sr="arg8" val="0"/>
+			<Int sr="arg9" val="0"/>
 		</Action>
 	</Task>
 </TaskerData>

@@ -1172,6 +1172,230 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     assert actions[7].findtext("Str[@sr='arg1']") == "%DATE"
 
 
+def test_quiet_timer_arms_for_silent_and_every_dnd_mode() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
+
+    for name, setting, value in (
+        ("Quiet Timer Silent On", "mode_ringer", "0"),
+        ("Quiet Timer DND Priority On", "zen_mode", "1"),
+        ("Quiet Timer DND None On", "zen_mode", "2"),
+        ("Quiet Timer DND Alarms On", "zen_mode", "3"),
+    ):
+        profile = profiles[name]
+        event = profile.find("Event[@sr='con0']")
+        assert event is not None
+        assert event.findtext("code") == "2075"
+        assert event.find("Int[@sr='arg0']").get("val") == "0"
+        assert event.findtext("Str[@sr='arg1']") == setting
+        assert event.findtext("Str[@sr='arg2']") == value
+        assert profile.findtext("mid0") == "9900"
+        assert profile.findtext("flags") == "11"
+
+    arm = _actions_in_order(tasks["Quiet Timer On"])
+    assert [action.findtext("code") for action in arm] == ["130", "130"]
+    assert [action.findtext("Str[@sr='arg0']") for action in arm] == [
+        "Quiet Timer Default",
+        "Quiet Timer Prompt",
+    ]
+
+    default = _actions_in_order(tasks["Quiet Timer Default"])
+    assert [action.findtext("code") for action in default] == ["30", "130"]
+    assert default[0].find("Int[@sr='arg4']").get("val") == "1"
+    assert default[1].findtext("Str[@sr='arg0']") == "Quiet Timer Disable"
+
+    prompt = _actions_in_order(tasks["Quiet Timer Prompt"])
+    assert [action.findtext("code") for action in prompt] == [
+        "547",
+        "378",
+        "37",
+        "547",
+        "43",
+        "547",
+        "43",
+        "547",
+        "43",
+        "547",
+        "43",
+        "547",
+        "38",
+        "130",
+    ]
+    dialog = prompt[1]
+    assert dialog.findtext("Str[@sr='arg2']") == (
+        "When should silent mode and Do Not Disturb turn off?"
+    )
+    assert dialog.findtext("Str[@sr='arg3']") == "30m,1h 40m,3h,8h,24h"
+    assert dialog.findtext("Str[@sr='arg4']") == "24h"
+
+    choices = [
+        (
+            action.findtext("ConditionList/Condition/lhs"),
+            action.findtext("ConditionList/Condition/rhs"),
+        )
+        for action in prompt
+        if action.findtext("code") == "37"
+        or (
+            action.findtext("code") == "43" and action.find("ConditionList") is not None
+        )
+    ]
+    assert choices == [
+        ("%ld_selected", "30m"),
+        ("%ld_selected", "1h 40m"),
+        ("%ld_selected", "3h"),
+        ("%ld_selected", "8h"),
+    ]
+
+    minutes = [
+        action.findtext("Str[@sr='arg1']")
+        for action in prompt
+        if action.findtext("code") == "547"
+    ]
+    assert minutes == ["1440", "30", "100", "180", "480", "1440"]
+    assert prompt[-1].findtext("Str[@sr='arg0']") == "Quiet Timer Start"
+    assert prompt[-1].findtext("Str[@sr='arg2']") == "%quiet_minutes"
+
+    timer = _actions_in_order(tasks["Quiet Timer Start"])
+    assert [action.findtext("code") for action in timer] == [
+        "547",
+        "37",
+        "547",
+        "38",
+        "547",
+        "547",
+        "547",
+        "30",
+        "130",
+    ]
+    guard = timer[1].find("ConditionList/Condition")
+    assert guard is not None
+    assert guard.findtext("lhs") == "%quiet_minutes"
+    assert guard.findtext("op") == "5"
+    assert guard.findtext("rhs") == "^[0-9]+$"
+
+    wait = timer[7]
+    assert wait.findtext("Int[@sr='arg2']/var") == "%quiet_remainder"
+    assert wait.findtext("Int[@sr='arg3']/var") == "%quiet_hours"
+    assert wait.findtext("Int[@sr='arg4']/var") == "%quiet_days"
+    assert timer[8].findtext("Str[@sr='arg0']") == "Quiet Timer Disable"
+
+
+def test_quiet_timer_off_profiles_only_cancel_the_pending_timer() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
+
+    for name, setting, value in (
+        ("Quiet Timer Silent Vibrate", "mode_ringer", "1"),
+        ("Quiet Timer Silent Normal", "mode_ringer", "2"),
+        ("Quiet Timer DND Off", "zen_mode", "0"),
+    ):
+        profile = profiles[name]
+        event = profile.find("Event[@sr='con0']")
+        assert event is not None
+        assert event.findtext("code") == "2075"
+        assert event.findtext("Str[@sr='arg1']") == setting
+        assert event.findtext("Str[@sr='arg2']") == value
+        assert profile.findtext("mid0") == "9904"
+
+    cancel = _actions_in_order(tasks["Quiet Timer Cancel"])
+    assert [action.findtext("code") for action in cancel] == ["137", "137", "137"]
+    assert {action.findtext("Str[@sr='arg1']") for action in cancel} == {
+        "Quiet Timer Start",
+        "Quiet Timer Prompt",
+        "Quiet Timer Default",
+    }
+
+
+def test_quiet_timer_manual_intents_arm_and_disable_the_same_tasks() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
+
+    manual_on = profiles["Quiet Timer On (manual)"]
+    assert (
+        manual_on.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.QUIET_TIMER"
+    )
+    assert manual_on.findtext("mid0") == "9906"
+
+    manual_off = profiles["Quiet Timer Off (manual)"]
+    assert (
+        manual_off.findtext("Event/Str[@sr='arg0']")
+        == "com.chapmanjacobd.phone.QUIET_TIMER_OFF"
+    )
+    assert manual_off.findtext("mid0") == "9905"
+
+    enable = _actions_in_order(tasks["Quiet Timer Enable"])
+    assert [action.findtext("code") for action in enable] == ["312", "130"]
+    assert enable[0].find("Int[@sr='arg0']").get("val") == "0"
+    assert enable[1].findtext("Str[@sr='arg0']") == "Quiet Timer On"
+
+
+def test_quiet_timer_disables_silent_and_dnd_at_nine_thirty() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
+
+    morning = profiles["Quiet Timer Morning"]
+    window = morning.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(window.findtext(part) for part in ("fh", "fm", "th", "tm")) == (
+        "9",
+        "30",
+        "9",
+        "32",
+    )
+    assert morning.findtext("mid0") == "9905"
+    assert morning.findtext("flags") == "11"
+
+    disable = _actions_in_order(tasks["Quiet Timer Disable"])
+    assert [action.findtext("code") for action in disable] == [
+        "137",
+        "137",
+        "137",
+        "312",
+        "310",
+    ]
+    assert {
+        action.findtext("Str[@sr='arg1']")
+        for action in disable
+        if action.findtext("code") == "137"
+    } == {
+        "Quiet Timer Start",
+        "Quiet Timer Prompt",
+        "Quiet Timer Default",
+    }
+    assert disable[3].find("Int[@sr='arg0']").get("val") == "2"
+    assert disable[4].find("Int[@sr='arg0']").get("val") == "0"
+
+    for name in (
+        "Quiet Timer Default",
+        "Quiet Timer Prompt",
+        "Quiet Timer Start",
+        "Quiet Timer Cancel",
+        "Quiet Timer Disable",
+    ):
+        assert tasks[name].findtext("showinnot") == "false", name
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {
+        "9900",
+        "9901",
+        "9902",
+        "9903",
+        "9904",
+        "9905",
+        "9906",
+        "9907",
+    } <= set(project.findtext("pids", "").split(","))
+    assert {"9900", "9901", "9902", "9903", "9904", "9905"} <= set(
+        project.findtext("tids", "").split(",")
+    )
+
+
 def test_late_morning_brightness_resets_only_when_extra_dim_is_on() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "Late Morning Brightness")
@@ -1372,6 +1596,7 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ),
         ("Nightly BasicSync", ("BasicSync Restart",)),
         ("Morning Restore", ("Morning Restore",)),
+        ("Quiet Timer Morning", ("Quiet Timer Disable",)),
         ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),
         (
