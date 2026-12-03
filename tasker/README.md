@@ -291,6 +291,43 @@ adb shell settings get global heads_up_notifications_enabled
 adb shell settings get system power_center_wakeup_notification
 ```
 
+### App wake locks
+
+The two settings only control the notification system. An app can still light
+the screen by taking its own `FULL_WAKE_LOCK` with `ACQUIRE_CAUSES_WAKEUP`.
+Meetup does this through its Braze push SDK for marketing notifications. The
+system log names the app even though the two settings are off:
+
+```text
+PowerManagerService: acquireWakeLockInternal: lock=224107240, flags=0x1000001a,
+  tag="Braze v23.2.1 .com.braze.push.BrazeNotificationUtils", uid=10340
+PowerManagerService: Allowing device wake-up without
+  android.permission.TURN_SCREEN_ON for com.meetup
+PowerManagerService: Waking up from Dozing (uid=10340,
+  reason=WAKE_REASON_APPLICATION,
+  details=Braze v23.2.1 .com.braze.push.BrazeNotificationUtils)...
+```
+
+MIUI treats `WAKE_LOCK` as an AppOps permission, so it can be limited per app.
+`foreground` lets the app take wake locks only while it is in the foreground,
+where the screen is already on; a background push can still post its
+notification, but the wake lock is ignored instead of lighting the screen.
+`.github/setup-tasker.sh` applies this to Meetup:
+
+```sh
+adb shell cmd appops set com.meetup WAKE_LOCK foreground
+```
+
+Check the current mode with:
+
+```sh
+adb shell cmd appops get com.meetup WAKE_LOCK
+```
+
+Add other packages to the loop in `.github/setup-tasker.sh` if their pushes
+start waking the screen. A notification channel set to Low or Minimum also
+stops Braze from waking the screen, but that silences the notification.
+
 ## Sunrise Google Home
 
 The tracked config contains:
@@ -852,10 +889,10 @@ adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
   it grants Tasker's restricted permissions, installs the `Tasker Settings`
   helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
   starts Shizuku for the screen-off drain, applies the notification
-  screen-wake settings, and imports the tracked project or adds missing
-  profiles and tasks. The add-missing path runs over SSH because it reads the
-  Termux-private backup; without SSH the helper imports the whole project over
-  adb instead.
+  screen-wake settings and limits app wake locks that bypass them, and imports
+  the tracked project or adds missing profiles and tasks. The add-missing path
+  runs over SSH because it reads the Termux-private backup; without SSH the
+  helper imports the whole project over adb instead.
 
 ## Adding a new kind of secret
 

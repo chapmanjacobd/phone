@@ -97,6 +97,16 @@ adb shell cmd notification allow_listener \
 adb shell settings put global heads_up_notifications_enabled 0
 adb shell settings put system power_center_wakeup_notification 0
 
+# The settings above cannot stop an app that takes its own full wake lock with
+# ACQUIRE_CAUSES_WAKEUP. Meetup's Braze push SDK does this for marketing
+# notifications, and MIUI honours the wake lock even though the app lacks
+# TURN_SCREEN_ON. Restrict the app's wake locks to the foreground: the push
+# still posts, but it cannot light the screen. Add other packages here if they
+# are caught waking the screen. See tasker/README.md#app-wake-locks.
+for package in com.meetup; do
+    adb shell cmd appops set "$package" WAKE_LOCK foreground
+done
+
 # The screen-off drain helper runs from Termux and needs Shizuku, and both it
 # and Tasker are stopped from running when Android puts them in Doze. Termux
 # addons share the Termux UID, so one entry covers Termux, Termux:API, and
