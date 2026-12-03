@@ -423,10 +423,10 @@ def test_skip_worktree_path_is_refused(
     repo.assert_no_transient_state()
 
 
-def test_selecting_nothing_leaves_an_older_commit_unchanged(
+def test_require_selection_leaves_an_older_commit_unchanged(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Declining every hunk aborts the rebase and changes nothing."""
+    """With --require-selection, declining every hunk changes nothing."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
@@ -434,7 +434,7 @@ def test_selecting_nothing_leaves_an_older_commit_unchanged(
     before = repo.rev_parse()
 
     answer_add_p(monkeypatch, "n\nn\nn\n")
-    assert ge.main([target]) == 0
+    assert ge.main([target, "--require-selection"]) == 0
 
     assert repo.rev_parse() == before
     assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
@@ -447,20 +447,105 @@ def test_selecting_nothing_leaves_an_older_commit_unchanged(
     repo.assert_no_transient_state()
 
 
-def test_selecting_nothing_leaves_head_unchanged(
+def test_require_selection_leaves_head_unchanged(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Declining every hunk in HEAD is also a no-op."""
+    """With --require-selection, declining every hunk in HEAD is a no-op."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
 
     answer_add_p(monkeypatch, "n\nn\nn\n")
-    assert ge.main(["HEAD"]) == 0
+    assert ge.main(["HEAD", "--require-selection"]) == 0
 
     assert repo.rev_parse() == target
     assert repo.output("status", "--porcelain") == ""
     assert "commit unchanged" in capsys.readouterr().err
+    repo.assert_no_transient_state()
+
+
+def test_selecting_nothing_drops_path_changes_from_head(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Declining every hunk removes that path from HEAD but keeps the edit."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base file")
+    base = repo.commit_file("other.txt", "base\n", "base other")
+    repo.file("file.txt").write_text("base\ndoc line\n")
+    repo.file("other.txt").write_text("changed\n")
+    repo.run_git("add", "file.txt", "other.txt")
+    repo.run_git("commit", "-m", "target")
+
+    answer_add_p(monkeypatch, "n\n")
+    assert ge.main(["HEAD", "--", "file.txt"]) == 0
+
+    assert repo.rev_parse("HEAD^") == base
+    assert repo.run_git("show", "HEAD:file.txt").stdout == "base\n"
+    assert repo.run_git("show", "HEAD:other.txt").stdout == "changed\n"
+    assert repo.file("file.txt").read_text() == "base\ndoc line\n"
+    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
+    assert "dropped" in capsys.readouterr().err
+    repo.assert_no_transient_state()
+
+
+def test_selecting_nothing_drops_all_changes_from_head(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Declining every hunk leaves an empty HEAD commit and keeps the edit."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    target = repo.commit_file("file.txt", "target\n", "target")
+
+    answer_add_p(monkeypatch, "n\n")
+    assert ge.main(["HEAD"]) == 0
+
+    assert repo.rev_parse("HEAD^") == repo.rev_parse(f"{target}^")
+    assert repo.run_git("diff", "--quiet", "HEAD^", "HEAD", check=False).returncode == 0
+    assert repo.output("log", "-1", "--format=%s") == "target"
+    assert repo.file("file.txt").read_text() == "target\n"
+    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
+    assert "dropped" in capsys.readouterr().err
+    repo.assert_no_transient_state()
+
+
+def test_selecting_nothing_drops_older_path_changes(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Declining every hunk rewrites the older commit and replays later commits."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.commit_file("later.txt", "later\n", "later")
+
+    answer_add_p(monkeypatch, "n\nn\nn\n")
+    assert ge.main([target, "--", "file.txt"]) == 0
+
+    assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
+        "base",
+        "target",
+        "later",
+    ]
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == numbered()
+    assert repo.run_git("show", "HEAD:later.txt").stdout == "later\n"
+    assert repo.file("file.txt").read_text() == two_hunks()
+    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
+    repo.assert_no_transient_state()
+
+
+def test_selecting_nothing_drops_an_added_file_from_head(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Declining a new file's hunks removes it from the commit, not the disk."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.commit_file("new.txt", "new\n", "add")
+
+    answer_add_p(monkeypatch, "n\n")
+    assert ge.main(["HEAD", "--", "new.txt"]) == 0
+
+    assert repo.run_git("show", "HEAD:new.txt", check=False).returncode != 0
+    assert repo.file("new.txt").read_text() == "new\n"
+    assert repo.run_git("status", "--porcelain").stdout == "?? new.txt\n"
     repo.assert_no_transient_state()
 
 

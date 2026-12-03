@@ -11,16 +11,20 @@ import tempfile
 from pathlib import Path
 
 PROG = "git edit"
-USAGE = f"""usage: {PROG} [<commit>[:<path>]]
-       {PROG} <commit> <path>"""
+USAGE = f"""usage: {PROG} [--require-selection] [<commit>[:<path>]]
+       {PROG} [--require-selection] <commit> <path>"""
 
 HELP = f"""{USAGE}
 
 Interactively choose which hunks of <commit> (default: HEAD) to keep.
 The commit message is preserved. Unselected hunks are left as unstaged
 changes, and a file whose hunks are all unselected is reverted to its
-parent version (deleted if the commit added it). Selecting no hunks at
-all leaves the commit unchanged.
+parent version (deleted if the commit added it). Selecting no hunks
+therefore drops that path's changes, or the whole commit's changes when
+no <path> is given; the dropped changes remain in the working tree.
+
+With --require-selection, selecting no hunks leaves the commit unchanged
+instead.
 
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
@@ -30,8 +34,8 @@ When editing an older commit, unselected changes are stashed and
 restored after the rewritten history has been replayed. Merges in that
 history are preserved, but the edited commit itself cannot be a merge.
 Binary changes cannot be hunk-selected: whole-commit mode keeps them
-automatically, and a binary <path> is rejected. Skip-worktree paths are
-kept as-is and cannot be hunk-selected.
+automatically, even when no hunks are selected, and a binary <path> is
+rejected. Skip-worktree paths are kept as-is and cannot be hunk-selected.
 
 Interrupting with Ctrl-C either restores the original history or prints
 the commands needed to finish or discard the edit; it never leaves
@@ -252,6 +256,15 @@ def diff_has_changes(args, env):
     raise AmeditError(detail or "could not inspect the working tree")
 
 
+def report_dropped(commit, path):
+    scope = f"changes to {path}" if path is not None else "changes"
+    print(
+        f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} "
+        "(left in the working tree)",
+        file=sys.stderr,
+    )
+
+
 def edit_todo(path):
     todo = Path(path)
     text = todo.read_text(encoding="utf-8", errors="surrogateescape")
@@ -277,6 +290,24 @@ def main(argv):
     if len(argv) == 1 and argv[0] in ("-h", "--help"):
         print(HELP)
         return 0
+
+    require_selection = False
+    positional = []
+    literal = False
+    for arg in argv:
+        if literal:
+            positional.append(arg)
+        elif arg == "--":
+            literal = True
+            positional.append(arg)
+        elif arg == "--require-selection":
+            require_selection = True
+        elif arg.startswith("-"):
+            print(USAGE, file=sys.stderr)
+            return 2
+        else:
+            positional.append(arg)
+    argv = positional
 
     commit = "HEAD"
     path = None
@@ -644,13 +675,15 @@ def main(argv):
             else ["diff-index", "--cached", "--quiet", parent, "--", path]
         )
         unselected = _git(unchanged, env=temp_env, capture=True, check=False)
-        if unselected.returncode == 0:
-            if rebasing:
-                abort_rebase(real_env)
-                rebasing = False
-            print(f"{PROG}: no changes; commit unchanged", file=sys.stderr)
-            return 0
-        if unselected.returncode > 1:
+        dropped = unselected.returncode == 0
+        if dropped:
+            if require_selection:
+                if rebasing:
+                    abort_rebase(real_env)
+                    rebasing = False
+                print(f"{PROG}: no changes; commit unchanged", file=sys.stderr)
+                return 0
+        elif unselected.returncode > 1:
             raise AmeditError("could not inspect the selected changes")
 
         selection = _git(
@@ -689,6 +722,8 @@ def main(argv):
             raise
 
         if not rebasing:
+            if dropped:
+                report_dropped(target, path)
             return 0
 
         newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
@@ -791,6 +826,8 @@ def main(argv):
                     file=sys.stderr,
                 )
 
+        if dropped:
+            report_dropped(target, path)
         return 0
     except AmeditError as exc:
         if rebasing and not keep_rebase:
