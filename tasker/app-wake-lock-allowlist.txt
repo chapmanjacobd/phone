@@ -1,0 +1,22 @@
+# Packages that keep normal (background) wake locks. Every other third-party
+# package is set to WAKE_LOCK=foreground by app_wake_locks.py, which lets a
+# background push post its notification without turning the screen on.
+#
+# Alarm and calendar apps are here because an alarm receiver may take a wake
+# lock before its activity becomes foreground.
+com.android.deskclock
+com.google.android.deskclock
+com.app_by_LZ.calendar_alarm_clock
+com.google.android.calendar
+#
+# The phone's automation and remote-access stack. Termux addons share Termux's
+# UID, but AppOps is per package, so list each one.
+net.dinglisch.android.taskerm
+com.joaomgcd.taskersettings
+com.termux
+com.termux.api
+com.termux.boot
+com.termux.tasker
+com.tailscale.ipn
+com.chiller3.basicsync
+moe.shizuku.privileged.api

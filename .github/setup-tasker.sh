@@ -100,9 +100,9 @@ adb shell settings put system power_center_wakeup_notification 0
 # The settings above cannot stop an app that takes its own full wake lock with
 # ACQUIRE_CAUSES_WAKEUP. Meetup's Braze push SDK does this for marketing
 # notifications, and MIUI honours the wake lock even though the app lacks
-# TURN_SCREEN_ON. Restrict the app's wake locks to the foreground: the push
-# still posts, but it cannot light the screen. Add other packages here if they
-# are caught waking the screen. See tasker/README.md#app-wake-locks.
+# TURN_SCREEN_ON. Restrict the app's wake locks to the foreground now, before
+# the daily app_wake_locks.py pass covers every third-party package. See
+# tasker/README.md#app-wake-locks.
 for package in com.meetup; do
     adb shell cmd appops set "$package" WAKE_LOCK foreground
 done

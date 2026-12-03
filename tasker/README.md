@@ -312,21 +312,49 @@ MIUI treats `WAKE_LOCK` as an AppOps permission, so it can be limited per app.
 `foreground` lets the app take wake locks only while it is in the foreground,
 where the screen is already on; a background push can still post its
 notification, but the wake lock is ignored instead of lighting the screen.
-`.github/setup-tasker.sh` applies this to Meetup:
+`.github/setup-tasker.sh` applies this to Meetup immediately:
 
 ```sh
 adb shell cmd appops set com.meetup WAKE_LOCK foreground
 ```
 
-Check the current mode with:
+The tracked helper `tasker/app_wake_locks.py` then applies the same mode to
+every third-party package, including apps installed later. The existing
+five-minute Tailnet watchdog runs it once a day after 23:00:
+
+```sh
+python3 tasker/app_wake_locks.py apply-if-due --hour 23
+```
+
+Packages that need normal background wake locks go in
+`tasker/app-wake-lock-allowlist.txt`. The tracked list covers the alarm and
+calendar apps plus Tasker, Termux, Tailscale, BasicSync, and Shizuku. Allowlisted
+packages keep their normal `allow` mode; adding a package to the file also
+restores it if an earlier pass had set it to `foreground`. Packages with an
+explicit `ignore` or `deny` mode are left alone.
+
+Inspect the current plan without changing anything:
+
+```sh
+python3 tasker/app_wake_locks.py scan
+```
+
+Run the policy now, or see what it would do:
+
+```sh
+python3 tasker/app_wake_locks.py apply
+python3 tasker/app_wake_locks.py apply --dry-run --details
+```
+
+Check one app:
 
 ```sh
 adb shell cmd appops get com.meetup WAKE_LOCK
 ```
 
-Add other packages to the loop in `.github/setup-tasker.sh` if their pushes
-start waking the screen. A notification channel set to Low or Minimum also
-stops Braze from waking the screen, but that silences the notification.
+The policy log is `~/.local/state/tasker/app-wake-locks.jsonl`. A notification
+channel set to Low or Minimum also stops Braze from waking the screen, but that
+silences the notification.
 
 ## Sunrise Google Home
 
@@ -811,6 +839,11 @@ temporary overrides.
 The helper prints `ok`, `reconnect`, `restart`, or `error` lines. Tasker posts
 a `Tailnet watchdog` notification only when an error line appears. The profile
 and tasks are hidden from the Running Tasks notification.
+
+The wrapper also runs `tasker/app_wake_locks.py apply-if-due --hour 23` after a
+real check. That applies the third-party wake-lock policy once a day after
+23:00; the other five-minute ticks read the policy log and skip. A dry run
+leaves the policy untouched. See [App wake locks](#app-wake-locks).
 
 Check it manually without changing anything:
 
