@@ -602,7 +602,6 @@ abbr -a -- trim_right trim.trailing.space
 abbr -a -- unbork.py files.un.mojibake
 abbr -a -- trU tr.unicode
 abbr -a -- syncthing_status.sh syncthing.status.sh
-abbr -a -- tailscale-connected.sh tailscale.status
 abbr -a -- tailsleep tail.wait
 abbr -a -- text_border.py text.border
 abbr -a -- text_files_similarity.py files.text.similar
