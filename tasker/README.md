@@ -65,8 +65,9 @@ python3 tasker/tasker.py sanitize backup.xml -o tasker/tasker.xml
 ## Common commands
 
 ```sh
-# Apply the tracked config through the UUID restore trigger, then verify it
-# with a fresh backup and remove the rendered files from the phone.
+# Apply the tracked config through the UUID restore trigger, save it through
+# Tasker's editor, verify it with a fresh backup, then remove the rendered
+# files from the phone.
 python3 tasker/tasker.py apply
 
 # See what changed on the phone since the last capture (triggers a backup).
@@ -117,7 +118,9 @@ least 10 seconds because the full restore takes longer than a backup.
 
 `apply`, `diff`, and `capture` read Termux app-private files, so they
 need the default `--transport ssh`. `push` still works over adb because project
-imports use shared storage.
+imports use shared storage. `apply` also runs `tasker/restore.py` on the phone
+to save the restored configuration, so it needs Shizuku (`rish`) and an
+unlocked screen.
 
 Termux cannot unlink Tasker-owned handoff files on shared storage because of
 Android scoped storage, so SSH cleanup falls back to adb. When several adb
@@ -175,17 +178,30 @@ shared temp, reads that temp, deletes it, and imports the configuration. This
 keeps the canonical rendered file in Termux's private home and leaves the temp
 on shared storage only for the handoff.
 
+Tasker keeps two copies of its configuration: the running copy that tasks use,
+and the editor's copy that is loaded from disk and is the only one Tasker
+writes back. The import above replaces the running copy only. If the editor
+keeps its old copy, the next editor save or Tasker restart puts the old
+configuration back, and the new profiles never run.
+
 ```sh
 python3 tasker/tasker.py apply
 ```
 
 `apply` renders the tracked config, uploads it, broadcasts the UUID action,
 waits at least 10 seconds, then triggers a fresh backup and compares it with
-the tracked config. Tasker reloads the configuration in its existing process,
-so there is no process restart to poll. On success it deletes the rendered
-restore and backup files from the phone. If verification fails it keeps the
-private rendered restore and prints its path, so the result can be inspected
-and retried. If the task is not installed yet, bootstrap it with `restore.py`.
+the tracked config. When that matches, it writes the running backup to the
+shared temp and runs `tasker/restore.py` on the phone over SSH. That helper
+drives Tasker's `Data > Restore > User Local Backup` screen and taps Apply, so
+the editor saves the same config to disk. `apply` then takes one more backup
+and compares it again before deleting the rendered restore and backup files.
+
+The save step needs Shizuku running (`rish`) and an unlocked screen, because it
+drives Tasker's own editor. Without that, `apply` keeps the private rendered
+restore, prints its path, and exits nonzero: the running config may match, but
+it will not survive a restart. `--no-verify` skips the two backup comparisons
+but still uses the editor save, so it has the same requirement. If the restore
+trigger is not installed yet, bootstrap it with `restore.py`.
 
 ## Bootstrap full restore with rish
 

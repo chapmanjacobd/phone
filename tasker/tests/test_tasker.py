@@ -376,6 +376,11 @@ def test_apply_uploads_broadcasts_and_verifies(
     )
     monkeypatch.setattr(
         tc,
+        "persist_live_config",
+        lambda _args, xml, _values: calls.append(("persist", (xml,))),
+    )
+    monkeypatch.setattr(
+        tc,
         "remove_remote",
         lambda *args, **kwargs: calls.append(("remove", args)),
     )
@@ -406,7 +411,14 @@ def test_apply_uploads_broadcasts_and_verifies(
     )
 
     broadcasts = [arguments[1] for name, arguments in calls if name == "broadcast"]
-    assert broadcasts == [restore_action, backup_action]
+    assert broadcasts == [restore_action, backup_action, backup_action]
+
+    persisted = [arguments[0] for name, arguments in calls if name == "persist"]
+    assert persisted == [
+        tracked.read_text(encoding="utf-8").replace(
+            "{{TASKER_RESTORE_ACTION}}", restore_action
+        )
+    ]
 
     removed = {arguments[1] for name, arguments in calls if name == "remove"}
     assert removed == {
@@ -435,6 +447,169 @@ def _apply_args(
         no_verify=False,
         keep_backup=False,
     )
+
+
+def test_apply_keeps_the_rendered_restore_when_persist_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_BACKUP_ACTION}}": "backup-action",
+            "{{TASKER_BACKUP_TEMP_ID}}": "backup-temp",
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc, "broadcast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        tc, "pull", lambda *args, **kwargs: '<TaskerData sr="" dvi="1">\n</TaskerData>\n'
+    )
+
+    def fail_persist(*args: object, **kwargs: object) -> None:
+        raise SystemExit("editor is locked")
+
+    monkeypatch.setattr(tc, "persist_live_config", fail_persist)
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: calls.append(("remove", (remote,))),
+    )
+
+    assert tc.cmd_apply(_apply_args(tmp_path, tracked, secrets)) == 1
+
+    removed = {arguments[0] for name, arguments in calls if name == "remove"}
+    assert (
+        "/data/data/com.termux/files/home/.local/state/tasker/restore.xml"
+        not in removed
+    )
+    assert "/storage/emulated/0/tasker-restore-restore-temp.xml" in removed
+
+
+def test_apply_keeps_the_rendered_restore_when_no_verify_persist_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(
+        secrets,
+        {
+            "{{TASKER_RESTORE_ACTION}}": "restore-action",
+            "{{TASKER_RESTORE_TEMP_ID}}": "restore-temp",
+        },
+    )
+    args = _apply_args(tmp_path, tracked, secrets)
+    args.no_verify = True
+    removed: list[str] = []
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc, "broadcast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+
+    def fail_persist(*args: object, **kwargs: object) -> None:
+        raise SystemExit("editor is locked")
+
+    monkeypatch.setattr(tc, "persist_live_config", fail_persist)
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: removed.append(remote),
+    )
+
+    assert tc.cmd_apply(args) == 1
+
+    assert args.restore_remote not in removed
+    assert "/storage/emulated/0/tasker-restore-restore-temp.xml" in removed
+
+
+def test_persist_live_config_runs_the_phone_restore_helper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {"{{TASKER_RESTORE_TEMP_ID}}": "restore-temp"})
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        tc,
+        "upload",
+        lambda *args, **kwargs: calls.append(("upload", args)),
+    )
+    monkeypatch.setattr(
+        tc,
+        "_run",
+        lambda *args, **kwargs: calls.append(("run", args)) or "",
+    )
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda *args, **kwargs: calls.append(("remove", args)),
+    )
+
+    args = _apply_args(tmp_path, tracked, secrets)
+    values = tc.load_secrets(secrets)
+    tc.persist_live_config(args, "<TaskerData></TaskerData>", values)
+
+    shared = "/storage/emulated/0/tasker-restore-restore-temp.xml"
+    uploads = [arguments for name, arguments in calls if name == "upload"]
+    assert uploads == [("phone", shared, "<TaskerData></TaskerData>")]
+    commands = [arguments[0] for name, arguments in calls if name == "run"]
+    assert commands == [
+        [
+            "ssh",
+            "phone",
+            f'python3 "$HOME/tasker/restore.py" {shared}',
+        ]
+    ]
+    removed = [arguments[1] for name, arguments in calls if name == "remove"]
+    assert removed == [shared]
+
+
+def test_persist_live_config_removes_the_shared_copy_when_restore_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1" tv="6.6.20">\n</TaskerData>\n',
+        encoding="utf-8",
+    )
+    secrets = tmp_path / "secrets.json"
+    tc.save_secrets(secrets, {"{{TASKER_RESTORE_TEMP_ID}}": "restore-temp"})
+    monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
+
+    def fail_restore(*args: object, **kwargs: object) -> None:
+        raise SystemExit("locked")
+
+    monkeypatch.setattr(tc, "_run", fail_restore)
+    removed: list[str] = []
+    monkeypatch.setattr(
+        tc,
+        "remove_remote",
+        lambda _phone, remote, **kwargs: removed.append(remote),
+    )
+
+    args = _apply_args(tmp_path, tracked, secrets)
+    with pytest.raises(SystemExit):
+        tc.persist_live_config(
+            args, "<TaskerData></TaskerData>", tc.load_secrets(secrets)
+        )
+
+    assert removed == ["/storage/emulated/0/tasker-restore-restore-temp.xml"]
 
 
 def test_apply_keeps_the_rendered_restore_when_verification_differs(
@@ -1946,6 +2121,7 @@ def test_apply_removes_the_shared_handoff_even_with_keep_backup(
     monkeypatch.setattr(tc, "upload", lambda *args, **kwargs: None)
     monkeypatch.setattr(tc, "broadcast", lambda *args, **kwargs: None)
     monkeypatch.setattr(tc.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(tc, "persist_live_config", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         tc,
         "remove_remote",

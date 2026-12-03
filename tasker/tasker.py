@@ -952,8 +952,50 @@ def cmd_has_restore_trigger(args: argparse.Namespace) -> int:
     return 0 if f'Action: "{action}"' in dump else 1
 
 
+def persist_live_config(
+    args: argparse.Namespace, xml: str, values: dict[str, str]
+) -> None:
+    """Save Tasker's running configuration to disk through its editor.
+
+    ``Import Data`` only replaces Tasker's running configuration. The editor
+    keeps a separate copy loaded from disk, and that copy is the only one
+    Tasker writes back. Without this step the next editor save or Tasker
+    restart restores the old configuration. Tasker's ``Data > Restore`` screen
+    loads a backup into the editor and the Apply checkmark saves it, so the
+    on-device :mod:`restore` helper drives that screen with the live backup.
+    """
+    if args.transport != "ssh":
+        raise SystemExit(
+            "saving the restored configuration needs SSH to run "
+            "tasker/restore.py on the phone"
+        )
+    path = shared_temp_path(values, RESTORE_TEMP_ID_TOKEN, "restore")
+    upload(
+        args.phone,
+        path,
+        xml,
+        transport=args.transport,
+        adb_serial=args.adb_serial,
+    )
+    try:
+        _run(
+            [
+                "ssh",
+                args.phone,
+                f'python3 "$HOME/tasker/restore.py" {shlex.quote(path)}',
+            ]
+        )
+    finally:
+        remove_remote(
+            args.phone,
+            path,
+            transport=args.transport,
+            adb_serial=args.adb_serial,
+        )
+
+
 def cmd_apply(args: argparse.Namespace) -> int:
-    """Upload a full backup and ask Tasker to import it via the UUID trigger."""
+    """Upload a full backup, import it, and save it through Tasker's editor."""
     rendered, values = render_file(
         args.tracked, args, allow_missing=False
     )
@@ -975,14 +1017,32 @@ def cmd_apply(args: argparse.Namespace) -> int:
     time.sleep(restore_wait)
 
     if args.no_verify:
+        try:
+            persist_live_config(args, rendered, values)
+        except SystemExit as error:
+            if args.keep_backup:
+                _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
+            else:
+                cleanup_restore(args, remove_rendered=False)
+            print(
+                f"restored the running config but could not save it: {error}",
+                file=sys.stderr,
+            )
+            print(
+                f"kept {args.restore_remote}; start Shizuku or unlock the "
+                "phone, then retry",
+                file=sys.stderr,
+            )
+            return 1
         if args.keep_backup:
             _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
         else:
             cleanup_restore(args)
-        print(f"uploaded {args.restore_remote}; restore not verified")
+        print(f"uploaded {args.restore_remote}; restore saved but not verified")
         return 0
 
-    verified = False
+    keep_rendered = True
+    persist_error: SystemExit | None = None
     diff: list[str] = []
     try:
         trigger_backup(args)
@@ -991,14 +1051,39 @@ def cmd_apply(args: argparse.Namespace) -> int:
         diff = config_diff(
             args.tracked, current, phone=args.phone, remote=args.remote
         )
-        verified = not diff
+        if not diff:
+            try:
+                persist_live_config(args, raw, values)
+            except SystemExit as error:
+                persist_error = error
+            else:
+                trigger_backup(args)
+                raw = pull_backup(args)
+                current, _ = redact(raw, values)
+                diff = config_diff(
+                    args.tracked, current, phone=args.phone, remote=args.remote
+                )
+                if not diff:
+                    keep_rendered = False
     finally:
         # The shared handoff contains secrets and always goes away, even when
         # --keep-backup asks to keep the private rendered file.
         if args.keep_backup:
             _remove_shared_temp(args, values, RESTORE_TEMP_ID_TOKEN, "restore")
         else:
-            cleanup_restore(args, remove_rendered=verified)
+            cleanup_restore(args, remove_rendered=not keep_rendered)
+
+    if persist_error is not None:
+        print(
+            f"restored the running config but could not save it: {persist_error}",
+            file=sys.stderr,
+        )
+        print(
+            f"kept {args.restore_remote}; start Shizuku or unlock the "
+            "phone, then retry",
+            file=sys.stderr,
+        )
+        return 1
 
     if diff:
         sys.stdout.writelines(diff)
