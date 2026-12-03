@@ -14,6 +14,21 @@ function _worktree_repo_root --argument-names dir
     end
 end
 
+# Return 0 when the worktree path or its branch contains every keyword.
+# zoxide only matches path components, so this also makes a branch name
+# searchable when the worktree directory is not named after it.
+function _worktree_root_matches --argument-names path branch
+    set -l text (string lower -- "$path $branch")
+
+    for keyword in $argv[3..-1]
+        set -l needle (string lower -- $keyword)
+        test -n "$needle"; or continue
+        test (string replace -a -- $needle '' $text) != "$text"; or return 1
+    end
+
+    return 0
+end
+
 # Print "branch<TAB>path" for every attached worktree.
 function _worktree_list --argument-names repo
     set -l path ''
