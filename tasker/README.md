@@ -412,7 +412,10 @@ The tracked config contains:
 - Profile `Quiet Timer DND None On` (Custom Setting event, global `zen_mode` becomes `2`)
 - Profile `Quiet Timer DND Alarms On` (Custom Setting event, global `zen_mode` becomes `3`)
 - Profile `Quiet Timer Morning` (09:30-09:32 daily)
-- Task `Quiet Timer On` (starts the fallback timer and prompts)
+- Profile `Quiet Timer Scheduled` (22:20-09:30 daily; enables DND at 22:20
+  and runs `Quiet Timer Disable` at 09:30)
+- Task `Quiet Timer On` (skips the prompt in the scheduled window, otherwise
+  starts the fallback timer and prompts)
 - Task `Quiet Timer Prompt` (list of durations)
 - Task `Quiet Timer Start` (wait, then turn quiet mode off)
 - Task `Quiet Timer Default` (wait 24h, then turn quiet mode off)
@@ -440,10 +443,17 @@ Choosing a duration starts a second timer. Whichever timer fires first calls
 cannot be shown, for example while the phone is locked, the 24-hour fallback
 still runs.
 
+`Quiet Timer On` does not prompt between 22:20 and 09:30. Those are the same
+hours as `Quiet Timer Scheduled`, so DND or silent mode turned on by either the
+Tasker schedule or Android's own schedule stays quiet until the morning reset
+instead of asking for a duration. Manual changes in that window also skip the
+prompt because the scheduled profile already owns the off time.
+
 Turning silent mode off, or turning DND off, runs `Quiet Timer Cancel`. It only
 stops the prompt and pending timers; it does not change the other quiet setting.
 The 09:30 profile is the hard reset: it stops the prompt and timers, sets DND to
-`All`, and turns silent mode off even when either was enabled manually.
+`All`, and turns silent mode off even when either was enabled manually. The
+`Quiet Timer Scheduled` profile's exit runs the same disable task.
 
 The profiles watch the Android global settings `mode_ringer` and `zen_mode`
 through the settings observer, so they use the `Custom Setting` permission

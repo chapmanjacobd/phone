@@ -1466,11 +1466,21 @@ def test_quiet_timer_arms_for_silent_and_every_dnd_mode() -> None:
         assert profile.findtext("flags") == "11"
 
     arm = _actions_in_order(tasks["Quiet Timer On"])
-    assert [action.findtext("code") for action in arm] == ["130", "130"]
-    assert [action.findtext("Str[@sr='arg0']") for action in arm] == [
-        "Quiet Timer Default",
-        "Quiet Timer Prompt",
+    assert [action.findtext("code") for action in arm] == [
+        "37",
+        "137",
+        "38",
+        "37",
+        "137",
+        "38",
+        "130",
+        "130",
     ]
+    assert [
+        action.findtext("Str[@sr='arg0']")
+        for action in arm
+        if action.findtext("code") == "130"
+    ] == ["Quiet Timer Default", "Quiet Timer Prompt"]
 
     default = _actions_in_order(tasks["Quiet Timer Default"])
     assert [action.findtext("code") for action in default] == ["30", "130"]
@@ -1603,6 +1613,51 @@ def test_quiet_timer_manual_intents_arm_and_disable_the_same_tasks() -> None:
     assert [action.findtext("code") for action in enable] == ["312", "130"]
     assert enable[0].find("Int[@sr='arg0']").get("val") == "0"
     assert enable[1].findtext("Str[@sr='arg0']") == "Quiet Timer On"
+
+
+def test_quiet_timer_scheduled_profile_owns_the_night_window() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    tasks = _by_name(root, "Task")
+
+    scheduled = profiles["Quiet Timer Scheduled"]
+    window = scheduled.find("Time[@sr='con0']")
+    assert window is not None
+    assert tuple(window.findtext(part) for part in ("fh", "fm", "th", "tm")) == (
+        "22",
+        "20",
+        "9",
+        "30",
+    )
+    assert scheduled.findtext("mid0") == "9906"
+    assert scheduled.findtext("mid1") == "9905"
+    assert scheduled.findtext("flags") == "11"
+
+    arm = _actions_in_order(tasks["Quiet Timer On"])
+    assert [action.findtext("code") for action in arm] == [
+        "37",
+        "137",
+        "38",
+        "37",
+        "137",
+        "38",
+        "130",
+        "130",
+    ]
+    evening = arm[0].find("ConditionList/Condition")
+    assert evening is not None
+    assert evening.findtext("lhs") == "%TIME"
+    assert evening.findtext("op") == "7"
+    assert evening.findtext("rhs") == "22.19"
+    morning = arm[3].find("ConditionList/Condition")
+    assert morning is not None
+    assert morning.findtext("lhs") == "%TIME"
+    assert morning.findtext("op") == "6"
+    assert morning.findtext("rhs") == "09.31"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert "9910" in project.findtext("pids", "").split(",")
 
 
 def test_quiet_timer_disables_silent_and_dnd_at_nine_thirty() -> None:
@@ -1869,6 +1924,10 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ("Nightly BasicSync", ("BasicSync Restart",)),
         ("Morning Restore", ("Morning Restore",)),
         ("Quiet Timer Morning", ("Quiet Timer Disable",)),
+        (
+            "Quiet Timer Scheduled",
+            ("Quiet Timer Enable", "Quiet Timer Disable"),
+        ),
         ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),
         (
