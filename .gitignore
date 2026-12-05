@@ -193,3 +193,4 @@ dmypy.json
 !/.local/lib64/*.so
 /.config/tasker
 /.appium
+/.github/firefox/tampermonkey.txt
