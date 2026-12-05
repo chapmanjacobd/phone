@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Push to every configured remote, continuing after a remote fails.
+set -uo pipefail
+
+name=git-pushall
+
+usage() {
+    cat <<EOF
+usage: $name [git push arguments...]
+
+Push to every configured remote. With no arguments, pushes the current branch
+to the branch of the same name on each remote.
+
+Arguments are passed to git push after the remote name, so do not include a
+remote in the arguments.
+EOF
+}
+
+case ${1-} in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "$name: not inside a Git repository" >&2
+    exit 1
+fi
+
+mapfile -t remotes < <(git remote)
+if ((${#remotes[@]} == 0)); then
+    echo "$name: no remotes configured" >&2
+    exit 1
+fi
+
+for arg in "$@"; do
+    [[ $arg == -* ]] && continue
+    for remote in "${remotes[@]}"; do
+        if [[ $arg == "$remote" ]]; then
+            echo "$name: '$arg' is a remote; this command already pushes to every remote" >&2
+            exit 2
+        fi
+    done
+done
+
+args=("$@")
+if ((${#args[@]} == 0)); then
+    branch=$(git symbolic-ref --quiet --short HEAD) || {
+        echo "$name: HEAD is detached; pass an explicit refspec" >&2
+        exit 1
+    }
+    args=("HEAD:refs/heads/$branch")
+fi
+
+failed=()
+for remote in "${remotes[@]}"; do
+    printf '==> %s\n' "$remote" >&2
+    if git push "$remote" "${args[@]}"; then
+        continue
+    else
+        status=$?
+    fi
+    failed+=("$remote")
+    echo "$name: push to $remote failed (exit $status)" >&2
+done
+
+if ((${#failed[@]})); then
+    printf '%s: failed remotes: %s\n' "$name" "${failed[*]}" >&2
+    exit 1
+fi
