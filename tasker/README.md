@@ -412,8 +412,10 @@ The tracked config contains:
 - Profile `Quiet Timer DND None On` (Custom Setting event, global `zen_mode` becomes `2`)
 - Profile `Quiet Timer DND Alarms On` (Custom Setting event, global `zen_mode` becomes `3`)
 - Profile `Quiet Timer Morning` (09:30-09:32 daily)
-- Profile `Quiet Timer Scheduled` (22:20-09:30 daily; enables DND at 22:20
-  and runs `Quiet Timer Disable` at 09:30)
+- Profile `Quiet Timer Scheduled` (22:20-09:30 daily; sets media volume to 5,
+  enables DND at 22:20, and runs `Quiet Timer Disable` at 09:30)
+- Task `Quiet Timer Scheduled On` (sets media volume to 5, then runs
+  `Quiet Timer Enable`)
 - Task `Quiet Timer On` (skips the prompt in the scheduled window, otherwise
   starts the fallback timer and prompts)
 - Task `Quiet Timer Prompt` (list of durations)
@@ -490,10 +492,10 @@ device it is currently managing, so a repeated connect event for the same
 device does not overwrite the saved speaker level. `BT_VOLUME_POLL_INTERVAL`
 and `BT_VOLUME_POLL_ATTEMPTS` override the timing for debugging.
 
-Between 23:00 and 07:00 the helper caps both remembered and speaker volume at 5
-so a device that reconnects during Quiet Hours does not override the quiet
-level. The stored value itself is not changed; the daytime level comes back
-after the cap ends.
+Between 22:20 and 07:00 the helper caps both remembered and speaker volume at 5
+so a device that reconnects during the scheduled quiet window does not override
+the quiet level. The stored value itself is not changed; the daytime level
+comes back after the cap ends.
 
 Seed or inspect a device without waiting for a connection:
 
@@ -508,9 +510,9 @@ bt.volume list
 `list` omits the helper's internal `speaker` and `connected` entries.
 
 `OtherMusic` and `MusicOff` no longer set media volume; the connection profile
-owns it. `Quiet Hours` keeps its content-specific level. The package-delivery
-alert still raises the speaker level for the beep, but leaves media volume
-alone while Bluetooth is connected.
+owns it. `Quiet Timer Scheduled On` sets media volume to 5 for the night. The
+package-delivery alert still raises the speaker level for the beep, but leaves
+media volume alone while Bluetooth is connected.
 
 ## Morning restore
 

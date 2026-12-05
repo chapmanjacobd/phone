@@ -56,6 +56,7 @@ def _run(
     tmp_path: Path,
     *arguments: str,
     hour: str = "12",
+    minute: str = "00",
 ) -> subprocess.CompletedProcess[str]:
     """Run ``bt.volume`` with an isolated state directory."""
     assert _FISH is not None
@@ -63,6 +64,7 @@ def _run(
         "HOME": str(tmp_path),
         "XDG_STATE_HOME": str(tmp_path),
         "BT_VOLUME_HOUR": hour,
+        "BT_VOLUME_MINUTE": minute,
         "BT_VOLUME_POLL_ATTEMPTS": "3",
         "BT_VOLUME_POLL_INTERVAL": "0",
         "FAKE_TERMUX_VOLUME_LOG": str(tmp_path / "volume.log"),
@@ -99,18 +101,33 @@ def test_set_and_get_volume_normalizes_mac_case(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
-def test_quiet_hours_cap_restored_volume(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [
+        ("22", "19", "26"),
+        ("22", "20", "5"),
+        ("02", "00", "5"),
+        ("06", "59", "5"),
+        ("07", "00", "26"),
+    ],
+)
+def test_scheduled_quiet_window_caps_restored_volume(
+    tmp_path: Path, hour: str, minute: str, expected: str
+) -> None:
     _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
 
-    result = _run(tmp_path, "get", "AA:BB:CC:DD:EE:FF", hour="23")
+    result = _run(
+        tmp_path, "get", "AA:BB:CC:DD:EE:FF", hour=hour, minute=minute
+    )
 
-    assert result.stdout.strip() == "5"
+    assert result.stdout.strip() == expected
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
-def test_speaker_volume_follows_quiet_hours(tmp_path: Path) -> None:
-    assert _run(tmp_path, "speaker", hour="12").stdout.strip() == "12"
-    assert _run(tmp_path, "speaker", hour="23").stdout.strip() == "5"
+def test_speaker_volume_follows_scheduled_quiet_window(tmp_path: Path) -> None:
+    assert _run(tmp_path, "speaker", hour="22", minute="19").stdout.strip() == "12"
+    assert _run(tmp_path, "speaker", hour="22", minute="20").stdout.strip() == "5"
+    assert _run(tmp_path, "speaker", hour="07").stdout.strip() == "12"
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")

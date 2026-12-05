@@ -1629,9 +1629,17 @@ def test_quiet_timer_scheduled_profile_owns_the_night_window() -> None:
         "9",
         "30",
     )
-    assert scheduled.findtext("mid0") == "9906"
+    assert scheduled.findtext("mid0") == "9911"
     assert scheduled.findtext("mid1") == "9905"
     assert scheduled.findtext("flags") == "11"
+
+    on = _actions_in_order(tasks["Quiet Timer Scheduled On"])
+    assert [action.findtext("code") for action in on] == ["307", "130"]
+    assert on[0].find("Int[@sr='arg0']").get("val") == "5"
+    assert on[1].findtext("Str[@sr='arg0']") == "Quiet Timer Enable"
+
+    assert "Quiet Hours Start" not in profiles
+    assert "Quiet Hours" not in tasks
 
     arm = _actions_in_order(tasks["Quiet Timer On"])
     assert [action.findtext("code") for action in arm] == [
@@ -1657,7 +1665,12 @@ def test_quiet_timer_scheduled_profile_owns_the_night_window() -> None:
 
     project = root.find("Project[@sr='proj0']")
     assert project is not None
-    assert "9910" in project.findtext("pids", "").split(",")
+    pids = project.findtext("pids", "").split(",")
+    assert "9910" in pids
+    assert "25" not in pids
+    tids = project.findtext("tids", "").split(",")
+    assert "9911" in tids
+    assert "26" not in tids
 
 
 def test_quiet_timer_disables_silent_and_dnd_at_nine_thirty() -> None:
@@ -1915,7 +1928,6 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
 @pytest.mark.parametrize(
     ("profile_name", "task_names"),
     [
-        ("Quiet Hours Start", ("Quiet Hours",)),
         ("Upload Steps", ("Open PersonifyHealth",)),
         (
             "Night Charge Airplane",
@@ -1926,7 +1938,11 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ("Quiet Timer Morning", ("Quiet Timer Disable",)),
         (
             "Quiet Timer Scheduled",
-            ("Quiet Timer Enable", "Quiet Timer Disable"),
+            (
+                "Quiet Timer Scheduled On",
+                "Quiet Timer Enable",
+                "Quiet Timer Disable",
+            ),
         ),
         ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),

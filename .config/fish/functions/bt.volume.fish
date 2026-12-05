@@ -52,14 +52,20 @@ end
 
 function __bt_volume_is_quiet
     set --local hour (date +%H)
+    set --local minute (date +%M)
     if set -q BT_VOLUME_HOUR
         set hour $BT_VOLUME_HOUR
+        set minute 00
+    end
+    if set -q BT_VOLUME_MINUTE
+        set minute $BT_VOLUME_MINUTE
     end
 
-    if test $hour -ge 23
+    set --local time (math "$hour * 100 + $minute")
+    if test $time -ge 2220
         return 0
     end
-    test $hour -lt 7
+    test $time -lt 700
 end
 
 function __bt_volume_effective --argument-names state_file key default_volume quiet_volume max_volume
