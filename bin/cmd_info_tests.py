@@ -178,7 +178,7 @@ def test_read_source_full(tmp_path: Path) -> None:
 
 def test_parse_go_build_info_with_module(tmp_path: Path) -> None:
     output = (
-        "/home/xk/bin/centroidify: go1.26.1\n"
+        "/home/user/bin/centroidify: go1.26.1\n"
         "\tpath\tgithub.com/chapmanjacobd/computer/bin/centroidify\n"
         "\tmod\tgithub.com/chapmanjacobd/computer/bin/centroidify\t(devel)\t\n"
         "\tbuild\t-buildmode=exe\n"
@@ -192,7 +192,7 @@ def test_parse_go_build_info_with_module(tmp_path: Path) -> None:
 
 def test_parse_go_build_info_without_module() -> None:
     output = (
-        "/home/xk/bin/anagram: go1.25.1\n"
+        "/home/user/bin/anagram: go1.25.1\n"
         "\tpath\tcommand-line-arguments\n"
         "\tbuild\t-buildmode=exe\n"
     )
@@ -584,13 +584,13 @@ def test_render_info_for_a_script() -> None:
     info = ci.CommandInfo(
         name="hello",
         kind="file",
-        path="/home/xk/bin/hello",
-        real_path="/home/xk/bin/hello",
+        path="/home/user/bin/hello",
+        real_path="/home/user/bin/hello",
         description="Bourne-Again shell script, ASCII text executable",
         size=21,
         interpreter="sh",
         origin="user file",
-        occurrences=("/home/xk/bin/hello", "/usr/local/bin/hello"),
+        occurrences=("/home/user/bin/hello", "/usr/local/bin/hello"),
         source_lines=("#!/bin/sh", "echo hello"),
     )
 
@@ -598,7 +598,7 @@ def test_render_info_for_a_script() -> None:
 
     assert text.startswith("hello\n")
     assert "path" in text
-    assert "/home/xk/bin/hello" in text
+    assert "/home/user/bin/hello" in text
     assert "origin" in text
     assert "interpreter" in text
     assert "also on PATH" in text
@@ -627,14 +627,14 @@ def test_render_info_for_a_function() -> None:
     info = ci.CommandInfo(
         name="ls",
         kind="function",
-        details="/home/xk/.config/fish/functions/ls.fish",
+        details="/home/user/.config/fish/functions/ls.fish",
         source_lines=("function ls", "end"),
     )
 
     text = ci.render_info(info)
 
     assert "fish function" in text
-    assert "/home/xk/.config/fish/functions/ls.fish" in text
+    assert "/home/user/.config/fish/functions/ls.fish" in text
     assert "function ls" in text
 
 
@@ -642,7 +642,7 @@ def test_render_info_marks_truncated_source() -> None:
     info = ci.CommandInfo(
         name="hello",
         kind="file",
-        path="/home/xk/bin/hello",
+        path="/home/user/bin/hello",
         description="Python script",
         size=10,
         source_lines=("one", "two"),

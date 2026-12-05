@@ -462,8 +462,8 @@ def test_default_view_is_a_diff_with_plus_and_minus(
     """The default view shows base→side diffs instead of the raw markers."""
     conflict = make_conflict(
         ["function wt\n", "lb play video -L1\n"],
-        ["function wt --wraps='lb'\n", "/home/xk/.local/bin/lb play video\n"],
-        ["function wt\n", "/home/xk/.local/bin/lb play video\n"],
+        ["function wt --wraps='lb'\n", "/home/user/.local/bin/lb play video\n"],
+        ["function wt\n", "/home/user/.local/bin/lb play video\n"],
     )
 
     gc.show(conflict, "wt.fish", 1, 1, False, True, gc.Style(False))
@@ -471,7 +471,7 @@ def test_default_view_is_a_diff_with_plus_and_minus(
 
     assert "<<<<<<<" not in out
     assert "--- base → ours ---" in out
-    assert "- /home/xk/.local/bin/lb play video" in out
+    assert "- /home/user/.local/bin/lb play video" in out
     assert "+ lb play video -L1" in out
     assert "--- base → theirs ---" in out
     assert "- function wt" in out

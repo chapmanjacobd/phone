@@ -543,7 +543,7 @@ def package_label(
 
     Examples
     --------
-    >>> package_label("/definitely/not/here", home="/home/xk", enabled=False)
+    >>> package_label("/definitely/not/here", home="/home/user", enabled=False)
     ''
     """
     real = os.path.realpath(path)

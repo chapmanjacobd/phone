@@ -1,4 +1,4 @@
-# Defined in /home/xk/.config/fish/functions/gw.fish @ line 2
+# Defined in ~/.config/fish/functions/gw.fish @ line 2
 function gw --wraps=gradle
     set -l wt_root "$HOME/.git-worktrees"
     mkdir -p $wt_root

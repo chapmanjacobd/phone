@@ -23,7 +23,7 @@ The owning distribution, version, installer, and environment are printed;
 Run::
 
     which.pip btrfs-balance-least-used
-    which.pip /home/xk/.local/bin/btrfs-balance-least-used
+    which.pip ~/.local/bin/btrfs-balance-least-used
     which.pip --package btrfs
     which.pip --json --verbose btrfs-balance-least-used
 """

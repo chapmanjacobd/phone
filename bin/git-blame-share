@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-# Defined in /home/xk/.config/fish/functions/gitblame-percent.fish @ line 2
+# Defined in ~/.config/fish/functions/gitblame-percent.fish @ line 2
 set file $argv[1]
 set line_count (wc -l $file | cut -d' ' -f1)
 set authors (git blame --line-porcelain "$file" | grep "^author " | desc)

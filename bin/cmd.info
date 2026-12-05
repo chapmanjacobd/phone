@@ -16,7 +16,7 @@ Termux.
 Examples::
 
     cmd.info git
-    cmd.info /home/xk/bin/git-originhead
+    cmd.info ~/bin/git-originhead
     cmd.info --which -a python3
     cmd.info --no-version --no-source ls
 
