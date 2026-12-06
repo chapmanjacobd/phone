@@ -895,5 +895,27 @@ abbr -a -- low_battery_percent battery.percent.low
 abbr -a -- vol termux-volume
 abbr -a -- batt battery.percent
 abbr -a -- adbpair 'fakeroot adb pair 192.168.1.242:45492 263695'
+abbr -a -- gla git log --oneline --decorate --all --graph --stat
+abbr -a -- snow zsnow --nFlakes 150 --scale 4 --speed 0.4 --color CCDDFF
+abbr -a -- git.show git show -m HEAD
+abbr -a -- g opencode mini
+abbr -a -- gs 'git diff --stat; git diff --staged --stat;git status --short --untracked; echo Why not try Ctrl+S?'
+abbr -a -- links.expand 'lb links extract --local-html (cb.file.html) --href | open.browser'
+abbr -a -- gl git log --oneline --decorate --first-parent --stat
+abbr -a -- git.clean git clean -fd --interactive
+
+abbr -a -- gitedit git-edit
+abbr -a -- gitamendundo git-amend-undo
+abbr -a -- gitfilehistory git-file-history
+abbr -a -- gitkeep git-keep
+abbr -a -- gitmain git-main
+abbr -a -- gitblame git.blame
+abbr -a -- gitdifffiles git-changed-files
+abbr -a -- gitmerge git.merge
+abbr -a -- gitrebase git.rebase
+abbr -a -- gitrestore git.restore
+abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
+abbr -a -- last_non_empty_output kitten @ get-text --ansi --extent=last_non_empty_output --self
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- gdu 'git diff (git originhead)'
+abbr -a -- gls git log --patch --stat
