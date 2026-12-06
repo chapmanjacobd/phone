@@ -1,6 +1,6 @@
 #!/bin/sh -eu
 # from https://gitlab.com/hydrargyrum/attic/
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 # shellcheck enable=
 
 cd "$(dirname "$0")"
