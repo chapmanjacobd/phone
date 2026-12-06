@@ -985,12 +985,13 @@ def where_any [ query: string ] {
 # Extract the last shell word from a command line without running it.
 # xargs does shell-like word splitting, honoring quotes and backslashes.
 def last-shell-word [line: string] {
-    let split = (do { $line | ^xargs -n1 printf '%s\n' } | complete)
-    if $split.exit_code == 0 and ($split.stdout | is-not-empty) {
-        $split.stdout | lines | last
-    } else {
-        $line | str trim | split row --regex '\s+' | last
+    if (which xargs | is-not-empty) and (which printf | is-not-empty) {
+        let split = (do { $line | ^xargs -n1 printf '%s\n' } | complete)
+        if $split.exit_code == 0 and ($split.stdout | is-not-empty) {
+            return ($split.stdout | lines | last)
+        }
     }
+    $line | str trim | split row --regex '\s+' | last | str trim --char '"' | str trim --char "'"
 }
 
 # Alt+.: insert the last argument of the previous command, repeating to walk
