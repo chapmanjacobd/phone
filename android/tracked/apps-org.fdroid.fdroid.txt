@@ -1,0 +1,10 @@
+com.chiller3.basicsync
+de.mm20.launcher2.release
+dev.imranr.obtainium.fdroid
+net.osmand.plus
+org.fairscan.app
+org.fdroid.fdroid
+org.ligi.survivalmanual
+org.mozilla.fennec_fdroid
+pan.alexander.tordnscrypt.stable
+spam.blocker

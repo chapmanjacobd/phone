@@ -1,0 +1,3 @@
+com.termux.boot
+io.github.colemakmods.mod_dh
+moe.shizuku.privileged.api

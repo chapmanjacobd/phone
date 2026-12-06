@@ -159,3 +159,7 @@ if command -v adb >/dev/null 2>&1 && adb get-state >/dev/null 2>&1; then
 else
     echo "Tasker: run .github/setup-tasker.sh from the host with USB debugging to import tasker/tasker.xml"
 fi
+
+if [ -d "$repo_root/android/tracked" ]; then
+    echo "Android config: review python3 android/restore.py, then add --apply"
+fi

@@ -1,0 +1,4 @@
+com.android.soundrecorder
+com.miui.mediaeditor
+com.miui.notes
+com.miui.screenrecorder

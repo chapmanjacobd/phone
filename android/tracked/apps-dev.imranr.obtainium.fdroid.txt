@@ -1,0 +1,4 @@
+app.marlboroadvance.mpvex
+com.termux
+com.termux.api
+com.termux.tasker

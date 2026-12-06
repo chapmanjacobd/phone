@@ -1,0 +1,13 @@
+animator_duration_scale	0.0
+app_standby_enabled	1
+auto_time	1
+auto_time_zone	1
+ble_scan_always_enabled	1
+default_install_location	0
+default_restrict_background_data	0
+heads_up_notifications_enabled	0
+network_recommendations_enabled	1
+private_dns_mode	opportunistic
+transition_animation_scale	0.0
+wifi_scan_always_enabled	1
+window_animation_scale	0.0

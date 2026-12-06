@@ -1,0 +1,8 @@
+cn.wps.xiaomi.abroad.lite
+com.android.deskclock
+com.joaomgcd.taskersettings
+com.miui.calculator
+com.miui.compass
+com.miui.weather2
+com.xiaomi.midrop
+com.xiaomi.scanner

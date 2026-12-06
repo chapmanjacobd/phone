@@ -1,0 +1,10 @@
+0	android.app.role.ASSISTANT	com.google.android.googlequicksearchbox
+0	android.app.role.BROWSER	org.mozilla.fennec_fdroid
+0	android.app.role.CALL_SCREENING	spam.blocker
+0	android.app.role.DIALER	com.google.android.dialer
+0	android.app.role.EMERGENCY	com.google.android.apps.safetyhub
+0	android.app.role.HOME	de.mm20.launcher2.release
+0	android.app.role.SMS	com.google.android.apps.messaging
+0	android.app.role.SYSTEM_WELLBEING	com.google.android.apps.wellbeing
+0	android.app.role.WALLET	com.google.android.gms
+999	android.app.role.BROWSER	com.android.chrome
