@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Import Tasker notification spool lines into the SQLite FTS5 archive.
 

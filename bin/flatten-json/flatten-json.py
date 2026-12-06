@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 import argparse
 import json

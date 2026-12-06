@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Find the pip distribution that installed a command or file.
 

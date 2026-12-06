@@ -1,7 +1,7 @@
 #!/bin/sh -e
 
 # from https://gitlab.com/hydrargyrum/attic/
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 # shellcheck enable=
 
 usage () {

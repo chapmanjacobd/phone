@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Helpers shared by the Tasker command-line scripts."""
 

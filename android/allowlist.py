@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Keys and components the Android config snapshot is allowed to track.
 

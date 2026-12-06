@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Shared loading helpers for the Tasker script tests."""
 

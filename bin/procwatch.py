@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["textual>=1.0"]
 # ///
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 """procwatch - process baseline and anomaly dashboard.
 
 procwatch samples /proc, records a per-command baseline in SQLite under the

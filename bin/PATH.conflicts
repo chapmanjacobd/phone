@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["tabulate"]
 # ///
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Report executable name collisions across $PATH.
 

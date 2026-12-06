@@ -1,5 +1,5 @@
 #!/bin/sh -e
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 # shellcheck enable=
 
 if [ -t 1 ]

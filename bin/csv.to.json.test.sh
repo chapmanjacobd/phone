@@ -1,5 +1,5 @@
 #!/bin/sh -eu
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 # shellcheck enable=
 
 cd "$(dirname "$0")"

@@ -1,6 +1,6 @@
 #!/bin/sh -eu
 # https://gitlab.com/hydrargyrum/attic/-/blob/master/cheapthrottle/cheapthrottle
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 # shellcheck enable=
 
 # typical usage: cheapthrottle PID

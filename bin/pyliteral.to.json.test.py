@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 # from https://gitlab.com/hydrargyrum/attic/
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 import datetime
 from decimal import Decimal

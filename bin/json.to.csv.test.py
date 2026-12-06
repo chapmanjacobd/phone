@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 import os
 import subprocess

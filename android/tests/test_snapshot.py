@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 """Tests for the safe Android configuration snapshot."""
 

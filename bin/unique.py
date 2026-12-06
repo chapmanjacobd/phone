@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # from https://gitlab.com/hydrargyrum/attic/
-# SPDX-License-Identifier: WTFPL
+# 0BSD (BSD Zero Clause)
 
 # uniq-unsorted: like uniq(1) but does not require lines to be sorted
 
