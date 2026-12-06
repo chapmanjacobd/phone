@@ -18,6 +18,7 @@ github.com/rhysd/actionlint/cmd/actionlint@latest
 github.com/simeji/jid/cmd/jid@latest
 github.com/sqlc-dev/sqlc/cmd/sqlc@latest
 github.com/sters/go-file-splitter@latest
+github.com/suzuki-shunsuke/pinact/v5/cmd/pinact@latest
 github.com/tdewolff/minify/v2/cmd/minify@latest
 github.com/x-motemen/gore/cmd/gore@latest
 golang.org/x/tools/cmd/deadcode@latest
