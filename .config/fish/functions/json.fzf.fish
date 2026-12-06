@@ -9,7 +9,7 @@
 #
 # Use --raw-output (-r) for jq's raw string output.
 function json.fzf --description "Browse JSON with a live jq filter in fzf."
-    argparse 'r/raw-output' -- $argv
+    argparse r/raw-output -- $argv
     or return 2
 
     set -l jq_opts
