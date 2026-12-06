@@ -17,7 +17,10 @@ run once the baseline is at least ``min_idle_seconds`` old and
 
 Each check that runs is appended to ``screen-off-drain.jsonl`` next to the
 state file, so the ``history`` command can show whether the helper ever finds
-or stops anything.
+or stops anything. The record lists every third-party app in the sample with
+its screen-off estimate, the delta since the previous check, whether it was
+protected, and the action taken (``killed``, ``would-kill``, ``deferred``,
+``below-threshold``, ``protected``, ``new``, or ``kill-failed``).
 
 The helper is meant to be called from Tasker. It prints zero or more
 Tasker-friendly lines and exits quietly when there is nothing to do::
@@ -163,6 +166,35 @@ class Observation:
     packages: dict[int, str]
     media_uids: set[int]
     sampled: bool = True
+
+
+@dataclass(frozen=True)
+class AppDrain:
+    """One third-party app in a check, including the action it received."""
+
+    package: str
+    total_mah: float
+    delta_mah: float | None
+    protected: bool
+    action: str
+
+    def as_record(self) -> dict[str, object]:
+        """Return the JSONL representation of this app."""
+        return {
+            "action": self.action,
+            "delta_mah": self.delta_mah,
+            "package": self.package,
+            "protected": self.protected,
+            "total_mah": self.total_mah,
+        }
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """The events printed for a check and the per-app details behind them."""
+
+    events: tuple[str, ...]
+    apps: tuple[AppDrain, ...]
 
 
 def parse_sections(text: str) -> dict[str, str]:
@@ -455,7 +487,7 @@ def append_log(path: Path, record: dict[str, object]) -> None:
 def check_record(
     state: dict[str, object],
     observation: Observation,
-    events: list[str],
+    result: CheckResult,
     *,
     now: float,
     previous_check: float | None,
@@ -469,10 +501,11 @@ def check_record(
         else _optional_time(state.get("baseline_at"))
     )
     return {
+        "apps": [app.as_record() for app in result.apps],
         "at": now,
         "charging": observation.charging,
         "dry_run": dry_run,
-        "events": events,
+        "events": list(result.events),
         "force": force,
         "screen_off_seconds": observation.screen_off_seconds,
         "window_seconds": (
@@ -662,8 +695,8 @@ def decide(
     killer: Callable[[str], tuple[bool, str]],
     force: bool = False,
     dry_run: bool = False,
-) -> list[str]:
-    """Update tracking state and return events for this poll.
+) -> CheckResult:
+    """Update tracking state and return events and app details for this poll.
 
     Without *force*, the helper only acts while the screen has been off and the
     charger disconnected for at least ``min_idle_seconds``. The first poll of
@@ -676,11 +709,11 @@ def decide(
     """
     if not observation_is_idle(observation) and not force:
         reset_window(state)
-        return []
+        return CheckResult((), ())
 
     if observation.sampled and (not observation.usage or not observation.packages):
         message = error_event(state, now, "incomplete battery usage data")
-        return [message] if message else []
+        return CheckResult((message,) if message else (), ())
 
     protected = allowlist(state) | {
         observation.packages[uid]
@@ -703,9 +736,9 @@ def decide(
     if not force:
         if window_needs_arming(state, observation, now=now, config=config):
             arm_window(state, observation, now=now)
-            return []
+            return CheckResult((), ())
         if not window_is_due(state, now=now, config=config):
-            return []
+            return CheckResult((), ())
         if baseline and (
             sum(current.values()) + config.min_mah < sum(baseline.values())
         ):
@@ -714,12 +747,12 @@ def decide(
             # inflated deltas.
             LOGGER.info("battery counters went backwards; re-arming the window")
             arm_window(state, observation, now=now)
-            return []
+            return CheckResult((), ())
 
     window_start = (
         last_check if last_check is not None else seconds(state.get("baseline_at"))
     )
-    deltas: dict[str, float] = {}
+    deltas: dict[str, float | None] = {}
     next_baseline = dict(current)
     for package, mah in current.items():
         if package in baseline:
@@ -732,29 +765,49 @@ def decide(
             # Counting its cumulative estimate as a delta would force-stop it
             # for drain that started before the window.
             LOGGER.debug("new package %s; seeding its baseline", package)
+            deltas[package] = None
     candidates = [
         (delta, package)
         for package, delta in deltas.items()
-        if delta >= config.min_mah and not is_protected(package, protected)
+        if delta is not None
+        and delta >= config.min_mah
+        and not is_protected(package, protected)
     ]
     candidates.sort(reverse=True)
     selected = candidates[: config.max_kills]
+    selected_packages = {package for _, package in selected}
+
+    actions: dict[str, str] = {}
+    for package, delta in deltas.items():
+        if is_protected(package, protected):
+            actions[package] = "protected"
+        elif delta is None:
+            actions[package] = "new"
+        elif package in selected_packages:
+            continue
+        elif delta >= config.min_mah:
+            actions[package] = "deferred"
+        else:
+            actions[package] = "below-threshold"
 
     events: list[str] = []
     for delta, package in selected:
         detail = format_delta(delta, baseline, window_start, now)
         if dry_run:
+            actions[package] = "would-kill"
             events.append(
                 f"would-kill|{event_field(package)}|screen-off|{event_field(detail)}"
             )
             continue
         ok, message = killer(package)
         if ok:
+            actions[package] = "killed"
             LOGGER.info("stopped %s (%s)", package, detail)
             events.append(
                 f"killed|{event_field(package)}|screen-off|{event_field(detail)}"
             )
         else:
+            actions[package] = "kill-failed"
             LOGGER.warning("could not stop %s: %s", package, message)
             events.append(
                 f"error|{event_field(package)}|kill_failed|{event_field(message)}"
@@ -769,7 +822,23 @@ def decide(
 
     state["baseline"] = next_baseline
     state["last_check_at"] = now
-    return events
+
+    def sort_key(package: str) -> tuple[bool, float, str]:
+        delta = deltas[package]
+        return (delta is None, -(delta or 0.0), package)
+
+    apps = tuple(
+        AppDrain(
+            package=package,
+            total_mah=current[package],
+            delta_mah=deltas[package],
+            protected=is_protected(package, protected),
+            action=actions[package],
+        )
+        for package in sorted(current, key=sort_key)
+        if current[package] > 0
+    )
+    return CheckResult(tuple(events), apps)
 
 
 _DUMPSYS_GUARD = (
@@ -1023,7 +1092,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
                 package, shell=args.shell, timeout=args.shell_timeout
             )
 
-        events = decide(
+        result = decide(
             state,
             observation,
             now=now,
@@ -1042,14 +1111,14 @@ def cmd_poll(args: argparse.Namespace) -> int:
                 check_record(
                     state,
                     observation,
-                    events,
+                    result,
                     now=now,
                     previous_check=previous_check,
                     dry_run=args.dry_run,
                     force=args.force,
                 ),
             )
-    for event in events:
+    for event in result.events:
         print(event)
     return 0
 

@@ -683,9 +683,14 @@ python3 tasker/screen_off_drain.py history 20
 Every executed check appends one JSON line to
 `~/.local/state/tasker/screen-off-drain.jsonl`, and collector failures are
 logged too. A record carries the timestamp, the events that were printed, the
-screen-off duration, the interval between checks, and whether it was a
-dry run. `history` prints the raw JSONL records so you can tell whether the
-helper is actually finding and stopping anything.
+screen-off duration, the interval between checks, and whether it was a dry
+run. Its `apps` list names every third-party app in the sample with the
+screen-off estimate, the delta since the previous check, whether the app was
+protected, and the action taken. Actions are `killed`, `would-kill`,
+`kill-failed`, `deferred` (above the threshold but past `--max-kills`),
+`below-threshold`, `protected` (allowlisted or playing media), and `new` (no
+previous sample yet). `history` prints the raw JSONL records so you can tell
+whether the helper is actually finding and stopping anything.
 
 Use `poll --dry-run --force` to see what would be stopped without stopping
 anything. `--force` skips the timing guards and is refused without `--dry-run`;

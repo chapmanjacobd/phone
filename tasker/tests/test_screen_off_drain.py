@@ -233,6 +233,33 @@ def _observation(
     )
 
 
+def _check(
+    state: dict[str, object],
+    observation: sod.Observation,
+    now: float,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+    config: sod.Configuration | None = None,
+) -> tuple[sod.CheckResult, list[str]]:
+    calls: list[str] = []
+
+    def killer(package: str) -> tuple[bool, str]:
+        calls.append(package)
+        return True, ""
+
+    result = sod.decide(
+        state,
+        observation,
+        now=now,
+        config=config or sod.Configuration(),
+        killer=killer,
+        force=force,
+        dry_run=dry_run,
+    )
+    return result, calls
+
+
 def _killed(
     state: dict[str, object],
     observation: sod.Observation,
@@ -241,22 +268,10 @@ def _killed(
     dry_run: bool = False,
     force: bool = False,
 ) -> tuple[list[str], list[str]]:
-    calls: list[str] = []
-
-    def killer(package: str) -> tuple[bool, str]:
-        calls.append(package)
-        return True, ""
-
-    events = sod.decide(
-        state,
-        observation,
-        now=now,
-        config=sod.Configuration(),
-        killer=killer,
-        force=force,
-        dry_run=dry_run,
+    result, calls = _check(
+        state, observation, now, dry_run=dry_run, force=force
     )
-    return events, calls
+    return list(result.events), calls
 
 
 def test_first_screen_off_poll_records_a_baseline() -> None:
@@ -385,6 +400,104 @@ def test_stops_the_top_third_party_drainer_after_the_window() -> None:
         "com.example.media": 30.0,
     }
     assert state["last_check_at"] == 11_860
+
+
+def test_each_app_reports_its_drain_and_action() -> None:
+    state = sod.new_state()
+    state["allowlist"] = ["com.example.keep"]
+    packages = {
+        10450: "com.example.drain",
+        10451: "com.example.quiet",
+        10452: "com.example.keep",
+        10453: "com.example.playback",
+        10454: "com.example.new",
+    }
+    initial = {uid: package for uid, package in packages.items() if uid != 10454}
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={uid: 0.0 for uid in initial},
+            packages=initial,
+        ),
+        now=10_000,
+    )
+
+    result, calls = _check(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={
+                10450: 12.5,
+                10451: 1.0,
+                10452: 20.0,
+                10453: 20.0,
+                10454: 8.0,
+            },
+            packages=packages,
+            media_uids={10453},
+        ),
+        now=11_860,
+    )
+
+    assert calls == ["com.example.drain"]
+    assert list(result.events) == [
+        "killed|com.example.drain|screen-off|12.5 mAh in 31m"
+    ]
+    apps = {app.package: app for app in result.apps}
+    drain = apps["com.example.drain"]
+    assert (drain.total_mah, drain.delta_mah, drain.protected, drain.action) == (
+        12.5,
+        12.5,
+        False,
+        "killed",
+    )
+    quiet = apps["com.example.quiet"]
+    assert (quiet.total_mah, quiet.delta_mah, quiet.action) == (
+        1.0,
+        1.0,
+        "below-threshold",
+    )
+    assert apps["com.example.keep"].action == "protected"
+    assert apps["com.example.playback"].action == "protected"
+    new = apps["com.example.new"]
+    assert (new.total_mah, new.delta_mah, new.action) == (8.0, None, "new")
+
+
+def test_apps_over_the_kill_limit_are_reported_as_deferred() -> None:
+    state = sod.new_state()
+    packages = {
+        10450: "com.example.first",
+        10451: "com.example.second",
+        10452: "com.example.third",
+    }
+    _killed(
+        state,
+        _observation(
+            screen_off_seconds=0,
+            usage={uid: 0.0 for uid in packages},
+            packages=packages,
+        ),
+        now=10_000,
+    )
+
+    result, calls = _check(
+        state,
+        _observation(
+            screen_off_seconds=1860,
+            usage={10450: 12.0, 10451: 11.0, 10452: 10.0},
+            packages=packages,
+        ),
+        now=11_860,
+        config=sod.Configuration(max_kills=1),
+    )
+
+    assert calls == ["com.example.first"]
+    assert [(app.package, app.action) for app in result.apps] == [
+        ("com.example.first", "killed"),
+        ("com.example.second", "deferred"),
+        ("com.example.third", "deferred"),
+    ]
 
 
 def test_allowlist_and_media_are_never_stopped() -> None:
@@ -606,6 +719,68 @@ package:com.example.app uid:10450
     assert any(
         event.startswith("would-kill|com.example.app|") for event in record["events"]
     )
+
+
+def test_poll_logs_every_app_seen_in_the_sample(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    state_path = tmp_path / "screen-off-drain.json"
+    input_path = tmp_path / "screen-off-drain-input.txt"
+    input_path.write_text(
+        """\
+##POWER
+mWakefulness=Asleep
+mLastSleepTime=1 (600000 ms ago)
+##BATTERY
+AC powered: false
+USB powered: false
+##USAGE
+    UID u0a450: 20
+      (on battery, screen off/doze) cpu=13.0
+    UID u0a451: 2
+      (on battery, screen off/doze) cpu=1.5
+##PLAYERS
+##PKGS
+package:com.example.drain uid:10450
+package:com.example.quiet uid:10451
+""",
+        encoding="utf-8",
+    )
+
+    assert sod.main(
+        [
+            "--state",
+            str(state_path),
+            "poll",
+            "--input",
+            str(input_path),
+            "--force",
+            "--dry-run",
+            "--min-mah",
+            "5",
+            "--now",
+            "10000",
+        ]
+    ) == 0
+    capsys.readouterr()
+
+    record = json.loads(sod.log_path(state_path).read_text(encoding="utf-8"))
+    assert record["apps"] == [
+        {
+            "action": "would-kill",
+            "delta_mah": 13.0,
+            "package": "com.example.drain",
+            "protected": False,
+            "total_mah": 13.0,
+        },
+        {
+            "action": "below-threshold",
+            "delta_mah": 1.5,
+            "package": "com.example.quiet",
+            "protected": False,
+            "total_mah": 1.5,
+        },
+    ]
 
 
 def test_poll_does_not_log_a_check_that_did_not_run(
@@ -1058,7 +1233,7 @@ def test_a_failed_kill_keeps_the_old_baseline_for_a_retry() -> None:
     def failing(package: str) -> tuple[bool, str]:
         return False, "blocked"
 
-    events = sod.decide(
+    result = sod.decide(
         state,
         _observation(
             screen_off_seconds=2860,
@@ -1070,7 +1245,10 @@ def test_a_failed_kill_keeps_the_old_baseline_for_a_retry() -> None:
         killer=failing,
     )
 
-    assert events == ["error|com.example.app|kill_failed|blocked"]
+    assert list(result.events) == ["error|com.example.app|kill_failed|blocked"]
+    assert [(app.package, app.action) for app in result.apps] == [
+        ("com.example.app", "kill-failed")
+    ]
     assert state["baseline"] == {"com.example.app": 0.0}
     assert state["last_check_at"] == 11_860
 
