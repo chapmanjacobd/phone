@@ -1,8 +1,10 @@
 function wipp
-    if test (pwd) = /data/data/com.termux/files/home
-        for func in ~/.config/fish/functions/*.fish
-            fish_indent -w $func
-        end
+    argparse y/yes -- $argv
+
+    # Like cd: an optional directory argument selects the repository to commit.
+    if test (count $argv) -gt 0
+        cd $argv[1]
+        or return
     end
 
     if count $argv >/dev/null
