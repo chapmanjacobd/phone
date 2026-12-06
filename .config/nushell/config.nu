@@ -431,6 +431,13 @@ $env.config = {
             event: { send: menuprevious }
         }
         {
+            name: yank_last_arg
+            modifier: alt
+            keycode: char_.
+            mode: emacs
+            event: { send: executehostcommand cmd: "yank-last-arg" }
+        }
+        {
             name: next_page_menu
             modifier: control
             keycode: char_x
@@ -891,3 +898,94 @@ $env.config = {
         }
     ]
 }
+
+source ~/.config/nushell/zoxide.nu
+source ~/.config/nushell/jalon-git.nu
+
+$env.PROMPT_COMMAND = {|| full-left-prompt }
+
+def add_newline [] {
+    append "" | str join "\n"
+}
+
+def defsave [name] {
+    view source $name | add_newline | save --append ~/.config/nushell/config.nu
+}
+
+def --wrapped winopenall [...argv: string] {
+    for $it in (fd ...$argv) {
+        if ($it | is-not-empty) {
+            print $it
+            cmd.exe /C start $it
+        }
+    }
+}
+
+def scoopinstall [ ...packages:string] {
+    for $package in $packages {
+        let exit_status = (do { scoop install $package } | complete)
+
+        if $exit_status.exit_code == 0 {
+            echo $package | add_newline | save --append ~/.github/scoop_installed.txt
+        }
+    }
+}
+
+def where_any [ query: string ] {
+    where {|row|
+        ($row | transpose key value | any {|cell|
+            (($cell.value | describe) == "string") and ($cell.value | str contains --ignore-case $query)
+        })
+    }
+}
+
+# Extract the last shell word from a command line without running it.
+# xargs does shell-like word splitting, honoring quotes and backslashes.
+def last-shell-word [line: string] {
+    if (which xargs | is-not-empty) and (which printf | is-not-empty) {
+        let split = (do { $line | ^xargs -n1 printf '%s\n' } | complete)
+        if $split.exit_code == 0 and ($split.stdout | is-not-empty) {
+            return ($split.stdout | lines | last)
+        }
+    }
+    $line | str trim | split row --regex '\s+' | last | str trim --char '"' | str trim --char "'"
+}
+
+# Alt+.: insert the last argument of the previous command, repeating to walk
+# further back through history (like bash's yank-last-arg).
+def yank-last-arg [] {
+    let state_path = (
+        ($env.XDG_RUNTIME_DIR? | default $nu.temp-path | path join $"nu-yank-last-arg-($nu.pid).json")
+    )
+    let buf = (commandline)
+    let cursor = (commandline get-cursor)
+    let prev = (if ($state_path | path exists) {
+        try { open --raw $state_path | from json } catch { null }
+    } else {
+        null
+    })
+    let cycling = (
+        $prev != null
+        and ($prev.target | is-not-empty)
+        and $cursor == ($buf | str length)
+        and ($buf | str ends-with $prev.target)
+    )
+    let entries = (history | reverse | get -i command | default [])
+    let start = if $cycling { $prev.hist_index + 1 } else { 0 }
+    mut idx = $start
+    mut arg = ""
+    while $idx < ($entries | length) and ($arg | is-empty) {
+        $arg = (last-shell-word ($entries | get $idx) | default "")
+        if ($arg | is-empty) { $idx = $idx + 1 }
+    }
+    if ($arg | is-empty) { return }
+    if $cycling {
+        let cut = ($buf | str length) - ($prev.target | str length)
+        commandline edit --replace (($buf | str substring 0..<$cut) + $arg)
+    } else {
+        commandline edit --insert $arg
+    }
+    { target: $arg, hist_index: $idx } | to json | save --force $state_path
+}
+
+source "/home/xk/.local/share/cargo/env.nu"
