@@ -1,6 +1,42 @@
 # Nushell Config File
 #
-# version = "0.97.1"
+# version = "0.99.1"
+
+let abbreviations = {
+    "cd..": 'cd ..'
+    ls: 'eza --git --long --header --classify --sort=type --group-directories-first'
+    abbrs: 'code ~/.config/nushell/
+        code --add ~/.config/nushell/config.nu'
+    gp: 'git pull'
+    gs: 'git status'
+    ga: 'git add .'
+    grm: 'git restore'
+    gr: 'git reset'
+    gd: 'git diff; git diff --stat'
+    gds: 'git diff --staged; git diff --staged --stat; git status --untracked-files'
+    wip: 'git reset
+        git add .
+        git --no-pager diff HEAD
+        git --no-pager diff HEAD | grep TODO
+        echo
+        git diff --stat HEAD
+        echo
+        git status'
+    wipp: 'git commit -m wip
+        git pull
+        git push'
+    wipam: 'git amend'
+    gc: 'git commit -m ""'
+    gpu: 'git push'
+    winstart: 'cmd.exe /C start'
+    pg: 'pg_ctl start
+        psql
+        pg_ctl stop'
+    rg: 'rg -i --fixed-strings'
+    gitlog: 'git log --oneline --decorate --all --graph --stat'
+    gits: 'git log -p -S'
+    less: 'less -FSRXc'
+}
 
 # For more information on defining custom themes, see
 # https://www.nushell.sh/book/coloring_and_theming.html
@@ -174,6 +210,14 @@ $env.config = {
 
     error_style: "fancy" # "fancy" or "plain" for screen reader-friendly error messages
 
+    # Whether an error message should be printed if an error of a certain kind is triggered.
+    display_errors: {
+        exit_code: false # assume the external command prints an error message
+        # Core dump errors are always printed, and SIGPIPE never triggers an error.
+        # The setting below controls message printing for termination by all other signals.
+        termination_signal: true
+    }
+
     # datetime_format determines what a datetime rendered in the shell would look like.
     # Behavior without this configuration point will be to "humanize" the datetime display,
     # showing something like "a day ago."
@@ -205,7 +249,7 @@ $env.config = {
         case_sensitive: false # set to true to enable case-sensitive completions
         quick: true    # set this to false to prevent auto-selecting completions when only one remains
         partial: true    # set this to false to prevent partial filling of the prompt
-        algorithm: "prefix"    # prefix or fuzzy
+        algorithm: "fuzzy"    # prefix or fuzzy
         sort: "smart" # "smart" (alphabetical for prefix matching, fuzzy score for fuzzy matching) or "alphabetical"
         external: {
             enable: true # set to false to prevent nushell looking into $env.PATH to find more suggestions, `false` recommended for WSL users as this look up may be very slow
@@ -226,8 +270,7 @@ $env.config = {
         vi_normal: underscore # block, underscore, line, blink_block, blink_underscore, blink_line, inherit to skip setting cursor shape (underscore is the default)
     }
 
-    color_config: $dark_theme # if you want a more interesting theme, you can replace the empty record with `$dark_theme`, `$light_theme` or another custom record
-    use_grid_icons: true
+    color_config: $light_theme # if you want a more interesting theme, you can replace the empty record with `$dark_theme`, `$light_theme` or another custom record
     footer_mode: 25 # always, never, number_of_rows, auto
     float_precision: 2 # the precision for displaying floats in tables
     buffer_editor: null # command that will be used to edit the current line buffer with ctrl+o, if unset fallback to $env.EDITOR and $env.VISUAL
@@ -431,11 +474,14 @@ $env.config = {
             event: { send: menuprevious }
         }
         {
-            name: yank_last_arg
+            name: insert_last_token
             modifier: alt
             keycode: char_.
             mode: emacs
-            event: { send: executehostcommand cmd: "yank-last-arg" }
+            event: [
+                { edit: insertstring value: " !$" }
+                { send: Enter }
+            ]
         }
         {
             name: next_page_menu
@@ -756,7 +802,7 @@ $env.config = {
             modifier: control
             keycode: char_k
             mode: emacs
-            event: { edit: cuttoend }
+            event: { edit: cuttolineend }
         }
         {
             name: cut_line_from_start
