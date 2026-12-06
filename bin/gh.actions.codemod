@@ -1,0 +1,425 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6.0"]
+# ///
+# 0BSD (BSD Zero Clause)
+"""Rewrite softprops/action-gh-release steps to use the gh CLI.
+
+The gh CLI is pre-installed on GitHub-hosted runners, so a `run:` step that
+calls `gh release create` removes a third-party action from the release path.
+This codemod rewrites one step at a time and refuses anything it cannot map
+faithfully, leaving that step untouched with a warning.
+
+Values that contain a `${{ ... }}` expression or a newline are passed through
+an environment variable, never interpolated into the shell command, so the
+rewrite does not introduce a script injection.
+
+By default the codemod prints a unified diff and changes nothing. Pass --write
+(or its alias --fix) to update the files in place. Exit status is 1 when a dry
+run finds changes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import re
+import shlex
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
+ACTION = "softprops/action-gh-release"
+BOOL_TAG = "tag:yaml.org,2002:bool"
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+
+# with: keys this codemod knows how to translate.
+SUPPORTED_INPUTS = {
+    "tag_name",
+    "name",
+    "body",
+    "body_path",
+    "draft",
+    "prerelease",
+    "generate_release_notes",
+    "make_latest",
+    "target_commitish",
+    "files",
+    "token",
+    "repository",
+    "discussion_category_name",
+}
+
+# Suffix for the environment variable that carries an expression or a
+# multiline value to the shell.
+ENV_NAMES = {
+    "tag_name": "TAG",
+    "name": "TITLE",
+    "body": "BODY",
+    "body_path": "BODY_FILE",
+    "target_commitish": "TARGET",
+    "repository": "REPO",
+    "discussion_category_name": "DISCUSSION_CATEGORY",
+}
+
+
+class Unsupported(Exception):
+    """The step cannot be rewritten without changing its behavior."""
+
+
+@dataclass
+class Result:
+    """The rewritten text and any warnings produced while rewriting."""
+
+    text: str
+    warnings: list[str] = field(default_factory=list)
+
+
+def _scalar(node: Node | None) -> str | None:
+    """Return a scalar node's text, or None for any other node."""
+    return node.value if isinstance(node, ScalarNode) else None
+
+
+def _indent(line: str) -> int:
+    """Return the number of leading spaces on a line."""
+    return len(line) - len(line.lstrip(" "))
+
+
+def _terminated(lines: list[str]) -> list[str]:
+    """Return lines that each end with a newline."""
+    return [line if line.endswith("\n") else f"{line}\n" for line in lines]
+
+
+def _block_end(lines: list[str], start: int, indent: int) -> int:
+    """Return the exclusive line index just past a YAML block.
+
+    Blank and comment lines are treated as part of the block until the next
+    line that is dedented to *indent* or less.
+    """
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if not line.strip() or line.lstrip().startswith("#"):
+            end += 1
+            continue
+        if _indent(line) <= indent:
+            break
+        end += 1
+    return end
+
+
+def _steps(root: Node) -> Iterator[MappingNode]:
+    """Yield every step mapping in jobs.<id>.steps."""
+    if not isinstance(root, MappingNode):
+        return
+    for jobs_key, jobs in root.value:
+        if _scalar(jobs_key) != "jobs" or not isinstance(jobs, MappingNode):
+            continue
+        for _, job in jobs.value:
+            if not isinstance(job, MappingNode):
+                continue
+            for key, steps in job.value:
+                if _scalar(key) != "steps" or not isinstance(steps, SequenceNode):
+                    continue
+                for step in steps.value:
+                    if isinstance(step, MappingNode):
+                        yield step
+
+
+def _step_items(step: MappingNode) -> dict[str, tuple[Node, Node]]:
+    """Return a step's keys mapped to their (key, value) nodes."""
+    items: dict[str, tuple[Node, Node]] = {}
+    for key, value in step.value:
+        name = _scalar(key)
+        if name is not None:
+            items[name] = (key, value)
+    return items
+
+
+def _env_value(value: Node, suffix: str, env: dict[str, str]) -> str:
+    """Return a shell word for *value*, routing unsafe values through env."""
+    raw = _scalar(value)
+    if raw is None:
+        raise Unsupported("value is not a scalar")
+    if "\n" in raw or EXPRESSION.search(raw):
+        name = f"GHA_RELEASE_{suffix}"
+        env[name] = raw
+        return f'"${name}"'
+    return shlex.quote(raw)
+
+
+def _bool(value: Node, key: str) -> bool:
+    """Return a literal YAML boolean, rejecting expressions."""
+    if not isinstance(value, ScalarNode) or value.tag != BOOL_TAG:
+        raise Unsupported(f"`{key}` must be a literal true or false")
+    return value.value.lower() == "true"
+
+
+def _release_command(
+    inputs: dict[str, tuple[Node, Node]],
+    env: dict[str, str],
+) -> list[str]:
+    """Build the `gh release create` argument list from `with:` inputs."""
+    unknown = set(inputs) - SUPPORTED_INPUTS
+    if unknown:
+        raise Unsupported(f"unsupported input(s): {', '.join(sorted(unknown))}")
+
+    words: list[str] = []
+
+    tag = inputs.get("tag_name")
+    if tag is None:
+        env["GHA_RELEASE_TAG"] = "${{ github.ref_name }}"
+        words.append('"$GHA_RELEASE_TAG"')
+    else:
+        words.append(_env_value(tag[1], "TAG", env))
+
+    if "name" in inputs:
+        words += ["--title", _env_value(inputs["name"][1], "TITLE", env)]
+    if "body" in inputs:
+        words += ["--notes", _env_value(inputs["body"][1], "BODY", env)]
+    if "body_path" in inputs:
+        words += ["--notes-file", _env_value(inputs["body_path"][1], "BODY_FILE", env)]
+    if "draft" in inputs and _bool(inputs["draft"][1], "draft"):
+        words.append("--draft")
+    if "prerelease" in inputs and _bool(inputs["prerelease"][1], "prerelease"):
+        words.append("--prerelease")
+    if "generate_release_notes" in inputs and _bool(
+        inputs["generate_release_notes"][1], "generate_release_notes"
+    ):
+        words.append("--generate-notes")
+    if "make_latest" in inputs:
+        node = inputs["make_latest"][1]
+        if isinstance(node, ScalarNode) and node.tag == BOOL_TAG:
+            words.append(
+                "--latest" if node.value.lower() == "true" else "--latest=false"
+            )
+        else:
+            raise Unsupported("`make_latest` must be a literal true or false")
+    if "target_commitish" in inputs:
+        words += ["--target", _env_value(inputs["target_commitish"][1], "TARGET", env)]
+    if "repository" in inputs:
+        words += ["--repo", _env_value(inputs["repository"][1], "REPO", env)]
+    if "discussion_category_name" in inputs:
+        words += [
+            "--discussion-category",
+            _env_value(
+                inputs["discussion_category_name"][1], "DISCUSSION_CATEGORY", env
+            ),
+        ]
+    if "files" in inputs:
+        raw = _scalar(inputs["files"][1])
+        if raw is None:
+            raise Unsupported("`files` is not a scalar")
+        if EXPRESSION.search(raw):
+            raise Unsupported("`files` contains an expression")
+        words += raw.split()
+
+    return words
+
+
+def _env_lines(entries: dict[str, str], indent: int) -> list[str]:
+    """Render env mapping entries, using block scalars for multiline values."""
+    pad = " " * indent
+    rendered: list[str] = []
+    for name, value in entries.items():
+        if "\n" in value:
+            rendered.append(f"{pad}{name}: |")
+            body = value.removesuffix("\n")
+            for line in body.split("\n"):
+                rendered.append(f"{pad}  {line}" if line else "")
+        else:
+            rendered.append(f"{pad}{name}: {value}")
+    return rendered
+
+
+def _rewrite_step(
+    step: MappingNode,
+    lines: list[str],
+    filename: str,
+) -> tuple[list[tuple[int, int, list[str]]], list[str]] | None:
+    """Return line edits for one step, or None when the step is not ours."""
+    items = _step_items(step)
+    uses = items.get("uses")
+    if uses is None:
+        return None
+    uses_value = _scalar(uses[1])
+    if uses_value is None or uses_value.split("@", 1)[0] != ACTION:
+        return None
+
+    line_number = uses[0].start_mark.line + 1
+    try:
+        if step.flow_style:
+            raise Unsupported("flow-style step")
+        if "<<" in items:
+            raise Unsupported("uses a YAML merge key")
+
+        with_item = items.get("with")
+        if with_item is None:
+            raise Unsupported("no `with:` block")
+        with_key, with_node = with_item
+        if not isinstance(with_node, MappingNode) or with_node.flow_style:
+            raise Unsupported("`with:` is not a block mapping")
+        inputs = {
+            key: (key_node, value_node)
+            for key_node, value_node in with_node.value
+            if (key := _scalar(key_node)) is not None
+        }
+
+        env_item = items.get("env")
+        env_names: set[str] = set()
+        if env_item is not None:
+            env_node = env_item[1]
+            if not isinstance(env_node, MappingNode) or env_node.flow_style:
+                raise Unsupported("`env:` is not a block mapping")
+            for key_node, _ in env_node.value:
+                name = _scalar(key_node)
+                if name is not None:
+                    env_names.add(name)
+
+        env: dict[str, str] = {}
+        words = _release_command(inputs, env)
+
+        token = inputs.get("token")
+        if token is not None:
+            raw = _scalar(token[1])
+            if raw is None:
+                raise Unsupported("`token` is not a scalar")
+            if "GH_TOKEN" in env_names:
+                raise Unsupported("`env:` already defines GH_TOKEN")
+            env["GH_TOKEN"] = raw
+        elif "GH_TOKEN" not in env_names and "GITHUB_TOKEN" not in env_names:
+            env["GH_TOKEN"] = "${{ github.token }}"
+
+        conflict = set(env) & env_names
+        if conflict:
+            raise Unsupported(f"`env:` already defines {', '.join(sorted(conflict))}")
+
+        uses_line = uses[0].start_mark.line
+        key_column = uses[0].start_mark.column
+        prefix = lines[uses_line][:key_column]
+        script_indent = " " * (key_column + 2)
+        run_block = [
+            f"{prefix}run: |",
+            f"{script_indent}gh release create {' '.join(words)}",
+        ]
+
+        edits: list[tuple[int, int, list[str]]] = [
+            (uses_line, uses_line + 1, _terminated(run_block))
+        ]
+
+        with_start = with_key.start_mark.line
+        with_end = _block_end(lines, with_start, with_key.start_mark.column)
+        edits.append((with_start, with_end, []))
+
+        if env:
+            if env_item is not None:
+                env_key = env_item[0]
+                env_start = env_key.start_mark.line
+                env_end = _block_end(lines, env_start, env_key.start_mark.column)
+                insert_at = env_end
+                while insert_at > env_start + 1 and not lines[insert_at - 1].strip():
+                    insert_at -= 1
+                edits.append(
+                    (
+                        insert_at,
+                        insert_at,
+                        _terminated(_env_lines(env, env_key.start_mark.column + 2)),
+                    )
+                )
+            else:
+                step_end = step.end_mark.line if step.end_mark else len(lines)
+                block = [f"{' ' * key_column}env:"] + _env_lines(env, key_column + 2)
+                edits.append((step_end, step_end, _terminated(block)))
+
+        return edits, []
+    except Unsupported as exc:
+        return [], [f"{filename}:{line_number}: skipped {ACTION}: {exc}"]
+
+
+def rewrite(text: str, filename: str = "<input>") -> Result:
+    """Rewrite matching steps in *text* and return the result."""
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError as exc:
+        return Result(text, [f"{filename}: not valid YAML: {exc}"])
+    if root is None:
+        return Result(text)
+
+    lines = text.splitlines(keepends=True)
+    edits: list[tuple[int, int, list[str]]] = []
+    warnings: list[str] = []
+    for step in _steps(root):
+        outcome = _rewrite_step(step, lines, filename)
+        if outcome is None:
+            continue
+        step_edits, step_warnings = outcome
+        edits += step_edits
+        warnings += step_warnings
+
+    for start, end, replacement in sorted(
+        edits, key=lambda edit: (edit[0], edit[1]), reverse=True
+    ):
+        lines[start:end] = replacement
+    return Result("".join(lines), warnings)
+
+
+def _collect(paths: list[Path]) -> Iterator[Path]:
+    """Yield workflow files from paths, defaulting to .github/workflows."""
+    if not paths:
+        paths = [Path(".github/workflows")]
+    for path in paths:
+        if path.is_dir():
+            files = list(path.rglob("*.yml")) + list(path.rglob("*.yaml"))
+            yield from sorted(files)
+        elif path.is_file():
+            yield path
+        else:
+            print(f"skip {path}: not found", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the codemod."""
+    parser = argparse.ArgumentParser(
+        description=f"Rewrite {ACTION} steps to use the gh CLI.",
+    )
+    parser.add_argument("paths", nargs="*", type=Path, help="files or directories")
+    parser.add_argument(
+        "--write",
+        "--fix",
+        action="store_true",
+        dest="write",
+        help="write changes in place instead of printing a diff (alias: --fix)",
+    )
+    args = parser.parse_args(argv)
+
+    changed = 0
+    for path in _collect(args.paths):
+        original = path.read_text(encoding="utf-8")
+        result = rewrite(original, str(path))
+        for warning in result.warnings:
+            print(warning, file=sys.stderr)
+        if result.text == original:
+            continue
+        changed += 1
+        if args.write:
+            path.write_text(result.text, encoding="utf-8")
+            print(f"rewrote {path}", file=sys.stderr)
+        else:
+            sys.stdout.writelines(
+                difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    result.text.splitlines(keepends=True),
+                    fromfile=str(path),
+                    tofile=str(path),
+                )
+            )
+    return 1 if changed and not args.write else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
