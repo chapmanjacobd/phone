@@ -194,3 +194,4 @@ dmypy.json
 /.config/tasker
 /.appium
 /.github/firefox/tampermonkey.txt
+/.config/jid/history
