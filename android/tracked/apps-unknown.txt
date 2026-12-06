@@ -1,4 +1,3 @@
-cn.wps.xiaomi.abroad.lite
 com.android.deskclock
 com.joaomgcd.taskersettings
 com.miui.calculator
