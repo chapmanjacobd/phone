@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # 0BSD (BSD Zero Clause)
 
-"""pkill with process-age filters that use lb's duration syntax.
+"""pgrep with process-age filters that use lb's duration syntax.
 
-This is a thin wrapper around pgrep/pkill. It adds the filters pkill does not
-have (a maximum age, and the richer `lb -d` interface) and forwards the rest of
-pkill's selection options. The wrapper never selects itself or its ancestors
-unless ancestors are explicitly allowed.
+This is a thin wrapper around pgrep. It adds the filters pgrep does not have
+(a maximum age, and the richer `lb -d` interface) and forwards the rest of
+pgrep's selection options. With no pattern it opens fzf and prints the selected
+PIDs, so it also replaces `ps.fzf`. Use pkill.py to signal the selected PIDs.
+
+The wrapper never selects itself or its ancestors unless ancestors are
+explicitly allowed.
 
 Age syntax follows `lb --duration`/`-d`:
 
@@ -23,10 +26,12 @@ take plain durations (also lb syntax) and are inclusive:
 
 Examples:
 
-  pkill -d+1h -f ffmpeg
-  pkill --max-age 30s --min-age 5s -f 'python .*worker'
-  pkill --uid "$USER" --state S --min-age 1d -f python
-  pkill --dry-run -f yt-dlp
+  pgrep.py -d+1h -f ffmpeg
+  pgrep.py --max-age 30s --min-age 5s -f 'python .*worker'
+  pgrep.py --uid "$USER" --state S --min-age 1d -f python
+  pgrep.py --fzf --min-age 1h
+  pgrep.py -a -f yt-dlp
+  pgrep.py                       # pick PIDs with fzf
 """
 
 from __future__ import annotations
@@ -189,6 +194,14 @@ def process_command(pid: int) -> str:
         return "?"
 
 
+def process_name(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return "?"
+
+
 def has_signal_handler(pid: int, signo: int) -> bool:
     if signo <= 0:
         return False
@@ -224,7 +237,7 @@ def signal_number(value: str) -> int:
 
 
 def short_signal(value: str) -> str | None:
-    """Return the signal part of a pkill-style `-TERM`/`-9` argument."""
+    """Return the signal part of a `-TERM`/`-9` style argument."""
     if not value.startswith("-") or value in {"-", "--"} or value.startswith("--"):
         return None
     body = value[1:]
@@ -327,31 +340,30 @@ def procps_tool(name: str) -> str:
     raise FileNotFoundError(name)
 
 
-def run_fzf() -> list[int] | None:
-    """Pick PIDs interactively. Returns None when fzf is unavailable."""
+def fzf_select(pids: list[int]) -> list[int] | None:
+    """Pick from pids interactively. Returns None when fzf is unavailable."""
     fzf = shutil.which("fzf")
     if not fzf:
         return None
+    if not pids:
+        return []
 
-    listing = subprocess.run(
-        [procps_tool("ps"), "-eo", "pid=,command="],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    listing = "".join(f"{pid}\t{process_command(pid)}\n" for pid in pids)
     result = subprocess.run(
         [
             fzf,
             "--multi",
             "--prompt=Processes> ",
+            "--header=PID\tCOMMAND",
+            "--header-first",
             "--preview",
             (
-                "ps -o pid,ppid,user,%cpu,rss,start,command -p {1}"
+                "ps -ww -o pid,ppid,user,%cpu,rss,start,args -p {1}"
                 " || echo 'Cannot preview {1} because it exited.'"
             ),
             "--preview-window=bottom:4:wrap",
         ],
-        input=listing.stdout,
+        input=listing,
         capture_output=True,
         text=True,
         check=False,
@@ -359,18 +371,18 @@ def run_fzf() -> list[int] | None:
     if result.returncode != 0:
         return []
 
-    pids: list[int] = []
+    selected: list[int] = []
     for line in result.stdout.splitlines():
         try:
-            pids.append(int(line.split(maxsplit=1)[0]))
+            selected.append(int(line.split(maxsplit=1)[0]))
         except (ValueError, IndexError):
             continue
-    return pids
+    return selected
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="pkill",
+        prog="pgrep",
         description=__doc__,
         formatter_class=argparse.RawTextHelpFormatter,
         allow_abbrev=False,
@@ -426,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-O",
         "--older",
         metavar="SECONDS",
-        help="pkill's native older-than filter (plain seconds, unlike -d)",
+        help="pgrep's native older-than filter (plain seconds, unlike -d)",
     )
     selection.add_argument(
         "-p",
@@ -468,25 +480,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="allow ancestor processes to match (the wrapper itself is still excluded)",
     )
 
-    action = parser.add_argument_group("signal and output")
-    action.add_argument(
-        "--signal", default="TERM", metavar="SIG", help="signal to send (default: TERM)"
+    output = parser.add_argument_group("output and handler filtering")
+    output.add_argument(
+        "-a", "--list-full", action="store_true", help="print PID and full command line"
     )
-    action.add_argument("-H", "--require-handler", action="store_true")
-    action.add_argument("-e", "--echo", action="store_true")
-    action.add_argument("-m", "--mrelease", action="store_true")
-    action.add_argument("-q", "--queue", metavar="VALUE")
-    action.add_argument("-c", "--count", action="store_true")
-    action.add_argument(
-        "--dry-run", action="store_true", help="show what would be killed"
+    output.add_argument(
+        "-l", "--list-name", action="store_true", help="print PID and process name"
     )
-    action.add_argument(
+    output.add_argument(
+        "-c", "--count", action="store_true", help="print a count instead of PIDs"
+    )
+    output.add_argument(
+        "-H",
+        "--require-handler",
+        action="store_true",
+        help="match only processes with a handler for --signal",
+    )
+    output.add_argument(
+        "--signal",
+        default="TERM",
+        metavar="SIG",
+        help="signal used by --require-handler (default: TERM)",
+    )
+    output.add_argument(
         "--fzf",
         action="store_true",
-        help="choose PIDs interactively with fzf\n"
+        help="choose from the filtered PIDs with fzf\n"
         "(default when there is no pattern, no pid, and a terminal)",
     )
-    action.add_argument(
+    output.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
 
@@ -578,6 +600,7 @@ def selection_filters_present(args: argparse.Namespace) -> bool:
             args.ns,
             args.nslist,
             args.env,
+            args.require_handler,
             args.patterns,
         )
     )
@@ -595,25 +618,17 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         parser.error(str(error))
 
-    if args.fzf:
-        if selection_filters_present(args):
-            parser.error(
-                "--fzf cannot be combined with a pattern or process selection filters"
-            )
-    elif not args.patterns and not args.pid and not args.pidfile:
-        if selection_filters_present(args):
+    interactive = args.fzf
+    if not args.patterns and not selection_filters_present(args):
+        if args.count:
             parser.error("provide a pattern, --pid, or --pidfile")
-        if not (sys.stdin.isatty() and not args.count and not args.dry_run):
+        if interactive or sys.stdin.isatty():
+            interactive = True
+        else:
             parser.error("provide a pattern, --pid, or --pidfile")
-        args.fzf = True
 
-    if args.fzf:
-        selected = run_fzf()
-        if selected is None:
-            parser.error("fzf is not installed")
-        if not selected:
-            return 1
-        args.pid = [str(pid) for pid in selected]
+    if interactive and not sys.stdin.isatty():
+        parser.error("--fzf requires a terminal")
 
     pgrep_command = build_pgrep_command(args, parser)
     result = subprocess.run(pgrep_command, capture_output=True, text=True, check=False)
@@ -651,32 +666,26 @@ def main(argv: list[str] | None = None) -> int:
         filtered.append(pid)
     pids = filtered
 
+    if interactive:
+        selected = fzf_select(pids)
+        if selected is None:
+            parser.error("fzf is not installed")
+        pids = selected
+
     if args.count:
         print(len(pids))
         return 0 if pids else 1
 
-    if args.dry_run:
+    if args.list_full:
         for pid in pids:
-            age = process_age(pid)
-            age_text = f"{age:.0f}s" if age is not None else "?"
-            print(f"{pid}\t{age_text}\t{process_command(pid)}")
-        return 0 if pids else 1
-
-    if not pids:
-        return 1
-
-    pkill_command = [procps_tool("pkill"), "--signal", args.signal]
-    if args.ignore_ancestors:
-        pkill_command.append("-A")
-    if args.echo:
-        pkill_command.append("-e")
-    if args.mrelease:
-        pkill_command.append("-m")
-    if args.queue is not None:
-        pkill_command.extend(["-q", args.queue])
-    pkill_command.extend(["-p", ",".join(map(str, pids)), ".*"])
-
-    return subprocess.run(pkill_command, check=False).returncode
+            print(f"{pid} {process_command(pid)}")
+    elif args.list_name:
+        for pid in pids:
+            print(f"{pid} {process_name(pid)}")
+    else:
+        for pid in pids:
+            print(pid)
+    return 0 if pids else 1
 
 
 if __name__ == "__main__":

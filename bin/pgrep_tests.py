@@ -1,7 +1,7 @@
 #!/usr/bin/env pytest
 # 0BSD (BSD Zero Clause)
 
-"""Tests for pkill.py."""
+"""Tests for pgrep.py."""
 
 import os
 import subprocess
@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-import pkill
+import pgrep
 
 os.chdir(Path(__file__).parent)
 
-SCRIPT = Path(__file__).with_name("pkill.py")
+SCRIPT = Path(__file__).with_name("pgrep.py")
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -58,13 +58,13 @@ def stop(proc: subprocess.Popen[bytes]) -> None:
     ],
 )
 def test_human_to_seconds(human: str, seconds: float) -> None:
-    assert pkill.human_to_seconds(human) == pytest.approx(seconds)
+    assert pgrep.human_to_seconds(human) == pytest.approx(seconds)
 
 
 @pytest.mark.parametrize("bad", ["", "forever", "h", "5 fortnights", "5x"])
 def test_human_to_seconds_invalid(bad: str) -> None:
     with pytest.raises(ValueError):
-        pkill.human_to_seconds(bad)
+        pgrep.human_to_seconds(bad)
 
 
 @pytest.mark.parametrize(
@@ -106,15 +106,46 @@ def test_age_matches(
     maximums: list[str],
     expected: bool,
 ) -> None:
-    assert pkill.age_matches(age, durations, minimums, maximums) is expected
+    assert pgrep.age_matches(age, durations, minimums, maximums) is expected
 
 
 def test_process_age_of_fresh_process() -> None:
     proc = start_sleep()
     try:
-        age = pkill.process_age(proc.pid)
+        age = pgrep.process_age(proc.pid)
         assert age is not None
         assert 0 <= age < 5
+    finally:
+        stop(proc)
+
+
+def test_default_output_is_pids() -> None:
+    proc = start_sleep()
+    try:
+        result = run("--pid", str(proc.pid))
+        assert result.returncode == 0
+        assert result.stdout.strip() == str(proc.pid)
+    finally:
+        stop(proc)
+
+
+def test_list_full_includes_command() -> None:
+    proc = start_sleep()
+    try:
+        result = run("-a", "--pid", str(proc.pid))
+        assert result.returncode == 0
+        assert result.stdout.startswith(f"{proc.pid} ")
+        assert "sleep 60" in result.stdout
+    finally:
+        stop(proc)
+
+
+def test_list_name_includes_name() -> None:
+    proc = start_sleep()
+    try:
+        result = run("-l", "--pid", str(proc.pid))
+        assert result.returncode == 0
+        assert result.stdout.strip() == f"{proc.pid} sleep"
     finally:
         stop(proc)
 
@@ -136,11 +167,11 @@ def test_count_respects_age_filters() -> None:
 def test_duration_flag_matches_lb_interface() -> None:
     proc = start_sleep()
     try:
-        young = run("--dry-run", "--pid", str(proc.pid), "-d-5")
+        young = run("--pid", str(proc.pid), "-d-5")
         assert young.returncode == 0
         assert str(proc.pid) in young.stdout
 
-        old = run("--dry-run", "--pid", str(proc.pid), "-d+1h")
+        old = run("--pid", str(proc.pid), "-d+1h")
         assert old.returncode == 1
         assert str(proc.pid) not in old.stdout
     finally:
@@ -150,50 +181,45 @@ def test_duration_flag_matches_lb_interface() -> None:
 def test_started_within_and_before_aliases() -> None:
     proc = start_sleep()
     try:
-        within = run("--dry-run", "--pid", str(proc.pid), "--started-within", "1h")
+        within = run("--pid", str(proc.pid), "--started-within", "1h")
         assert within.returncode == 0
         assert str(proc.pid) in within.stdout
 
-        before = run("--dry-run", "--pid", str(proc.pid), "--started-before", "1h")
+        before = run("--pid", str(proc.pid), "--started-before", "1h")
         assert before.returncode == 1
         assert str(proc.pid) not in before.stdout
     finally:
         stop(proc)
 
 
-def test_signal_short_option_is_accepted() -> None:
+def test_fzf_select_returns_selected_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_fzf = tmp_path / "fzf"
+    fake_fzf.write_text("#!/bin/sh\nhead -n1\n", encoding="utf-8")
+    fake_fzf.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
     proc = start_sleep()
     try:
-        result = run("--dry-run", "--pid", str(proc.pid), "-9")
-        assert result.returncode == 0
-        assert str(proc.pid) in result.stdout
-    finally:
-        stop(proc)
-
-
-def test_kills_only_the_selected_process() -> None:
-    proc = start_sleep()
-    try:
-        result = run("--pid", str(proc.pid), "--max-age", "1h")
-        assert result.returncode == 0
-        assert proc.wait(timeout=5) == -15  # SIGTERM
+        assert pgrep.fzf_select([proc.pid]) == [proc.pid]
     finally:
         stop(proc)
 
 
 def test_never_matches_its_own_process() -> None:
-    token = f"pkill-self-{uuid.uuid4().hex}"
+    token = f"pgrep-self-{uuid.uuid4().hex}"
     # --allow-ancestors lets pgrep see this script's own parent process. The
     # script's command line contains the token, so only the explicit self
     # exclusion keeps it out of the result.
-    result = run("--dry-run", "--allow-ancestors", "-f", token)
+    result = run("--allow-ancestors", "-f", token)
     assert result.returncode == 1
     assert result.stdout == ""
 
 
 def test_ignores_ancestor_processes_by_default() -> None:
-    token = f"pkill-ancestor-{uuid.uuid4().hex}"
-    inner = f"{sys.executable} {SCRIPT} --dry-run -f {token}"
+    token = f"pgrep-ancestor-{uuid.uuid4().hex}"
+    inner = f"{sys.executable} {SCRIPT} -f {token}"
     result = subprocess.run(
         ["sh", "-c", f"{inner}; true"],
         capture_output=True,
@@ -203,7 +229,7 @@ def test_ignores_ancestor_processes_by_default() -> None:
     assert result.returncode == 0
     assert result.stdout == ""
 
-    inner = f"{sys.executable} {SCRIPT} --dry-run --allow-ancestors -f {token}"
+    inner = f"{sys.executable} {SCRIPT} --allow-ancestors -f {token}"
     result = subprocess.run(
         ["sh", "-c", f"{inner}; true"],
         capture_output=True,

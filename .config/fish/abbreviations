@@ -472,6 +472,13 @@ abbr -a -- allpct servers.ssh.interactive
 abbr -a -- diff-pairwise pairwise.diff
 abbr -a -- wipd wip.diff
 abbr -a -- to_fgb vector.to.flatgeobuf
+abbr -a -- eval-shuf file.eval.shuf
+abbr -a -- processes.fzf pgrep.py
+abbr -a -- ps.fzf pgrep.py
+abbr -a -- pick_window windows.fzf
+abbr -a -- maxmem10b run.b.mem10G
+abbr -a -- maxmem10 run.mem10G
+abbr -a -- system-run run.mem4G
 abbr -a -- ffmpeg_progress progress.ffmpeg
 abbr -a -- avg_size files.size.avg
 abbr -a -- eachpc servers.ssh.each
