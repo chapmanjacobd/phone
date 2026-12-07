@@ -130,6 +130,7 @@ def test_capture_writes_every_tracked_file(snap) -> None:
         "@@SNAPSHOT SETTINGS_SECURE",
         "sysui_qs_tiles=wifi,cell",
         "@@SNAPSHOT SETTINGS_GLOBAL",
+        "cached_apps_freezer=disabled",
         "private_dns_mode=opportunistic",
         "@@SNAPSHOT ROLES",
         "0\tandroid.app.role.SMS\tcom.google.android.apps.messaging",
@@ -156,4 +157,8 @@ def test_capture_writes_every_tracked_file(snap) -> None:
         == "com.android.virtualization.terminal\n"
     )
     assert files["settings-system.tsv"] == "font_scale\t1.1\n"
+    assert files["settings-global.tsv"] == (
+        "cached_apps_freezer\tdisabled\n"
+        "private_dns_mode\topportunistic\n"
+    )
     assert files["quick-settings-tiles.txt"] == "wifi\ncell\n"

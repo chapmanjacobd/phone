@@ -97,6 +97,12 @@ adb shell cmd notification allow_listener \
 adb shell settings put global heads_up_notifications_enabled 0
 adb shell settings put system power_center_wakeup_notification 0
 
+# Android's cached-app freezer can freeze Termux:API, so API commands hang
+# until the app is unfrozen. Disable it globally; this is a system-wide switch,
+# not a per-app exemption. See termux/termux-api#638 and
+# tasker/README.md#cached-app-freezer.
+adb shell settings put global cached_apps_freezer disabled
+
 # The settings above cannot stop an app that takes its own full wake lock with
 # ACQUIRE_CAUSES_WAKEUP. Meetup's Braze push SDK does this for marketing
 # notifications, and MIUI honours the wake lock even though the app lacks

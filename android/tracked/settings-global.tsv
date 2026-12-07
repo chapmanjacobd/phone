@@ -3,6 +3,7 @@ app_standby_enabled	1
 auto_time	1
 auto_time_zone	1
 ble_scan_always_enabled	1
+cached_apps_freezer	disabled
 default_install_location	0
 default_restrict_background_data	0
 heads_up_notifications_enabled	0

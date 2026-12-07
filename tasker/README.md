@@ -358,6 +358,34 @@ The policy log is `~/.local/state/tasker/app-wake-locks.jsonl`. A notification
 channel set to Low or Minimum also stops Braze from waking the screen, but that
 silences the notification.
 
+## Cached app freezer
+
+Android 11+ freezes cached app processes. A frozen Termux:API process does not
+receive the intent that starts a `termux-*` command until Android unfreezes it,
+so the command hangs. `.github/setup-tasker.sh` disables the freezer globally:
+
+```sh
+adb shell settings put global cached_apps_freezer disabled
+```
+
+This is a device-wide switch, not an exemption for Termux:API. Android accepts
+`enabled`, `disabled`, and `device_default`; `device_default` leaves the choice
+to the system. The behavior and caveats are documented in
+[termux/termux-api#638](https://github.com/termux/termux-api/issues/638#issuecomment-1813233924).
+`android/restore.py` replays the same value from
+`android/tracked/settings-global.tsv`. To undo it:
+
+```sh
+adb shell settings delete global cached_apps_freezer
+```
+
+Inspect the setting and the effective state:
+
+```sh
+adb shell settings get global cached_apps_freezer
+adb shell dumpsys activity | grep use_freezer=
+```
+
 ## Sunrise Google Home
 
 The tracked config contains:
@@ -1015,8 +1043,9 @@ task can restore the 80% cap but cannot replay the full charge. Move
   it grants Tasker's restricted permissions, installs the `Tasker Settings`
   helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
   starts Shizuku for the screen-off drain, applies the notification
-  screen-wake settings and limits app wake locks that bypass them, and imports
-  the tracked project or adds missing profiles and tasks. The add-missing path
+  screen-wake settings, limits app wake locks that bypass them, disables the
+  cached app freezer, and imports the tracked project or adds missing profiles
+  and tasks. The add-missing path
   runs over SSH because it reads the Termux-private backup; without SSH the
   helper imports the whole project over adb instead.
 

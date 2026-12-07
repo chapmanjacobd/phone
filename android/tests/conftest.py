@@ -57,7 +57,10 @@ def tracked_dir(tmp_path: Path) -> Path:
             "com.android.inputmethod.latin.LatinIME\n"
             "sysui_qs_tiles\twifi,cell,custom(com.foo/.Tile)\n"
         ),
-        "settings-global.tsv": "private_dns_mode\topportunistic\n",
+        "settings-global.tsv": (
+            "cached_apps_freezer\tdisabled\n"
+            "private_dns_mode\topportunistic\n"
+        ),
         "roles.tsv": (
             "0\tandroid.app.role.SMS\tcom.google.android.apps.messaging\n"
             "999\tandroid.app.role.BROWSER\tcom.android.chrome\n"

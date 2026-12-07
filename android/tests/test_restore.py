@@ -26,6 +26,7 @@ def test_plan_contains_expected_commands(restore, tracked_dir: Path) -> None:
     )
     assert "settings put system font_scale 1.1" in plan
     assert "settings put system time_12_24 24" in plan
+    assert "settings put global cached_apps_freezer disabled" in plan
     assert "settings put global private_dns_mode opportunistic" in plan
     assert "settings put secure accessibility_enabled 1" in plan
     assert (

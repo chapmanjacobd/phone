@@ -27,8 +27,8 @@ Tasker profiles and tasks are tracked in
 tokens. See [tasker/README.md](../tasker/README.md) for the capture, restore,
 and import workflow. After you enable USB debugging on the phone, run this from
 the host to grant Tasker's restricted permissions, install the Tasker Settings
-helper, start Shizuku, disable notification and app screen wakes, and import the
-tracked project:
+helper, start Shizuku, disable notification and app screen wakes, disable the
+cached app freezer, and import the tracked project:
 
 ```sh
 bash .github/setup-tasker.sh

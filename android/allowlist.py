@@ -83,6 +83,7 @@ SETTINGS: dict[str, tuple[str, ...]] = {
         "auto_time",
         "auto_time_zone",
         "ble_scan_always_enabled",
+        "cached_apps_freezer",
         "default_install_location",
         "default_restrict_background_data",
         "heads_up_notifications_enabled",
