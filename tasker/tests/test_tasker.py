@@ -1123,9 +1123,11 @@ def test_adb_stay_awake_profiles_and_tasks() -> None:
     assert nightly.findtext("mid0") == "88"
     window = nightly.find("Time[@sr='con0']")
     assert window is not None
+    # The off window covers the whole night so a Tasker start after 23:59
+    # still clears stay-awake instead of leaving it armed until 07:00.
     assert tuple(
         window.findtext(part) for part in ("fh", "fm", "th", "tm")
-    ) == ("23", "0", "23", "59")
+    ) == ("23", "0", "6", "59")
 
     for name, value in (
         ("ADB Stay Awake On", "15"),
@@ -1262,7 +1264,7 @@ def test_nightly_basicsync_restarts_in_auto_mode_when_battery_is_above_half() ->
     battery = profile.find("State[@sr='con0']")
     time = profile.find("Time[@sr='con1']")
     task = _named(root, "Task", "BasicSync Restart")
-    actions = task.findall("Action")
+    actions = _actions_in_order(task)
 
     assert battery is not None
     assert battery.findtext("code") == "140"
@@ -1271,13 +1273,27 @@ def test_nightly_basicsync_restarts_in_auto_mode_when_battery_is_above_half() ->
     assert time is not None
     assert time.findtext("fh") == "3"
     assert time.findtext("fm") == "0"
-    assert [action.findtext("code") for action in actions] == ["877", "30", "877"]
-    assert actions[0].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.STOP"
-    assert actions[1].find("Int[@sr='arg1']").get("val") == "15"
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "547",
+        "877",
+        "30",
+        "877",
+        "38",
+    ]
+    guard = actions[0].find("ConditionList/Condition")
+    assert guard is not None
+    assert guard.findtext("lhs") == "%BASICSYNC_DATE"
+    assert guard.findtext("op") == "1"
+    assert guard.findtext("rhs") == "%DATE"
+    assert actions[1].findtext("Str[@sr='arg0']") == "%BASICSYNC_DATE"
+    assert actions[1].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[2].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.STOP"
+    assert actions[3].find("Int[@sr='arg1']").get("val") == "15"
     assert (
-        actions[2].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.AUTO_MODE"
+        actions[4].findtext("Str[@sr='arg0']") == "com.chiller3.basicsync.AUTO_MODE"
     )
-    for action in (actions[0], actions[2]):
+    for action in (actions[2], actions[4]):
         assert action.findtext("Str[@sr='arg7']") == "com.chiller3.basicsync"
         assert action.find("Int[@sr='arg9']").get("val") == "0"
 
@@ -1634,9 +1650,11 @@ def test_quiet_timer_scheduled_profile_owns_the_night_window() -> None:
     assert scheduled.findtext("flags") == "11"
 
     on = _actions_in_order(tasks["Quiet Timer Scheduled On"])
-    assert [action.findtext("code") for action in on] == ["307", "130"]
-    assert on[0].find("Int[@sr='arg0']").get("val") == "5"
-    assert on[1].findtext("Str[@sr='arg0']") == "Quiet Timer Enable"
+    assert [action.findtext("code") for action in on] == ["547", "307", "130"]
+    assert on[0].findtext("Str[@sr='arg0']") == "%QUIET_SCHEDULED"
+    assert on[0].findtext("Str[@sr='arg1']") == "1"
+    assert on[1].find("Int[@sr='arg0']").get("val") == "5"
+    assert on[2].findtext("Str[@sr='arg0']") == "Quiet Timer Enable"
 
     assert "Quiet Hours Start" not in profiles
     assert "Quiet Hours" not in tasks
@@ -1697,6 +1715,7 @@ def test_quiet_timer_disables_silent_and_dnd_at_nine_thirty() -> None:
         "137",
         "312",
         "310",
+        "549",
     ]
     assert {
         action.findtext("Str[@sr='arg1']")
@@ -1709,6 +1728,7 @@ def test_quiet_timer_disables_silent_and_dnd_at_nine_thirty() -> None:
     }
     assert disable[3].find("Int[@sr='arg0']").get("val") == "2"
     assert disable[4].find("Int[@sr='arg0']").get("val") == "0"
+    assert disable[5].findtext("Str[@sr='arg0']") == "%QUIET_SCHEDULED"
 
     for name in (
         "Quiet Timer Default",
@@ -1952,6 +1972,7 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ),
         ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
         ("Screen-off Drain", ("Screen-off Drain Poll",)),
+        ("Schedule Reconcile Tick", ("Schedule Reconcile",)),
         ("Reboot Every 3 Days", ("Reboot If Due",)),
         ("Tailnet Watchdog", ("Tailnet Watchdog Check",)),
     ],
@@ -2020,12 +2041,145 @@ def test_notification_import_runs_at_three_ten() -> None:
     assert (window.findtext("th"), window.findtext("tm")) == ("3", "12")
     assert profile.findtext("mid0") == "75"
 
-    action = task.find("Action")
-    assert action is not None
-    assert action.findtext("code") == "1256900802"
-    assert action.findtext("Bundle/Vals/com.termux.execute.arguments") == (
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "547",
+        "1256900802",
+        "38",
+    ]
+    guard = actions[0].find("ConditionList/Condition")
+    assert guard is not None
+    assert guard.findtext("lhs") == "%NOTIF_IMPORT_DATE"
+    assert guard.findtext("op") == "1"
+    assert guard.findtext("rhs") == "%DATE"
+    assert actions[1].findtext("Str[@sr='arg0']") == "%NOTIF_IMPORT_DATE"
+    assert actions[1].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[2].findtext("Bundle/Vals/com.termux.execute.arguments") == (
         "-c 'notif import'"
     )
+
+
+def test_night_airplane_marks_ownership_for_reconcile() -> None:
+    root = _tracked_root()
+
+    on = _actions_in_order(_named(root, "Task", "Night Charge Airplane On"))
+    assert [action.findtext("code") for action in on] == ["547", "333"]
+    assert on[0].findtext("Str[@sr='arg0']") == "%NIGHT_AIRPLANE"
+    assert on[0].findtext("Str[@sr='arg1']") == "1"
+    assert on[1].find("Int[@sr='arg0']").get("val") == "1"
+
+    off = _actions_in_order(_named(root, "Task", "Night Charge Airplane Off"))
+    assert [action.findtext("code") for action in off] == ["333", "549"]
+    assert off[0].find("Int[@sr='arg0']").get("val") == "0"
+    assert off[1].findtext("Str[@sr='arg0']") == "%NIGHT_AIRPLANE"
+
+
+def test_schedule_reconcile_catches_up_missed_transitions() -> None:
+    root = _tracked_root()
+    profiles = _by_name(root, "Profile")
+    task = _named(root, "Task", "Schedule Reconcile")
+
+    start = profiles["Schedule Reconcile Start"]
+    assert start.findtext("flags") == "11"
+    assert start.findtext("mid0") == "9912"
+    event = start.find("Event[@sr='con0']")
+    assert event is not None
+    assert event.findtext("code") == "307"
+
+    tick = profiles["Schedule Reconcile Tick"]
+    assert tick.findtext("flags") == "11"
+    assert tick.findtext("mid0") == "9912"
+    window = tick.find("Time[@sr='con0']")
+    assert window is not None
+    assert (
+        window.findtext("fh"),
+        window.findtext("fm"),
+        window.findtext("rep"),
+        window.findtext("repval"),
+        window.findtext("th"),
+        window.findtext("tm"),
+    ) == ("0", "0", "2", "15", "23", "59")
+
+    assert task.findtext("showinnot") == "false"
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "130",
+        "38",
+        "37",
+        "130",
+        "38",
+        "37",
+        "130",
+        "38",
+        "37",
+        "130",
+        "547",
+        "38",
+        "37",
+        "130",
+        "38",
+        "37",
+        "130",
+        "38",
+    ]
+
+    def condition(action_index: int, condition_index: int = 0) -> ET.Element:
+        element = actions[action_index].find(
+            f"ConditionList/Condition[@sr='c{condition_index}']"
+        )
+        assert element is not None
+        return element
+
+    assert condition(0).findtext("lhs") == "%NIGHT_AIRPLANE"
+    assert condition(0).findtext("op") == "0"
+    assert condition(0).findtext("rhs") == "1"
+    assert condition(0, 1).findtext("lhs") == "%TIME"
+    assert condition(0, 1).findtext("op") == "7"
+    assert condition(0, 1).findtext("rhs") == "5.99"
+    assert actions[1].findtext("Str[@sr='arg0']") == "Night Charge Airplane Off"
+
+    assert condition(3).findtext("lhs") == "%QUIET_SCHEDULED"
+    assert condition(3).findtext("op") == "0"
+    assert condition(3).findtext("rhs") == "1"
+    assert condition(3, 1).findtext("lhs") == "%TIME"
+    assert condition(3, 1).findtext("op") == "7"
+    assert condition(3, 1).findtext("rhs") == "9.29"
+    assert actions[4].findtext("Str[@sr='arg0']") == "Quiet Timer Disable"
+
+    assert condition(6).findtext("lhs") == "%TIME"
+    assert condition(6).findtext("op") == "7"
+    assert condition(6).findtext("rhs") == "6.99"
+    assert actions[7].findtext("Str[@sr='arg0']") == "Morning Restore"
+
+    assert condition(9).findtext("lhs") == "%TIME"
+    assert condition(9).findtext("op") == "7"
+    assert condition(9).findtext("rhs") == "9.99"
+    assert condition(9, 1).findtext("lhs") == "%BRIGHTNESS_DATE"
+    assert condition(9, 1).findtext("op") == "1"
+    assert condition(9, 1).findtext("rhs") == "%DATE"
+    assert actions[10].findtext("Str[@sr='arg0']") == "Late Morning Brightness"
+    assert actions[11].findtext("Str[@sr='arg0']") == "%BRIGHTNESS_DATE"
+    assert actions[11].findtext("Str[@sr='arg1']") == "%DATE"
+
+    assert condition(13).findtext("lhs") == "%TIME"
+    assert condition(13).findtext("op") == "7"
+    assert condition(13).findtext("rhs") == "3.12"
+    assert actions[14].findtext("Str[@sr='arg0']") == "Notification Import"
+
+    assert condition(16).findtext("lhs") == "%TIME"
+    assert condition(16).findtext("op") == "7"
+    assert condition(16).findtext("rhs") == "3.02"
+    assert condition(16, 1).findtext("lhs") == "%BATT"
+    assert condition(16, 1).findtext("op") == "7"
+    assert condition(16, 1).findtext("rhs") == "50"
+    assert actions[17].findtext("Str[@sr='arg0']") == "BasicSync Restart"
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert {"9911", "9912"} <= set(project.findtext("pids", "").split(","))
+    assert "9912" in project.findtext("tids", "").split(",")
 
 
 def test_reboot_if_due_checks_uptime_at_five_and_requests_a_restart() -> None:

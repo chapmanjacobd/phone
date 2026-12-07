@@ -159,8 +159,8 @@ Tasker automations are hidden from the Running Tasks notification by default:
 profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
 morning restore and brightness resets, ADB stay awake, Sunrise Google Home,
-Tailscale on boot, the tailnet watchdog, the every-3-days reboot, and the
-screen-off drain work.
+Tailscale on boot, the tailnet watchdog, the every-3-days reboot, the
+schedule reconcile profiles and task, and the screen-off drain work.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
@@ -239,7 +239,7 @@ The tracked config contains:
 
 - Profile `ADB Stay Awake` (USB debugging on, 07:00-22:59)
 - Profile `ADB Wi-Fi Stay Awake` (wireless debugging on, 07:00-22:59)
-- Profile `ADB Stay Awake Off` (23:00-23:59)
+- Profile `ADB Stay Awake Off` (23:00-06:59)
 - Task `ADB Stay Awake On` (sets `stay_on_while_plugged_in` to 15)
 - Task `ADB Stay Awake Off` (sets `stay_on_while_plugged_in` to 0)
 
@@ -247,8 +247,10 @@ While `global adb_enabled` or `global adb_wifi_enabled` is 1 during the day,
 the phone keeps the screen on while it is plugged in. The flag does not wake a
 sleeping screen by itself. At 23:00 the off profile clears it for the night,
 and the 07:00 time window re-arms it the next morning if ADB is still enabled.
-Turning ADB off during the day does not clear the flag early; the nightly
-profile owns the reset.
+The off profile covers the whole night rather than only 23:00-23:59, so a
+Tasker start at 00:30 still clears the flag instead of leaving it armed until
+the morning. Turning ADB off during the day does not clear the flag early; the
+nightly profile owns the reset.
 
 The tasks use Tasker's `Custom Setting` action with the global setting, so they
 do not need Termux, `rish`, or Shizuku. `.github/setup-tasker.sh` grants
@@ -388,11 +390,16 @@ adb shell am broadcast -a com.chapmanjacobd.phone.SUNRISE_TEST
 The tracked config contains:
 
 - Profile `Night Charge Airplane` (23:00-06:00 while charging)
-- Task `Night Charge Airplane On` (Airplane Mode on)
-- Task `Night Charge Airplane Off` (Airplane Mode off)
+- Task `Night Charge Airplane On` (sets `%NIGHT_AIRPLANE`, then Airplane Mode on)
+- Task `Night Charge Airplane Off` (Airplane Mode off, then clears `%NIGHT_AIRPLANE`)
 - Manual `Intent Received` triggers for testing:
   - `com.chapmanjacobd.phone.AIRPLANE_ON`
   - `com.chapmanjacobd.phone.AIRPLANE_OFF`
+
+`%NIGHT_AIRPLANE` records that Tasker, not the user, enabled airplane mode.
+If the 06:00 profile exit is missed, the [reconcile task](#missed-transition-reconciliation)
+turns airplane mode off at the next Tasker start or 15-minute tick. A manual
+airplane-mode toggle during the day does not set the marker and is left alone.
 
 Backup and full-restore triggers use random UUID actions from
 `tasker/secrets.json`. Use `tasker.py` to fire them instead of typing an action
@@ -414,15 +421,16 @@ The tracked config contains:
 - Profile `Quiet Timer Morning` (09:30-09:32 daily)
 - Profile `Quiet Timer Scheduled` (22:20-09:30 daily; sets media volume to 5,
   enables DND at 22:20, and runs `Quiet Timer Disable` at 09:30)
-- Task `Quiet Timer Scheduled On` (sets media volume to 5, then runs
-  `Quiet Timer Enable`)
+- Task `Quiet Timer Scheduled On` (sets `%QUIET_SCHEDULED`, sets media volume to
+  5, then runs `Quiet Timer Enable`)
 - Task `Quiet Timer On` (skips the prompt in the scheduled window, otherwise
   starts the fallback timer and prompts)
 - Task `Quiet Timer Prompt` (list of durations)
 - Task `Quiet Timer Start` (wait, then turn quiet mode off)
 - Task `Quiet Timer Default` (wait 24h, then turn quiet mode off)
 - Task `Quiet Timer Cancel` (stops the prompt and pending timers)
-- Task `Quiet Timer Disable` (turns off silent mode and DND)
+- Task `Quiet Timer Disable` (turns off silent mode and DND, clears
+  `%QUIET_SCHEDULED`)
 - Task `Quiet Timer Enable` (turns on DND, which arms the timer through the
   DND profile)
 - Manual `Intent Received` triggers for testing:
@@ -456,6 +464,11 @@ stops the prompt and pending timers; it does not change the other quiet setting.
 The 09:30 profile is the hard reset: it stops the prompt and timers, sets DND to
 `All`, and turns silent mode off even when either was enabled manually. The
 `Quiet Timer Scheduled` profile's exit runs the same disable task.
+
+`%QUIET_SCHEDULED` marks the scheduled window. If Tasker was down when the
+window ended, the [reconcile task](#missed-transition-reconciliation) runs
+`Quiet Timer Disable` at the next Tasker start or 15-minute tick. Manual DND or
+silent mode outside the scheduled window does not set the marker.
 
 The profiles watch the Android global settings `mode_ringer` and `zen_mode`
 through the settings observer, so they use the `Custom Setting` permission
@@ -728,6 +741,11 @@ notification stays on one line. `notif import` moves the spool into
 the spool. The spool lives on shared storage until the import runs, so the
 ignore list is the privacy boundary.
 
+`Notification Import` records `%NOTIF_IMPORT_DATE` before it starts, so the
+03:10 profile and the [reconcile task](#missed-transition-reconciliation) can
+both call it without importing twice. If the 03:10 window is missed entirely,
+the reconcile task runs the import at the next Tasker start or 15-minute tick.
+
 The importer passes every field to SQLite as a bound parameter, so quotes,
 tabs, and SQL operators in a notification cannot change the statement. It
 ignores duplicate records, resumes a `.importing` file left by an interrupted
@@ -790,6 +808,12 @@ BasicSync's own schedule repeats on a cycle rather than starting at a fixed
 time of day, so the 3am trigger lives in Tasker. Enable `Allow remote control`
 under BasicSync's Advanced settings once per install. The app ignores the
 broadcast otherwise.
+
+`BasicSync Restart` records `%BASICSYNC_DATE` before it runs. The 03:00 profile
+and the [reconcile task](#missed-transition-reconciliation) can both call it,
+but only the first call that day restarts Syncthing. If Tasker was down at
+03:00, the reconcile task runs it after the next start when the battery is
+above 50%.
 
 Trigger the start without waiting for 3am:
 
@@ -901,6 +925,14 @@ date with today's date and only reboots after three calendar days. A reboot at
 dates rather than a 72-hour minimum avoids skipping a day when the reboot takes
 a few seconds to finish.
 
+The 05:00 reboot is inside the night airplane window and before the 06:00-07:00
+battery top-up window. Tasker receives `BOOT_COMPLETED` only after the first
+unlock, so on reboot days it may not run again until well after those windows.
+The [reconcile task](#missed-transition-reconciliation) turns airplane mode off
+and the power-state profiles restore the battery cap after the unlock, but
+neither can replay the full-charge hour. Move this profile after 07:00 if the
+morning top-up matters more than rebooting before you wake up.
+
 The reboot goes through Shizuku's `rish -c reboot`. On an unrooted phone that
 is the only non-root path with Android's reboot permission. If Shizuku is not
 running, the helper exits with status 2 instead of claiming a reboot, and the
@@ -928,6 +960,50 @@ Trigger the same dry run through Tasker:
 ```sh
 adb shell am broadcast -a com.chapmanjacobd.phone.REBOOT_IF_DUE_TEST
 ```
+
+## Missed transition reconciliation
+
+Tasker receives `BOOT_COMPLETED` only after the first unlock, so a scheduled
+reboot can leave Tasker down for a whole time window. A profile exit task such
+as `Night Charge Airplane Off` at 06:00 is therefore not guaranteed to run: if
+Tasker never saw the profile become active, it never sees it exit. Airplane
+mode and the other Android settings survive the reboot, so stale state can last
+all day.
+
+The tracked config adds:
+
+- Profile `Schedule Reconcile Start` (Monitor Start)
+- Profile `Schedule Reconcile Tick` (every 15 minutes)
+- Task `Schedule Reconcile` (applies the catch-up actions)
+
+`Schedule Reconcile` re-reads the clock with `%TIME` and only applies things
+that are already due:
+
+| Due | Guard | Action |
+| --- | --- | --- |
+| Airplane off after 06:00 | `%NIGHT_AIRPLANE=1` | `Night Charge Airplane Off` |
+| DND/silent off after 09:30 | `%QUIET_SCHEDULED=1` | `Quiet Timer Disable` |
+| Morning media restore after 07:00 | task's `%MORNING_DATE` guard | `Morning Restore` |
+| Extra Dim off after 10:00 | `%BRIGHTNESS_DATE != %DATE` | `Late Morning Brightness` |
+| Notification import after 03:12 | task's `%NOTIF_IMPORT_DATE` guard | `Notification Import` |
+| BasicSync restart after 03:02 | battery above 50 and `%BASICSYNC_DATE` guard | `BasicSync Restart` |
+
+The ownership markers matter: the reconcile task only clears night state that
+Tasker set. If you enable airplane mode or DND by hand during the day, the
+marker is empty, so the next tick leaves it alone. The date guards
+(`%MORNING_DATE`, `%BRIGHTNESS_DATE`, `%NOTIF_IMPORT_DATE`, `%BASICSYNC_DATE`)
+make repeated ticks no-ops after the first successful run.
+
+The "on" side of the schedule stays on the existing state contexts
+(`Time + Power`, `Time + ADB`, `Time + Display`). Tasker evaluates those when it
+starts, so a Tasker start inside the night window still applies the night state;
+the reconcile task repairs only the transitions that are already past.
+
+Not every missed action can be replayed. The `Battery Protection Morning`
+window is 06:00-07:00 and its purpose is to top the battery up during that hour.
+On a reboot day Tasker may stay down until the first unlock, so the reconcile
+task can restore the 80% cap but cannot replay the full charge. Move
+`Reboot Every 3 Days` after 07:00 if that morning top-up matters.
 
 ## Setup integration
 
