@@ -1,18 +1,10 @@
 # Defined via `source`
-function pkill
-    set -l opts
-    set -l patterns
-    for arg in $argv
-        if string match -qr -- '^-' $arg
-            set opts $opts $arg
-        else
-            set patterns $patterns $arg
-        end
+function pkill --description 'pkill with lb-style age filters'
+    if test (count $argv) -eq 0
+        set -l pids (ps.fzf)
+        test -n "$pids"; and command pkill.py --pid (string join , $pids)
+        return
     end
 
-    if test (count $patterns) -gt 0
-        command pkill $opts $patterns
-    else
-        kill $opts (ps.fzf)
-    end
+    command pkill.py $argv
 end
