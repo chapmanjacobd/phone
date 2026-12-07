@@ -955,6 +955,49 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 [ "$prompts" -eq 7 ] ||
     fail "new-ask-undo-twice asked $prompts times, want 7"
 
+# Undoing a question asked while pulling in a commit from before the copy
+# restarts that commit's questions. The undone answer and the ones after it
+# must be asked again, and the commit's other changes must not sneak in
+# unfiltered.
+printf 'shared v1\n' >"$src/shared"
+git -C "$src" add shared
+git -C "$src" commit -qm 'add shared'
+printf 'shared v2\n' >"$src/shared"
+printf 'a\n' >"$src/asked-a"
+printf 'b\n' >"$src/asked-b"
+printf 'needed\n' >"$src/z-needed"
+git -C "$src" add shared asked-a asked-b z-needed
+git -C "$src" commit -qm 'add asked files and z-needed'
+undo_dep_provider=$(git -C "$src" rev-parse HEAD)
+printf 'needed v2\n' >"$src/z-needed"
+git -C "$src" commit -qam 'consume z-needed'
+undo_dep_consumer=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file new-ask-undo-dep shared 'shared v1'
+if ! out=$(printf 'y\nn\nu\ny\nn\n' | git copy --new=ask "$undo_dep_consumer" \
+    "$root/new-ask-undo-dep" 2>&1); then
+    fail "new-ask-undo-dep failed: $out"
+fi
+[ "$(cat "$root/new-ask-undo-dep/z-needed")" = 'needed v2' ] ||
+    fail 'new-ask-undo-dep did not copy the consumer change'
+[ -e "$root/new-ask-undo-dep/asked-a" ] ||
+    fail 'new-ask-undo-dep did not copy the path accepted after the undo'
+[ -e "$root/new-ask-undo-dep/asked-b" ] &&
+    fail 'new-ask-undo-dep copied the declined path'
+want='base
+add shared
+add asked files and z-needed
+consume z-needed'
+[ "$(subjects "$root/new-ask-undo-dep")" = "$want" ] ||
+    fail "new-ask-undo-dep subjects: $(subjects "$root/new-ask-undo-dep")"
+case $out in
+    *'going back to the previous question'*) ;;
+    *) fail "new-ask-undo-dep did not go back: $out" ;;
+esac
+prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
+[ "$prompts" -eq 5 ] ||
+    fail "new-ask-undo-dep asked $prompts times, want 5"
+
 # Accepting a change to a path the destination lacks also pulls in the commit
 # that adds it, without a second --missing prompt.
 new_dst new-ask-missing

@@ -392,7 +392,8 @@ new_default_yes() {
 # in new_asked instead of prompting. Returns 0 when the path should be copied,
 # 1 when it is left out, and 2 when the previous answer was undone.
 decide_new_path() {
-    local path=$1 sha=$2 kind=$3 from=$4 answer detail undo_path
+    local path=$1 sha=$2 kind=$3 from=$4 answer detail undo_path p
+    local -a kept=()
     if [[ -n ${new_decision[$path]+set} ]]; then
         if [[ ${new_decision[$path]} == 1 ]]; then
             return 0
@@ -469,6 +470,13 @@ decide_new_path() {
                 decision_order=("${decision_order[@]}")
                 unset "new_decision[$undo_path]"
                 unset "decision_interactive[$undo_path]"
+                # The path is undecided again and may be accepted by the next
+                # pass, so it must not stay in the report of left-out paths.
+                unset "declined_seen[$undo_path]"
+                for p in "${new_declined[@]}"; do
+                    [[ $p == "$undo_path" ]] || kept+=("$p")
+                done
+                new_declined=("${kept[@]}")
                 save_state
                 printf 'git copy: going back to the previous question\n' >&2
                 return 2
@@ -652,11 +660,19 @@ print_declined_paths() {
 }
 
 reset_prepass() {
+    local path
     patched=()
     changes=()
     new_asked=()
     new_declined=()
     declined_seen=()
+    # A rename source accepted by the pass that was undone must not stay
+    # eligible for an unprompted addition, so start from the hints the copy
+    # began with.
+    new_source=()
+    for path in "${prepass_sources[@]}"; do
+        new_source[$path]=1
+    done
     if [[ $new != include ]]; then
         snapshot_dest_paths
     fi
@@ -664,6 +680,8 @@ reset_prepass() {
 
 patched=()
 scratch_patch=$patch_dir/scratch.patch
+prepass_sources=()
+((${#new_source[@]})) && prepass_sources=("${!new_source[@]}")
 while :; do
     reset_prepass
     undo=0
@@ -1210,7 +1228,8 @@ EOF
 # the consumer to merge. Returns 1 only when the consumer cannot proceed.
 resolve_dependency() {
     local consumer=$1 path=$2 kind=$3 depth=$4
-    local consumer_desc dest src provider short basis elsewhere rc c
+    local consumer_desc dest src provider short basis elsewhere rc c p
+    local -a source_before=()
     consumer_desc=$(git show -s --format='%h %s' "$consumer")
 
     if ((depth > 100)); then
@@ -1236,8 +1255,22 @@ resolve_dependency() {
 
         collect_changes "$provider"
         if [[ $new != include ]]; then
-            snapshot_dest_paths
-            filter_new_changes "$provider"
+            # An undo asks this provider's questions again, so the pass starts
+            # over with the source hints it had before; without that, the
+            # unfiltered change set (which the aborted pass never replaces)
+            # would be applied.
+            ((${#new_source[@]})) && source_before=("${!new_source[@]}")
+            while :; do
+                snapshot_dest_paths
+                new_source=()
+                for p in "${source_before[@]}"; do
+                    new_source[$p]=1
+                done
+                rc=0
+                filter_new_changes "$provider" || rc=$?
+                ((rc == 2)) || break
+                collect_changes "$provider"
+            done
         fi
 
         printf '\n%s needs %s, which the destination does not have.\n' \
