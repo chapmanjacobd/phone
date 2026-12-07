@@ -857,7 +857,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 [ "$prompts" -eq 2 ] ||
     fail "new-ask-none asked $prompts times, want 2"
 case $out in
-    *'Copy it? [y/N/u]'*) ;;
+    *'Copy it? [y/N/u/e]'*) ;;
     *) fail "new-ask-none did not show the no default: $out" ;;
 esac
 case $out in
@@ -876,10 +876,10 @@ fi
     fail 'new-ask-default did not add bin/tool'
 [ -e "$root/new-ask-default/notes/skip" ] ||
     fail 'new-ask-default did not add notes/skip'
-no_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [y/N/u]' || true)
+no_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [y/N/u/e]' || true)
 [ "$no_default" -eq 1 ] ||
     fail "new-ask-default showed the no default $no_default times, want 1"
-yes_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [Y/n/u]' || true)
+yes_default=$(printf '%s\n' "$out" | grep -cF 'Copy it? [Y/n/u/e]' || true)
 [ "$yes_default" -eq 1 ] ||
     fail "new-ask-default showed the yes default $yes_default times, want 1"
 want='base
@@ -905,7 +905,7 @@ fi
 [ -e "$root/new-ask-undo/notes/skip" ] &&
     fail 'new-ask-undo added the declined path'
 case $out in
-    *'Please answer y, n, or u.'*) ;;
+    *'Please answer y, n, u, or e.'*) ;;
     *) fail "new-ask-undo did not reject the invalid answer: $out" ;;
 esac
 case $out in
@@ -1070,6 +1070,64 @@ add old
 rename old'
 [ "$(subjects "$root/new-ask-rename-fresh")" = "$want" ] ||
     fail "new-ask-rename-fresh subjects: $(subjects "$root/new-ask-rename-fresh")"
+
+# Pressing e shows the content the new path would get without answering. The
+# editor is a real command, and whatever it saves is thrown away.
+new_dst new-ask-edit
+preview_editor=$root/preview-editor
+cat >"$preview_editor" <<EOF
+#!/bin/sh
+set -e
+cp "\$1" "$root/previewed"
+echo edited >>"\$1"
+: >"$root/edited"
+EOF
+chmod +x "$preview_editor"
+rm -f "$root/previewed" "$root/edited"
+if ! out=$(printf 'e\ny\nn\n' | env GIT_EDITOR="$preview_editor" \
+    git copy --new=ask "$mixed" "$root/new-ask-edit" 2>&1); then
+    fail "new-ask-edit failed: $out"
+fi
+[ -e "$root/edited" ] ||
+    fail 'new-ask-edit could not edit the preview'
+[ "$(cat "$root/previewed")" = tool ] ||
+    fail 'new-ask-edit did not preview the new file'
+[ "$(cat "$root/new-ask-edit/bin/tool")" = tool ] ||
+    fail 'new-ask-edit used the edited preview'
+[ -e "$root/new-ask-edit/notes/skip" ] &&
+    fail 'new-ask-edit copied the declined path'
+case $out in
+    *'previewing bin/tool'*'edits are discarded'*) ;;
+    *) fail "new-ask-edit did not explain the preview: $out" ;;
+esac
+case $out in
+    *'Copy it? [y/N/u/e]'*) ;;
+    *) fail "new-ask-edit did not offer e: $out" ;;
+esac
+
+# A rename previews the target's content, not the source it leaves behind.
+new_dst_file new-ask-edit-rename existing after
+rm -f "$root/previewed"
+if ! out=$(printf 'e\nn\n' | env GIT_EDITOR="$preview_editor" \
+    git copy --new=ask "$existing_rename" "$root/new-ask-edit-rename" 2>&1); then
+    fail "new-ask-edit-rename failed: $out"
+fi
+[ "$(cat "$root/previewed")" = after ] ||
+    fail 'new-ask-edit-rename did not preview the renamed file'
+[ -e "$root/new-ask-edit-rename/renamed-existing" ] &&
+    fail 'new-ask-edit-rename copied the declined target'
+
+# A change to a path the destination lacks previews the version it would get.
+new_dst new-ask-edit-modify
+rm -f "$root/previewed"
+if ! out=$(printf 'e\ny\n' | env GIT_EDITOR="$preview_editor" \
+    git copy --new=ask "$dep_update" "$root/new-ask-edit-modify" 2>&1); then
+    fail "new-ask-edit-modify failed: $out"
+fi
+[ "$(cat "$root/previewed")" = 'dep v2' ] ||
+    fail 'new-ask-edit-modify did not preview the changed file'
+[ "$(cat "$root/new-ask-edit-modify/dep")" = 'dep v2' ] ||
+    fail 'new-ask-edit-modify did not copy the change'
 
 # A dry run lists the paths it would ask about and does not read stdin.
 new_dst_file new-ask-preview existing before

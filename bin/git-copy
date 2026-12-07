@@ -19,9 +19,10 @@
 # --new=ask asks once per such path whether to copy it; yes also copies the
 # commit that introduces it. Enter repeats the previous answer, which the
 # prompt shows in capitals, so the first question defaults to no. Answering u
-# goes back to the previous question, and any unrecognized answer is asked
-# again instead of being treated as no. --diff-filter selects which kinds of
-# change are copied, using the same letters as git diff --diff-filter.
+# goes back to the previous question; e opens the file the path would get in
+# the editor, only to look at it, and then asks again. Any unrecognized answer
+# is asked again instead of being treated as no. --diff-filter selects which
+# kinds of change are copied, using the same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -99,9 +100,10 @@ Options:
                    and dropped, as with --existing-only. Enter repeats the
                    previous answer, which the prompt shows in capitals, so the
                    first question defaults to no. u goes back to the previous
-                   question. Any other answer asks again. With ask, an
-                   unanswered prompt exits 2 rather than silently leaving the
-                   paths out
+                   question; e opens the file the path would get in the
+                   editor, only to look at it. Any other answer asks again.
+                   With ask, an unanswered prompt exits 2 rather than silently
+                   leaving the paths out
   -e, --exists, --existing-only
                    same as --new=skip: only apply changes to paths the
                    destination already has
@@ -577,7 +579,7 @@ class Copy:
         while True:
             default_yes = self.new_default_yes()
             sys.stderr.write(
-                "Copy it? [Y/n/u] " if default_yes else "Copy it? [y/N/u] "
+                "Copy it? [Y/n/u/e] " if default_yes else "Copy it? [y/N/u/e] "
             )
             sys.stderr.flush()
             answer = self.read_answer()
@@ -600,6 +602,9 @@ class Copy:
                 self.decline_path(path)
                 self.save_state()
                 return False
+            if lowered in ("e", "edit"):
+                self.preview_path(sha, path)
+                continue
             if lowered in ("u", "un", "undo"):
                 if not self.decision_order:
                     note("Nothing to undo.")
@@ -615,7 +620,40 @@ class Copy:
                 self.save_state()
                 note("git copy: going back to the previous question")
                 raise Undo
-            note("Please answer y, n, or u.")
+            note("Please answer y, n, u, or e.")
+
+    def preview_path(self, sha: str, target: str) -> None:
+        """Show the content a new path would get; changes are discarded."""
+        blob = subprocess.run(
+            ["git", "cat-file", "blob", f"{sha}:{target}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if blob.returncode != 0:
+            note(f"git copy: cannot read {target} at {short_sha(sha)}")
+            return
+        editor = git_out("var", "GIT_EDITOR")
+        if not editor:
+            note("git copy: no editor configured; set GIT_EDITOR or core.editor")
+            return
+        preview_dir = tempfile.mkdtemp(dir=self.patch_dir, prefix="preview-")
+        preview = os.path.join(preview_dir, os.path.basename(target))
+        try:
+            with open(preview, "wb") as handle:
+                handle.write(blob.stdout or b"")
+            note(
+                f"git copy: previewing {target} from {short_sha(sha)}; "
+                "edits are discarded"
+            )
+            status = subprocess.run(
+                ["sh", "-c", editor + ' "$@"', editor, preview],
+                check=False,
+            ).returncode
+            if status != 0:
+                note(f"git copy: editor exited with status {status}")
+        finally:
+            shutil.rmtree(preview_dir, ignore_errors=True)
 
     def snapshot_dest_paths(self) -> None:
         """The file set the copy starts from, before any commit is applied."""
