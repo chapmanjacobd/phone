@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Merge a worktree branch into the main checkout, then remove the worktree and
+# delete the branch. With no argument, pick a linked worktree with fzf. When
+# run from inside a worktree, commit that worktree's changes first and merge
+# its branch into the main checkout. Prints the main checkout path on stdout
+# when the caller needs to cd out of a removed worktree.
+set -euo pipefail
+
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+    echo 'git-worktree-merge: not inside a git repository' >&2
+    exit 1
+}
+if [[ $(basename "$common") == .git ]]; then
+    repo=$(dirname "$common")
+else
+    repo=$common
+fi
+
+top=$(git rev-parse --show-toplevel)
+git_dir=$(git rev-parse --path-format=absolute --git-dir)
+
+if [[ $git_dir != "$common" ]]; then
+    branch=$(git branch --show-current)
+    if [[ -z $branch ]]; then
+        echo 'git-worktree-merge: cannot merge a detached HEAD' >&2
+        exit 1
+    fi
+
+    if [[ -z $(git status --porcelain) ]]; then
+        echo 'No changes to commit.' >&2
+    else
+        git add -A
+        git commit -m "Complete work on $branch" >&2
+    fi
+
+    git -C "$repo" merge "$branch" >&2
+    git -C "$repo" worktree remove -- "$top" >&2
+    git -C "$repo" branch --delete "$branch" >&2
+    printf '%s\n' "$repo"
+    exit 0
+fi
+
+# Gather linked worktrees, excluding the main checkout.
+branches=()
+paths=()
+current_path=''
+current_branch=''
+while IFS= read -r line; do
+    case $line in
+        'worktree '*)
+            current_path=${line#worktree }
+            ;;
+        'branch refs/heads/'*)
+            current_branch=${line#branch refs/heads/}
+            ;;
+        '')
+            if [[ -n $current_path && -n $current_branch && $current_path != "$repo" ]]; then
+                branches+=("$current_branch")
+                paths+=("$current_path")
+            fi
+            current_path=''
+            current_branch=''
+            ;;
+    esac
+done < <(git worktree list --porcelain; echo)
+
+if (( ${#branches[@]} == 0 )); then
+    echo 'git-worktree-merge: no linked worktrees to merge' >&2
+    exit 1
+fi
+
+target="${1-}"
+chosen_branch=''
+target_path=''
+
+if [[ -n $target ]]; then
+    for i in "${!branches[@]}"; do
+        if [[ ${branches[i]} == "$target" ]] \
+            || [[ $(basename "${paths[i]}") == "$target" ]] \
+            || [[ ${paths[i]} == "$target" ]]; then
+            chosen_branch=${branches[i]}
+            target_path=${paths[i]}
+            break
+        fi
+    done
+
+    if [[ -z $chosen_branch ]]; then
+        echo "git-worktree-merge: no matching worktree: $target" >&2
+        exit 1
+    fi
+else
+    selection=$(
+        for i in "${!branches[@]}"; do
+            printf '%s\t%s\n' "${branches[i]}" "${paths[i]}"
+        done | fzf --select-1
+    ) || true
+
+    [[ -n $selection ]] || exit 1
+
+    chosen_branch=${selection%%$'\t'*}
+    target_path=${selection#*$'\t'}
+fi
+
+git merge "$chosen_branch" >&2
+git worktree remove -- "$target_path" >&2
+git branch --delete "$chosen_branch" >&2
+
+printf '%s\n' "$repo"

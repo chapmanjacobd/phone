@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Pick a worktree with fzf and print its path on stdout so callers can cd
+# into it. Pass a query as the first argument to prefill the filter.
+set -euo pipefail
+
+query="$*"
+
+selection=$(
+    git worktree list --porcelain 2>/dev/null \
+        | sed -n 's/^worktree //p' \
+        | fzf --query "$query" \
+            --select-1 \
+            --exit-0 \
+            --header 'Jump to Worktree' \
+            --preview 'echo "Branch: $(git -C {} branch --show-current)"; echo "---"; git -C {} status -sb; echo "---"; git -C {} diff --stat' \
+            --preview-window 'right:60%'
+) || true
+
+if [[ -n $selection ]]; then
+    printf '%s\n' "$selection"
+fi

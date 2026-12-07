@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Create a branch in a new linked worktree under ~/.git-worktrees and print
+# the worktree path on stdout so callers can cd into it.
+#
+# The first word becomes a directory and the remaining words become dashes,
+# matching `branchname`: "feature foo bar" -> "feature/foo-bar".
+set -euo pipefail
+
+if (( $# == 0 )); then
+    echo 'git-worktree-create: missing branch name' >&2
+    exit 2
+fi
+
+words="$*"
+branch=${words%% *}
+if [[ $words == *" "* ]]; then
+    rest=${words#* }
+    branch="$branch/${rest// /-}"
+fi
+
+if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+    echo "git-worktree-create: invalid branch name: $branch" >&2
+    exit 2
+fi
+
+target="$HOME/.git-worktrees/$branch"
+mkdir -p "$(dirname "$target")"
+
+base=$(git-main 2>/dev/null || echo main)
+git worktree add -b "$branch" -- "$target" "$base" >&2
+
+printf '%s\n' "$target"

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Delete worktrees. From the main checkout, multi-select linked worktrees with
+# fzf. From inside a linked worktree, force-remove that worktree. Prints the
+# main checkout path on stdout when the caller was inside a worktree, so a
+# wrapper can cd out of the deleted directory.
+set -euo pipefail
+
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+    echo 'git-worktree-delete: not inside a git repository' >&2
+    exit 1
+}
+if [[ $(basename "$common") == .git ]]; then
+    repo=$(dirname "$common")
+else
+    repo=$common
+fi
+
+top=$(git rev-parse --show-toplevel)
+git_dir=$(git rev-parse --path-format=absolute --git-dir)
+
+cd "$repo"
+
+if [[ $git_dir != "$common" ]]; then
+    git worktree remove --force -- "$top"
+    printf '%s\n' "$repo"
+    exit 0
+fi
+
+mapfile -t selections < <(
+    git worktree list --porcelain \
+        | sed -n 's/^worktree //p' \
+        | grep -Fxv -- "$repo" \
+        | fzf --multi \
+            --header 'TAB to multi-select | ENTER to delete' \
+            --preview 'git -C {} status -sb; echo "---"; git -C {} diff --stat'
+) || true
+
+for path in "${selections[@]}"; do
+    [[ -n $path ]] || continue
+    git worktree remove --force -- "$path" >&2
+    printf 'Nuked: %s\n' "$path" >&2
+done
+
+printf '%s\n' "$repo"

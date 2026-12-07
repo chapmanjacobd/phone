@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Remove every linked worktree that git will remove without --force, then
+# switch the main checkout to the default branch. Prints the main checkout
+# path on stdout so callers can cd into it. Dirty worktrees are left in place
+# and reported on stderr.
+set -euo pipefail
+
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+    echo 'git-worktree-clean: not inside a git repository' >&2
+    exit 1
+}
+if [[ $(basename "$common") == .git ]]; then
+    repo=$(dirname "$common")
+else
+    repo=$common
+fi
+
+cd "$repo"
+
+while IFS= read -r line; do
+    [[ $line == worktree\ * ]] || continue
+    path=${line#worktree }
+    [[ $path == "$repo" ]] && continue
+
+    if git worktree remove -- "$path" >/dev/null 2>&1; then
+        printf 'git-worktree-clean: removed %s\n' "$path" >&2
+    else
+        printf 'git-worktree-clean: left %s in place (dirty or otherwise not removable)\n' "$path" >&2
+    fi
+done < <(git worktree list --porcelain)
+
+branch=$(git-main)
+if [[ -z $branch ]]; then
+    echo 'git-worktree-clean: could not determine the default branch' >&2
+    exit 1
+fi
+
+git switch "$branch" >&2
+
+printf '%s\n' "$repo"
