@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # Copy commits into another repository.
 #
 #   git copy -3 ~/phone             # last 3 commits -> ~/phone
@@ -55,14 +55,22 @@
 # deletion of an absent path is treated as already done rather than adding the
 # file only to delete it again. --missing=include|skip answers the prompt
 # without a terminal; --missing=skip skips a commit whose file is behind.
-set -euo pipefail
 
-# Prompts read from the original stdin even when they run inside a while-read
-# loop fed by a here-string or a process substitution.
-exec 3<&0
+from __future__ import annotations
 
-usage() {
-    cat <<'EOF'
+import atexit
+import io
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from typing import NoReturn, cast
+
+USAGE = """\
 usage: git copy [options] <commit-or-range>... <destination> [-- <path>...]
 
 Copy commits from the current repository into <destination>. The last
@@ -126,1304 +134,1526 @@ Examples:
   git copy --existing-only -3 ~/phone
   git copy --new=ask -3 ~/phone
   git copy --diff-filter=MD -3 ~/phone
-EOF
-}
+"""
 
-die() {
-    echo "git copy: $*" >&2
-    exit 2
-}
 
-dry_run=0
-verbose=0
-keep_empty=0
-new=include
-missing=ask
-conflicts=auto
-diff_filter=''
-args=()
-paths=()
+class Undo(Exception):
+    """The previous answer was undone; the caller asks its questions again."""
 
-while (($#)); do
-    case $1 in
-        -n|--dry-run) dry_run=1 ;;
-        -v|--verbose) verbose=1 ;;
-        --keep-empty) keep_empty=1 ;;
-        -e|--exists|--existing-only) new=skip ;;
-        --new=*) new=${1#*=} ;;
-        --new)
-            (($# >= 2)) || die '--new needs a value'
-            new=$2
-            shift
-            ;;
-        --conflicts=*) conflicts=${1#*=} ;;
-        --conflicts)
-            (($# >= 2)) || die '--conflicts needs a value'
-            conflicts=$2
-            shift
-            ;;
-        --diff-filter=*) diff_filter=${1#*=} ;;
-        --diff-filter)
-            (($# >= 2)) || die '--diff-filter needs a value'
-            diff_filter=$2
-            shift
-            ;;
-        --missing=*) missing=${1#*=} ;;
-        --missing)
-            (($# >= 2)) || die '--missing needs a value'
-            missing=$2
-            shift
-            ;;
-        -h|--help) usage; exit 0 ;;
-        --) shift; paths=("$@"); break ;;
-        -[0-9]*) args+=("$1") ;;
-        -*) die "unknown option '$1'" ;;
-        *) args+=("$1") ;;
-    esac
-    shift
-done
 
-((${#args[@]} >= 2)) ||
-    die 'expected at least one commit or range and a destination'
+@dataclass
+class Change:
+    kind: str
+    src: str
+    dst: str = ""
 
-[[ $diff_filter =~ ^[ACDMRTUXB*acdmrtuxb]*$ ]] ||
-    die "invalid --diff-filter: $diff_filter"
 
-[[ $new == ask || $new == include || $new == skip ]] ||
-    die "invalid --new: $new (want ask, include, or skip)"
+@dataclass
+class Options:
+    dry_run: bool = False
+    verbose: bool = False
+    keep_empty: bool = False
+    new: str = "include"
+    missing: str = "ask"
+    conflicts: str = "auto"
+    diff_filter: str = ""
+    revs: list[str] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
+    destination: str = ""
 
-[[ $missing == ask || $missing == include || $missing == skip ]] ||
-    die "invalid --missing: $missing (want ask, include, or skip)"
 
-[[ $conflicts == auto || $conflicts == open || $conflicts == skip ||
-    $conflicts == stop ]] ||
-    die "invalid --conflicts: $conflicts (want auto, open, skip, or stop)"
+def die(message: str) -> NoReturn:
+    print(f"git copy: {message}", file=sys.stderr)
+    sys.exit(2)
 
-destination=${args[-1]}
-unset 'args[-1]'
 
-[[ -d $destination ]] || die "destination is not a directory: $destination"
-git -C "$destination" rev-parse --git-dir >/dev/null 2>&1 ||
-    die "destination is not a git repository: $destination"
+def note(message: str = "") -> None:
+    """Write a line of progress or a prompt to the terminal."""
+    print(message, file=sys.stderr)
 
-git_dir=$(git -C "$destination" rev-parse --absolute-git-dir)
-state_dir=$git_dir/git-copy
-state_file=$state_dir/progress
 
-declare -A seen=()
-commits=()
+def say(message: str = "") -> None:
+    """Write a line of the plan or the listed paths."""
+    print(message)
 
-add_rev() {
-    local rev=$1 output sha
-    if [[ $rev =~ ^-([0-9]+)$ ]]; then
-        ((BASH_REMATCH[1] > 0)) || die "'$rev' needs a positive commit count"
-        output=$(git rev-list --reverse --no-merges --max-count="${BASH_REMATCH[1]}" HEAD) ||
-            die "cannot resolve 'HEAD'"
-    elif [[ $rev == *..* || $rev == *'^!' ]]; then
-        output=$(git rev-list --reverse --no-merges "$rev") ||
-            die "cannot resolve '$rev'"
-    else
-        if (($(git rev-list --parents -n 1 "$rev" | wc -w) > 2)); then
-            die "refusing merge commit '$rev'; name a non-merge commit or a range"
-        fi
-        output=$(git rev-list -1 "$rev") ||
-            die "cannot resolve '$rev'"
-    fi
 
-    while IFS= read -r sha; do
-        [[ -n $sha && -z ${seen[$sha]+set} ]] || continue
-        seen[$sha]=1
-        commits+=("$sha")
-    done <<<"$output"
-}
+def git(
+    *args: str,
+    input: str | None = None,
+    capture: bool = True,
+    check: bool = False,
+    env: dict[str, str] | None = None,
+    stderr: int | None = None,
+    stdout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        input=input,
+        stdout=stdout if stdout is not None else (subprocess.PIPE if capture else None),
+        stderr=stderr,
+        check=check,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
 
-for rev in "${args[@]}"; do
-    add_rev "$rev"
-done
 
-patch_dir=$(mktemp -d)
-trap 'rm -rf "$patch_dir"' EXIT
+def git_out(*args: str) -> str:
+    """Run git and return stdout the way $(...) would: without trailing newlines."""
+    return (git(*args).stdout or "").rstrip("\n")
 
-# Record the changes each commit makes, after the pathspec. Newline-separated
-# kind/p1/p2 records are enough to drive both the patch filtering below and
-# the dry-run preview.
-declare -A changes=()
 
-collect_changes() {
-    local sha=$1 status p1 p2 kind
-    local -a show_args=(--name-status --format= -M "$sha")
-    if [[ -n $diff_filter ]]; then
-        show_args+=(--diff-filter="$diff_filter")
-    fi
-    if ((${#paths[@]})); then
-        show_args+=(-- "${paths[@]}")
-    fi
-    changes[$sha]=''
-    while IFS=$'\t' read -r status p1 p2; do
-        [[ -n $status ]] || continue
-        kind=${status:0:1}
-        changes[$sha]+=$kind$'\t'$p1$'\t'$p2$'\n'
-    done < <(git show "${show_args[@]}")
-}
+def short_desc(sha: str) -> str:
+    return git_out("show", "-s", "--format=%h %s", sha)
 
-declare -A new_decision=()
-declare -A decision_interactive=()
-declare -A declined_seen=()
-declare -A applied_dest=()
-declare -A filter_have=()
-# Paths accepted as the source of a rename or copy. A later provider that adds
-# one of them may include it without asking, but other changes still prompt.
-declare -A new_source=()
-new_asked=()
-new_declined=()
-decision_order=()
 
-# The saved state belongs to one kind of copy: same source repository, paths
-# and filtering options. The commit list is deliberately left out, because a
-# source that gained a commit between Ctrl-C and resume should still reuse the
-# earlier answers and applied commits. A different repository or filter set
-# starts over rather than inheriting decisions that no longer make sense.
-compute_state_sig() {
-    local path
-    {
-        printf 'v1\0'
-        printf '%s\0' "$(git rev-parse --absolute-git-dir)"
-        for path in "${paths[@]}"; do
-            printf 'p%s\0' "$path"
-        done
-        printf 'o%s\0%s\0%s\0%s\0' \
-            "$diff_filter" "$new" "$missing" "$keep_empty"
-    } | git hash-object --stdin
-}
+def short_sha(sha: str) -> str:
+    return git_out("show", "-s", "--format=%h", sha)
 
-load_state() {
-    ((dry_run)) && return 0
-    [[ -f $state_file ]] || return 0
-    local tag sig key value interactive
-    IFS=$'\t' read -r tag sig <"$state_file" || return 0
-    [[ $tag == sig && $sig == "$state_sig" ]] || return 0
 
-    while IFS=$'\t' read -r tag key value interactive; do
-        case $tag in
-            new)
-                new_decision[$key]=$value
-                if [[ $interactive == 1 ]]; then
-                    decision_interactive[$key]=1
-                    decision_order+=("$key")
-                fi
-                ;;
-            source) new_source[$key]=1 ;;
-            commit) applied_dest[$key]=$value ;;
-        esac
-    done < <(tail -n +2 -- "$state_file")
-}
+def parse_args(argv: list[str]) -> Options:
+    opts = Options()
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-n", "--dry-run"):
+            opts.dry_run = True
+        elif arg in ("-v", "--verbose"):
+            opts.verbose = True
+        elif arg == "--keep-empty":
+            opts.keep_empty = True
+        elif arg in ("-e", "--exists", "--existing-only"):
+            opts.new = "skip"
+        elif arg.startswith("--new="):
+            opts.new = arg[len("--new=") :]
+        elif arg == "--new":
+            if i + 1 >= len(argv):
+                die("--new needs a value")
+            opts.new = argv[i + 1]
+            i += 1
+        elif arg.startswith("--conflicts="):
+            opts.conflicts = arg[len("--conflicts=") :]
+        elif arg == "--conflicts":
+            if i + 1 >= len(argv):
+                die("--conflicts needs a value")
+            opts.conflicts = argv[i + 1]
+            i += 1
+        elif arg.startswith("--diff-filter="):
+            opts.diff_filter = arg[len("--diff-filter=") :]
+        elif arg == "--diff-filter":
+            if i + 1 >= len(argv):
+                die("--diff-filter needs a value")
+            opts.diff_filter = argv[i + 1]
+            i += 1
+        elif arg.startswith("--missing="):
+            opts.missing = arg[len("--missing=") :]
+        elif arg == "--missing":
+            if i + 1 >= len(argv):
+                die("--missing needs a value")
+            opts.missing = argv[i + 1]
+            i += 1
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            sys.exit(0)
+        elif arg == "--":
+            opts.paths = argv[i + 1 :]
+            break
+        elif re.match(r"-\d", arg):
+            opts.revs.append(arg)
+        elif arg.startswith("-"):
+            die(f"unknown option '{arg}'")
+        else:
+            opts.revs.append(arg)
+        i += 1
 
-save_state() {
-    ((dry_run)) && return 0
-    [[ -n ${state_file:-} ]] || return 0
-    local tmp path sha
-    mkdir -p "$state_dir" || return 0
-    tmp=$state_file.tmp.$$
-    {
-        printf 'sig\t%s\n' "$state_sig"
-        for path in "${decision_order[@]}"; do
-            [[ -n ${new_decision[$path]+set} ]] || continue
-            printf 'new\t%s\t%s\t1\n' "$path" "${new_decision[$path]}"
-        done
-        for path in "${!new_decision[@]}"; do
-            [[ -n ${decision_interactive[$path]+set} ]] && continue
-            printf 'new\t%s\t%s\t0\n' "$path" "${new_decision[$path]}"
-        done
-        for path in "${!new_source[@]}"; do
-            printf 'source\t%s\n' "$path"
-        done
-        for sha in "${!applied_dest[@]}"; do
-            printf 'commit\t%s\t%s\n' "$sha" "${applied_dest[$sha]}"
-        done
-    } >"$tmp" || {
-        rm -f "$tmp"
-        return 0
-    }
-    mv -f "$tmp" "$state_file" || rm -f "$tmp"
-}
+    if len(opts.revs) < 2:
+        die("expected at least one commit or range and a destination")
+    if not re.fullmatch(r"[ACDMRTUXB*acdmrtuxb]*", opts.diff_filter):
+        die(f"invalid --diff-filter: {opts.diff_filter}")
+    if opts.new not in ("ask", "include", "skip"):
+        die(f"invalid --new: {opts.new} (want ask, include, or skip)")
+    if opts.missing not in ("ask", "include", "skip"):
+        die(f"invalid --missing: {opts.missing} (want ask, include, or skip)")
+    if opts.conflicts not in ("auto", "open", "skip", "stop"):
+        die(f"invalid --conflicts: {opts.conflicts} (want auto, open, skip, or stop)")
+    opts.destination = opts.revs.pop()
+    return opts
 
-record_applied() {
-    local sha=$1 dst
-    dst=$(git -C "$destination" rev-parse --quiet --verify HEAD) || return 0
-    applied_dest[$sha]=$dst
-    save_state
-}
 
-# A previous run recorded where this source commit landed. Skip it only while
-# that destination commit still exists and is part of the current history, so
-# a reset or rebase makes the copy try the commit again.
-is_applied() {
-    local sha=$1 dst
-    [[ -n ${applied_dest[$sha]+set} ]] || return 1
-    dst=${applied_dest[$sha]}
-    if ! git -C "$destination" cat-file -e "$dst^{commit}" 2>/dev/null ||
-        ! git -C "$destination" merge-base --is-ancestor "$dst" HEAD 2>/dev/null; then
-        unset "applied_dest[$sha]"
-        save_state
-        return 1
-    fi
-    return 0
-}
+def collect_commits(revs: list[str]) -> list[str]:
+    commits: list[str] = []
+    seen: set[str] = set()
+    for rev in revs:
+        count = re.fullmatch(r"-(\d+)", rev)
+        if count:
+            if int(count.group(1)) <= 0:
+                die(f"'{rev}' needs a positive commit count")
+            proc = git(
+                "rev-list",
+                "--reverse",
+                "--no-merges",
+                f"--max-count={count.group(1)}",
+                "HEAD",
+            )
+            if proc.returncode != 0:
+                die("cannot resolve 'HEAD'")
+            output = proc.stdout or ""
+        elif ".." in rev or rev.endswith("^!"):
+            proc = git("rev-list", "--reverse", "--no-merges", rev)
+            if proc.returncode != 0:
+                die(f"cannot resolve '{rev}'")
+            output = proc.stdout or ""
+        else:
+            parents = git("rev-list", "--parents", "-n", "1", rev)
+            if len((parents.stdout or "").split()) > 2:
+                die(
+                    f"refusing merge commit '{rev}'; name a non-merge commit or a range"
+                )
+            proc = git("rev-list", "-1", rev)
+            if proc.returncode != 0:
+                die(f"cannot resolve '{rev}'")
+            output = proc.stdout or ""
 
-decline_path() {
-    local path=$1
-    [[ -n ${declined_seen[$path]+set} ]] && return 0
-    declined_seen[$path]=1
-    new_declined+=("$path")
-}
+        for sha in output.splitlines():
+            if sha and sha not in seen:
+                seen.add(sha)
+                commits.append(sha)
+    return commits
 
-# Enter repeats the answer to the previous question, so the default follows the
-# decisions made so far. The first question has none and defaults to no, which
-# keeps a stray Enter from adding a path.
-new_default_yes() {
-    local last
-    ((${#decision_order[@]})) || return 1
-    last=${decision_order[-1]}
-    [[ ${new_decision[$last]:-0} == 1 ]]
-}
 
-# Ask once per path whether the copy may create it, and cache the answer for
-# the run. A dry run accepts everything for the preview and records the paths
-# in new_asked instead of prompting. Returns 0 when the path should be copied,
-# 1 when it is left out, and 2 when the previous answer was undone.
-decide_new_path() {
-    local path=$1 sha=$2 kind=$3 from=$4 answer detail undo_path p
-    local -a kept=()
-    if [[ -n ${new_decision[$path]+set} ]]; then
-        if [[ ${new_decision[$path]} == 1 ]]; then
-            return 0
-        fi
-        decline_path "$path"
-        return 1
-    fi
-    if [[ $new == skip ]]; then
-        new_decision[$path]=0
-        return 1
-    fi
-    if ((dry_run)); then
-        new_decision[$path]=1
-        new_asked+=("$path")
-        return 0
-    fi
+class Copy:
+    def __init__(self, opts: Options, commits: list[str]) -> None:
+        self.opts = opts
+        self.commits = commits
+        self.destination = opts.destination
 
-    case $kind in
-        A) detail="would be added by" ;;
-        R) detail="would be created by renaming '$from' in" ;;
-        C) detail="would be created by copying '$from' in" ;;
-        *) detail="would be changed by" ;;
-    esac
+        self.git_dir = git_out(
+            "-C", self.destination, "rev-parse", "--absolute-git-dir"
+        )
+        self.state_dir = os.path.join(self.git_dir, "git-copy")
+        self.state_file = os.path.join(self.state_dir, "progress")
+        self.state_sig = ""
 
-    printf "\n%s does not have '%s'.\n" "$destination" "$path" >&2
-    if [[ $kind == A || $kind == R || $kind == C ]]; then
-        printf 'It %s %s.\n' "$detail" \
-            "$(git show -s --format='%h (%s)' "$sha")" >&2
-    else
-        printf 'It %s %s; the commit that adds it is copied too.\n' "$detail" \
-            "$(git show -s --format='%h (%s)' "$sha")" >&2
-    fi
+        self.patch_dir = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, self.patch_dir, ignore_errors=True)
+        self.scratch_patch = os.path.join(self.patch_dir, "scratch.patch")
 
-    while :; do
-        if new_default_yes; then
-            printf 'Copy it? [Y/n/u] ' >&2
-        else
-            printf 'Copy it? [y/N/u] ' >&2
-        fi
-        if ! IFS= read -r answer <&3; then
-            printf '\n' >&2
-            die "no answer for '$path'; use --new=include or --new=skip"
-        fi
-        if [[ -z $answer ]]; then
-            if new_default_yes; then
-                answer=y
-            else
-                answer=n
-            fi
-        fi
-        case $answer in
-            [yY]|[yY][eE][sS])
-                new_decision[$path]=1
-                decision_interactive[$path]=1
-                decision_order+=("$path")
-                save_state
-                return 0
-                ;;
-            [nN]|[nN][oO])
-                new_decision[$path]=0
-                decision_interactive[$path]=1
-                decision_order+=("$path")
-                decline_path "$path"
-                save_state
-                return 1
-                ;;
-            [uU]|[uU][nN][dD][oO])
-                if ((${#decision_order[@]} == 0)); then
-                    printf 'Nothing to undo.\n' >&2
+        self.changes: dict[str, list[Change]] = {}
+        self.new_decision: dict[str, int] = {}
+        self.decision_interactive: set[str] = set()
+        self.declined_seen: set[str] = set()
+        self.applied_dest: dict[str, str] = {}
+        self.filter_have: set[str] = set()
+        self.new_source: set[str] = set()
+        self.new_asked: list[str] = []
+        self.new_declined: list[str] = []
+        self.decision_order: list[str] = []
+        self.prepass_sources: set[str] = set()
+
+        self.patched: list[str] = []
+        self.attempted: set[str] = set()
+        self.skip_reason: dict[str, str] = {}
+        self.skipped: list[str] = []
+        self.dependency_handled: set[tuple[str, str]] = set()
+
+        self.am_args = ["-3", "--empty=keep" if opts.keep_empty else "--empty=drop"]
+
+    # -- partial-copy bookkeeping -----------------------------------------
+
+    def compute_state_sig(self) -> str:
+        """Identify the copy kind the saved answers belong to."""
+        parts: list[bytes] = [b"v1\0"]
+        parts.append(git_out("rev-parse", "--absolute-git-dir").encode() + b"\0")
+        for path in self.opts.paths:
+            parts.append(b"p" + path.encode() + b"\0")
+        parts.append(
+            b"o"
+            + self.opts.diff_filter.encode()
+            + b"\0"
+            + self.opts.new.encode()
+            + b"\0"
+            + self.opts.missing.encode()
+            + b"\0"
+            + (b"1" if self.opts.keep_empty else b"0")
+            + b"\0"
+        )
+        proc = subprocess.run(
+            ["git", "hash-object", "--stdin"],
+            input=b"".join(parts),
+            stdout=subprocess.PIPE,
+            check=True,
+        )
+        return proc.stdout.decode().strip()
+
+    def load_state(self) -> None:
+        if self.opts.dry_run or not os.path.isfile(self.state_file):
+            return
+        try:
+            with open(
+                self.state_file, encoding="utf-8", errors="surrogateescape"
+            ) as state:
+                lines = state.read().split("\n")
+        except OSError:
+            return
+        if not lines:
+            return
+        head = lines[0].split("\t")
+        if len(head) < 2 or head[0] != "sig" or head[1] != self.state_sig:
+            return
+
+        for line in lines[1:]:
+            if not line:
+                continue
+            parts = line.split("\t")
+            tag = parts[0]
+            key = parts[1] if len(parts) > 1 else ""
+            value = parts[2] if len(parts) > 2 else ""
+            interactive = parts[3] if len(parts) > 3 else ""
+            if tag == "new":
+                self.new_decision[key] = 1 if value == "1" else 0
+                if interactive == "1":
+                    self.decision_interactive.add(key)
+                    self.decision_order.append(key)
+            elif tag == "source":
+                self.new_source.add(key)
+            elif tag == "commit":
+                self.applied_dest[key] = value
+
+    def save_state(self) -> None:
+        if self.opts.dry_run:
+            return
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+        except OSError:
+            return
+        tmp = f"{self.state_file}.tmp.{os.getpid()}"
+        try:
+            with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as state:
+                state.write(f"sig\t{self.state_sig}\n")
+                for path in self.decision_order:
+                    if path not in self.new_decision:
+                        continue
+                    state.write(f"new\t{path}\t{self.new_decision[path]}\t1\n")
+                for path, value in self.new_decision.items():
+                    if path in self.decision_interactive:
+                        continue
+                    state.write(f"new\t{path}\t{value}\t0\n")
+                for path in self.new_source:
+                    state.write(f"source\t{path}\n")
+                state.writelines(
+                    f"commit\t{sha}\t{dst}\n" for sha, dst in self.applied_dest.items()
+                )
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return
+        try:
+            os.replace(tmp, self.state_file)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def record_applied(self, sha: str) -> None:
+        dst = git("-C", self.destination, "rev-parse", "--quiet", "--verify", "HEAD")
+        if dst.returncode != 0:
+            return
+        self.applied_dest[sha] = (dst.stdout or "").rstrip("\n")
+        self.save_state()
+
+    def is_applied(self, sha: str) -> bool:
+        """Whether the destination still holds the recorded landing commit."""
+        if sha not in self.applied_dest:
+            return False
+        dst = self.applied_dest[sha]
+        exists = git(
+            "-C",
+            self.destination,
+            "cat-file",
+            "-e",
+            f"{dst}^{{commit}}",
+            stderr=subprocess.DEVNULL,
+        )
+        if exists.returncode != 0 or (
+            git(
+                "-C",
+                self.destination,
+                "merge-base",
+                "--is-ancestor",
+                dst,
+                "HEAD",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            != 0
+        ):
+            self.applied_dest.pop(sha, None)
+            self.save_state()
+            return False
+        return True
+
+    # -- changes and new-path questions ------------------------------------
+
+    def collect_changes(self, sha: str) -> None:
+        """Record the changes a commit makes, after the pathspec and filter."""
+        args = ["show", "--name-status", "--format=", "-M", sha]
+        if self.opts.diff_filter:
+            args.append(f"--diff-filter={self.opts.diff_filter}")
+        if self.opts.paths:
+            args += ["--", *self.opts.paths]
+        records: list[Change] = []
+        for line in git_out(*args).splitlines():
+            if not line:
+                continue
+            parts = line.split("\t")
+            status = parts[0]
+            if not status:
+                continue
+            records.append(
+                Change(
+                    status[0],
+                    parts[1] if len(parts) > 1 else "",
+                    parts[2] if len(parts) > 2 else "",
+                )
+            )
+        self.changes[sha] = records
+
+    def decline_path(self, path: str) -> None:
+        if path in self.declined_seen:
+            return
+        self.declined_seen.add(path)
+        self.new_declined.append(path)
+
+    def new_default_yes(self) -> bool:
+        """Enter repeats the previous answer, shown in capitals."""
+        if not self.decision_order:
+            return False
+        return self.new_decision.get(self.decision_order[-1], 0) == 1
+
+    def read_answer(self) -> str | None:
+        line = sys.stdin.readline()
+        if line == "":
+            return None
+        return line.removesuffix("\n")
+
+    def decide_new_path(self, path: str, sha: str, kind: str, src: str) -> bool:
+        """Ask once whether the copy may create a path; cache the answer.
+
+        Returns True when the path should be copied. An undo raises Undo so
+        the caller can ask its questions from the start again.
+        """
+        if path in self.new_decision:
+            if self.new_decision[path] == 1:
+                return True
+            self.decline_path(path)
+            return False
+        if self.opts.new == "skip":
+            self.new_decision[path] = 0
+            return False
+        if self.opts.dry_run:
+            self.new_decision[path] = 1
+            self.new_asked.append(path)
+            return True
+
+        if kind == "A":
+            detail = "would be added by"
+        elif kind == "R":
+            detail = f"would be created by renaming '{src}' in"
+        elif kind == "C":
+            detail = f"would be created by copying '{src}' in"
+        else:
+            detail = "would be changed by"
+
+        desc = git_out("show", "-s", "--format=%h (%s)", sha)
+        note(f"\n{self.destination} does not have '{path}'.")
+        if kind in ("A", "R", "C"):
+            note(f"It {detail} {desc}.")
+        else:
+            note(f"It {detail} {desc}; the commit that adds it is copied too.")
+
+        while True:
+            default_yes = self.new_default_yes()
+            sys.stderr.write(
+                "Copy it? [Y/n/u] " if default_yes else "Copy it? [y/N/u] "
+            )
+            sys.stderr.flush()
+            answer = self.read_answer()
+            if answer is None:
+                note()
+                die(f"no answer for '{path}'; use --new=include or --new=skip")
+            if answer == "":
+                answer = "y" if default_yes else "n"
+            lowered = answer.lower()
+            if lowered in ("y", "ye", "yes"):
+                self.new_decision[path] = 1
+                self.decision_interactive.add(path)
+                self.decision_order.append(path)
+                self.save_state()
+                return True
+            if lowered in ("n", "no"):
+                self.new_decision[path] = 0
+                self.decision_interactive.add(path)
+                self.decision_order.append(path)
+                self.decline_path(path)
+                self.save_state()
+                return False
+            if lowered in ("u", "un", "undo"):
+                if not self.decision_order:
+                    note("Nothing to undo.")
                     continue
-                fi
-                undo_path=${decision_order[-1]}
-                unset "decision_order[$((${#decision_order[@]} - 1))]"
-                decision_order=("${decision_order[@]}")
-                unset "new_decision[$undo_path]"
-                unset "decision_interactive[$undo_path]"
+                undone = self.decision_order.pop()
+                self.new_decision.pop(undone, None)
+                self.decision_interactive.discard(undone)
                 # The path is undecided again and may be accepted by the next
                 # pass, so it must not stay in the report of left-out paths.
-                unset "declined_seen[$undo_path]"
-                for p in "${new_declined[@]}"; do
-                    [[ $p == "$undo_path" ]] || kept+=("$p")
-                done
-                new_declined=("${kept[@]}")
-                save_state
-                printf 'git copy: going back to the previous question\n' >&2
-                return 2
-                ;;
-            *)
-                printf 'Please answer y, n, or u.\n' >&2
-                ;;
-        esac
-    done
-}
+                self.declined_seen.discard(undone)
+                if undone in self.new_declined:
+                    self.new_declined.remove(undone)
+                self.save_state()
+                note("git copy: going back to the previous question")
+                raise Undo
+            note("Please answer y, n, or u.")
 
-state_sig=$(compute_state_sig)
-load_state
+    def snapshot_dest_paths(self) -> None:
+        """The file set the copy starts from, before any commit is applied."""
+        self.filter_have = set()
+        if (
+            git(
+                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
+            ).returncode
+            == 0
+        ):
+            for path in git_out(
+                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
+            ).splitlines():
+                if path:
+                    self.filter_have.add(path)
 
-# The file set the copy starts from, before any commit is applied.
-snapshot_dest_paths() {
-    local path
-    filter_have=()
-    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
-        while IFS= read -r path; do
-            filter_have[$path]=1
-        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
-    fi
-}
+    def filter_new_changes(self, sha: str) -> None:
+        """Keep changes to paths the destination has; ask about the rest.
 
-# Keep changes to paths the destination has, and consult --new for the rest.
-# Added files and renames are dropped without asking under --new=skip, so a
-# rename leaves both sides alone and the old path stays untouched. Accepted
-# paths enter the simulated file set, so later commits need no second answer.
-filter_new_changes() {
-    local sha=$1 kind p1 p2 included='' rc
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        case $kind in
-            A)
-                if [[ -n ${filter_have[$p1]+set} ]]; then
+        Added files and renames are dropped without asking under --new=skip, so
+        a rename leaves both sides alone and the old path stays untouched.
+        Accepted paths enter the simulated file set, so later commits need no
+        second answer.
+        """
+        included: list[Change] = []
+        for change in self.changes[sha]:
+            kind, src, dst = change.kind, change.src, change.dst
+            if kind == "A":
+                if src in self.filter_have:
                     # The destination already has the path, so the addition
                     # is already done.
-                    :
-                elif [[ -n ${new_source[$p1]+set} ]]; then
+                    continue
+                if src in self.new_source:
                     # A rename or copy already accepted this path as its
                     # source, so pull in the commit that creates it.
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    filter_have[$p1]=1
-                else
-                    rc=0
-                    decide_new_path "$p1" "$sha" A '' || rc=$?
-                    case $rc in
-                        0)
-                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                            filter_have[$p1]=1
-                            ;;
-                        2) return 2 ;;
-                    esac
-                fi
-                ;;
-            R|C)
-                if [[ -n ${filter_have[$p2]+set} ]]; then
+                    included.append(change)
+                    self.filter_have.add(src)
+                    continue
+                if self.decide_new_path(src, sha, "A", ""):
+                    included.append(change)
+                    self.filter_have.add(src)
+            elif kind in ("R", "C"):
+                if dst in self.filter_have:
                     # The target already exists, so this creates no path.
                     # Leave both sides alone, as --new=skip does.
-                    :
-                else
-                    rc=0
-                    decide_new_path "$p2" "$sha" "$kind" "$p1" || rc=$?
-                    case $rc in
-                        0)
-                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                            # The source is needed to create the target, so
-                            # pull in the commit that adds it without a second
-                            # question. Keep this separate from new_decision
-                            # so a later modification of the source still asks.
-                            new_source[$p1]=1
-                            save_state
-                            if [[ $kind == R ]]; then
-                                unset 'filter_have[$p1]'
-                            fi
-                            filter_have[$p2]=1
-                            ;;
-                        2) return 2 ;;
-                    esac
-                fi
-                ;;
-            D)
-                if [[ -n ${filter_have[$p1]+set} ]]; then
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                    unset 'filter_have[$p1]'
-                fi
-                ;;
-            *)
-                if [[ -n ${filter_have[$p1]+set} ]]; then
-                    included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                else
-                    rc=0
-                    decide_new_path "$p1" "$sha" "$kind" '' || rc=$?
-                    case $rc in
-                        0)
-                            included+=$kind$'\t'$p1$'\t'$p2$'\n'
-                            filter_have[$p1]=1
-                            ;;
-                        2) return 2 ;;
-                    esac
-                fi
-                ;;
-        esac
-    done <<<"${changes[$sha]}"
-    changes[$sha]=$included
-}
+                    continue
+                if self.decide_new_path(dst, sha, kind, src):
+                    included.append(change)
+                    # The source is needed to create the target, so pull in
+                    # the commit that adds it without a second question. Keep
+                    # this separate from new_decision so a later modification
+                    # of the source still asks.
+                    self.new_source.add(src)
+                    self.save_state()
+                    if kind == "R":
+                        self.filter_have.discard(src)
+                    self.filter_have.add(dst)
+            elif kind == "D":
+                if src in self.filter_have:
+                    included.append(change)
+                    self.filter_have.discard(src)
+            else:
+                if src in self.filter_have:
+                    included.append(change)
+                elif self.decide_new_path(src, sha, kind, ""):
+                    included.append(change)
+                    self.filter_have.add(src)
+        self.changes[sha] = included
 
-# Generate one patch per commit, honoring the pathspec. A commit that touches
-# none of the paths produces no patch at all, so it is skipped. The ^! range
-# names exactly one commit; a bare commit plus a pathspec would let format-patch
-# walk back to an ancestor that touches the path. --root does the same for a
-# commit without a parent. The patches are generated again when they are
-# applied, because run-time dependency handling can adjust a commit's changes.
-set_rev_args() {
-    if git rev-parse --verify --quiet "$1^" >/dev/null; then
-        rev_args=("$1^!")
-    else
-        rev_args=(--root "$1")
-    fi
-}
+    # -- patches and providers ---------------------------------------------
 
-make_patch() {
-    local sha=$1 out=$2 kind p1 p2
-    local -a selected=()
-    set_rev_args "$sha"
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        selected+=("$p1")
-        [[ -n $p2 ]] && selected+=("$p2")
-    done <<<"${changes[$sha]}"
+    def rev_args(self, sha: str) -> list[str]:
+        """Name exactly one commit, even without a parent."""
+        if git("rev-parse", "--verify", "--quiet", f"{sha}^").returncode == 0:
+            return [f"{sha}^!"]
+        return ["--root", sha]
 
-    if ((${#selected[@]})); then
-        GIT_LITERAL_PATHSPECS=1 \
-            git format-patch --full-index --stdout "${rev_args[@]}" \
-            -- "${selected[@]}" >"$out"
-    elif ((${#paths[@]})) || [[ $new != include ]] || [[ -n $diff_filter ]]; then
-        # Nothing matched the pathspec or filters; an empty commit does not
-        # get a header either, as before.
-        : >"$out"
-    else
-        git format-patch --full-index --stdout "${rev_args[@]}" >"$out"
-    fi
-}
+    def make_patch(self, sha: str, out_path: str) -> None:
+        """Generate a commit's patch, honoring the pathspec."""
+        selected: list[str] = []
+        for change in self.changes.get(sha, []):
+            selected.append(change.src)
+            if change.dst:
+                selected.append(change.dst)
 
-# The ancestor that introduced a path, nearest first. A path can arrive through
-# an addition or as the target of a rename or copy; a merge commit is skipped
-# because the copy cannot replay it, so a side-branch commit is a better
-# provider.
-provider_supplies() {
-    local sha=$1 need=$2 status p1 p2 kind
-    while IFS=$'\t' read -r status p1 p2; do
-        [[ -n $status ]] || continue
-        kind=${status:0:1}
-        case $kind in
-            A) [[ $p1 == "$need" ]] && return 0 ;;
-            R|C) [[ $p2 == "$need" ]] && return 0 ;;
-        esac
-    done < <(git show --name-status --format= -M "$sha" -- "$need")
-    return 1
-}
+        if selected:
+            env = dict(os.environ)
+            env["GIT_LITERAL_PATHSPECS"] = "1"
+            with open(out_path, "wb") as out:
+                subprocess.run(
+                    [
+                        "git",
+                        "format-patch",
+                        "--full-index",
+                        "--stdout",
+                        *self.rev_args(sha),
+                        "--",
+                        *selected,
+                    ],
+                    stdout=out,
+                    check=True,
+                    env=env,
+                )
+        elif self.opts.paths or self.opts.new != "include" or self.opts.diff_filter:
+            # Nothing matched the pathspec or filters; an empty commit does
+            # not get a header either.
+            open(out_path, "wb").close()
+        else:
+            with open(out_path, "wb") as out:
+                subprocess.run(
+                    [
+                        "git",
+                        "format-patch",
+                        "--full-index",
+                        "--stdout",
+                        *self.rev_args(sha),
+                    ],
+                    stdout=out,
+                    check=True,
+                )
 
-provider_for() {
-    local consumer=$1 need=$2 sha
-    while IFS= read -r sha; do
-        [[ -n $sha ]] || continue
-        if provider_supplies "$sha" "$need"; then
-            printf '%s\n' "$sha"
-            return 0
-        fi
-    done < <(git log --full-history --no-merges --diff-filter=ARC \
-        --format=%H "$consumer" -- "$need")
-    return 0
-}
-
-print_declined_paths() {
-    ((${#new_declined[@]})) || return 0
-    printf '\ngit copy: left these new paths out:\n' >&2
-    printf '  %s\n' "${new_declined[@]}" >&2
-    printf 'Re-run from an earlier commit with --new=include to add them.\n' >&2
-}
-
-reset_prepass() {
-    local path
-    patched=()
-    changes=()
-    new_asked=()
-    new_declined=()
-    declined_seen=()
-    # A rename source accepted by the pass that was undone must not stay
-    # eligible for an unprompted addition, so start from the hints the copy
-    # began with.
-    new_source=()
-    for path in "${prepass_sources[@]}"; do
-        new_source[$path]=1
-    done
-    if [[ $new != include ]]; then
-        snapshot_dest_paths
-    fi
-}
-
-patched=()
-scratch_patch=$patch_dir/scratch.patch
-prepass_sources=()
-((${#new_source[@]})) && prepass_sources=("${!new_source[@]}")
-while :; do
-    reset_prepass
-    undo=0
-    for sha in "${commits[@]}"; do
-        collect_changes "$sha"
-
-        if [[ $new != include ]]; then
-            rc=0
-            filter_new_changes "$sha" || rc=$?
-            if ((rc == 2)); then
-                undo=1
-                break
-            fi
-        fi
-
-        make_patch "$sha" "$scratch_patch"
-        # Keep an already-copied commit in the plan even when its changes no
-        # longer make a patch (the destination now has them), so resuming can
-        # skip it and still finish instead of reporting nothing to copy.
-        if [[ -s $scratch_patch ]] || is_applied "$sha"; then
-            patched+=("$sha")
-        fi
-    done
-    ((undo)) || break
-done
-
-if ((${#patched[@]} == 0)); then
-    rm -f "$state_file"
-    if [[ $new == ask ]] && ((${#new_declined[@]})); then
-        print_declined_paths
-        exit 0
-    fi
-    if ((${#paths[@]})); then
-        echo "git copy: no commits touch ${paths[*]}" >&2
-    else
-        echo 'git copy: no commits to copy' >&2
-    fi
-    exit 1
-fi
-
-# Describe the copy without touching the destination: the commits in order,
-# the files each changes (verbose), any path a commit expects but the
-# destination does not have, and the full set of files at the end.
-print_plan() {
-    local sha row line kind p1 p2 need result provider
-    local consumer_index provider_index
-    local -a changed=() all_paths=() missing=() unique=()
-    declare -A have=() missing_seen=() commit_index=()
-    local i=0
-
-    for sha in "${patched[@]}"; do
-        commit_index[$sha]=$i
-        i=$((i + 1))
-    done
-
-    if git -C "$destination" rev-parse --verify --quiet HEAD >/dev/null; then
-        while IFS= read -r p1; do
-            have[$p1]=1
-        done < <(git -C "$destination" ls-tree -r --name-only HEAD)
-    fi
-
-    if ((${#patched[@]} == 1)); then
-        printf 'Would copy 1 commit to %s:\n' "$destination"
-    else
-        printf 'Would copy %d commits to %s:\n' "${#patched[@]}" "$destination"
-    fi
-
-    for sha in "${patched[@]}"; do
-        git show -s --format='  %h %s' "$sha"
-        changed=()
-
-        while IFS=$'\t' read -r kind p1 p2; do
-            [[ -n $kind ]] || continue
-            need=''
-            result=''
-            case $kind in
-                R|C)
-                    need=$p1
-                    result=$p2
-                    line="$kind $p1 -> $p2"
-                    ;;
-                A)
-                    result=$p1
-                    line="A $p1"
-                    ;;
-                D)
-                    need=$p1
-                    line="D $p1"
-                    ;;
-                *)
-                    need=$p1
-                    result=$p1
-                    line="$kind $p1"
-                    ;;
-            esac
-
-            if [[ -n $need && -z ${have[$need]+set} ]]; then
-                row=$sha$'\t'$need
-                if [[ -z ${missing_seen[$row]+set} ]]; then
-                    missing_seen[$row]=1
-                    missing+=("$row")
-                fi
-            fi
-
-            [[ -n $result ]] && have[$result]=1
-            case $kind in
-                D|R) unset 'have[$need]' ;;
-            esac
-
-            changed+=("$line")
-            all_paths+=("$p1")
-            [[ -n $p2 ]] && all_paths+=("$p2")
-        done <<<"${changes[$sha]}"
-
-        if ((verbose)); then
-            if ((${#changed[@]} == 0)); then
-                printf '    (empty)\n'
-            else
-                for line in "${changed[@]}"; do
-                    printf '    %s\n' "$line"
-                done
-            fi
-        fi
-    done
-
-    if ((${#missing[@]})); then
-        printf '\nMissing from destination:\n'
-        for row in "${missing[@]}"; do
-            sha=${row%%$'\t'*}
-            need=${row#*$'\t'}
-            printf '  %s needed by %s\n' "$need" "$(git show -s --format=%h "$sha")"
-
-            provider=$(provider_for "$sha" "$need")
-            if [[ -z $provider ]]; then
-                printf '    no ancestor of this commit introduces it\n'
+    def provider_supplies(self, sha: str, need: str) -> bool:
+        out = git_out("show", "--name-status", "--format=", "-M", sha, "--", need)
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if not parts or not parts[0]:
                 continue
-            fi
+            kind = parts[0][0]
+            src = parts[1] if len(parts) > 1 else ""
+            dst = parts[2] if len(parts) > 2 else ""
+            if kind == "A" and src == need:
+                return True
+            if kind in ("R", "C") and dst == need:
+                return True
+        return False
 
-            consumer_index=${commit_index[$sha]}
-            if [[ -n ${commit_index[$provider]+set} ]]; then
-                provider_index=${commit_index[$provider]}
-                if ((provider_index > consumer_index)); then
-                    printf '    introduced by %s (%s), which comes later in the copy\n' \
-                        "$(git show -s --format=%h "$provider")" \
-                        "$(git show -s --format=%s "$provider")"
-                else
-                    printf '    introduced by %s (%s), which is already in the copy\n' \
-                        "$(git show -s --format=%h "$provider")" \
-                        "$(git show -s --format=%s "$provider")"
-                fi
-            else
-                printf '    introduced by %s (%s), which is not in the copy\n' \
-                    "$(git show -s --format=%h "$provider")" \
-                    "$(git show -s --format=%s "$provider")"
-            fi
-        done
-    fi
+    def provider_for(self, consumer: str, need: str) -> str | None:
+        """The ancestor that introduced a path, nearest first.
 
-    if ((${#all_paths[@]})); then
-        mapfile -t unique < <(printf '%s\n' "${all_paths[@]}" | LC_ALL=C sort -u)
-        printf '\nFiles (%d):\n' "${#unique[@]}"
-        printf '  %s\n' "${unique[@]}"
-    fi
+        A path can arrive through an addition or as the target of a rename or
+        copy; a merge commit is skipped because the copy cannot replay it, so
+        a side-branch commit is a better provider.
+        """
+        out = git_out(
+            "log",
+            "--full-history",
+            "--no-merges",
+            "--diff-filter=ARC",
+            "--format=%H",
+            consumer,
+            "--",
+            need,
+        )
+        for sha in out.splitlines():
+            if sha and self.provider_supplies(sha, need):
+                return sha
+        return None
 
-    if [[ $new == ask ]] && ((${#new_asked[@]})); then
-        printf '\nWould ask before copying these new paths (%d):\n' \
-            "${#new_asked[@]}"
-        printf '  %s\n' "${new_asked[@]}"
-    fi
-}
+    def print_declined_paths(self) -> None:
+        if not self.new_declined:
+            return
+        note("\ngit copy: left these new paths out:")
+        for path in self.new_declined:
+            note(f"  {path}")
+        note("Re-run from an earlier commit with --new=include to add them.")
 
-if ((dry_run)); then
-    print_plan
-    exit 0
-fi
+    # -- the plan ----------------------------------------------------------
 
-if ! git -C "$destination" diff --quiet ||
-    ! git -C "$destination" diff --cached --quiet; then
-    die "destination has uncommitted changes: $destination"
-fi
+    def reset_prepass(self) -> None:
+        self.patched = []
+        self.changes = {}
+        self.new_asked = []
+        self.new_declined = []
+        self.declined_seen = set()
+        # A rename source accepted by a pass that was undone must not stay
+        # eligible for an unprompted addition, so start from the hints the
+        # copy began with.
+        self.new_source = set(self.prepass_sources)
+        if self.opts.new != "include":
+            self.snapshot_dest_paths()
 
-if [[ -d $git_dir/rebase-apply ]]; then
-    die "destination has an am session in progress: $destination
-Run 'git -C $destination am --abort' first, or finish it by hand."
-fi
+    def prepass(self) -> None:
+        """Decide which commits and which of their changes the copy includes."""
+        self.prepass_sources = set(self.new_source)
+        while True:
+            self.reset_prepass()
+            undo = False
+            for sha in self.commits:
+                self.collect_changes(sha)
+                if self.opts.new != "include":
+                    try:
+                        self.filter_new_changes(sha)
+                    except Undo:
+                        undo = True
+                        break
+                self.make_patch(sha, self.scratch_patch)
+                # Keep an already-copied commit in the plan even when its
+                # changes no longer make a patch (the destination now has
+                # them), so resuming can skip it and still finish instead of
+                # reporting nothing to copy.
+                if os.path.getsize(self.scratch_patch) > 0 or self.is_applied(sha):
+                    self.patched.append(sha)
+            if not undo:
+                break
 
-# Ctrl-C during a patch or in git conflicts stops the copy. Abort the am
-# session so the destination is left clean, and do not start the next commit.
-interrupted() {
-    local status=$1
-    trap - INT TERM HUP
-    if [[ -d $git_dir/rebase-apply ]]; then
-        printf '\ngit copy: interrupted; aborting the am session in %s\n' \
-            "$destination" >&2
-        git -C "$destination" am --abort >/dev/null 2>&1 || true
-    else
-        printf '\ngit copy: interrupted\n' >&2
-    fi
-    exit "$status"
-}
-trap 'interrupted 130' INT
-trap 'interrupted 143' TERM
-trap 'interrupted 129' HUP
+    def print_plan(self) -> None:
+        """Describe the copy without touching the destination."""
+        commit_index: dict[str, int] = {}
+        for index, sha in enumerate(self.patched):
+            commit_index[sha] = index
 
-# git am -3 reconstructs the pre-image from the blob named on each patch's
-# index line. Those blobs live in the source repository, so copy them into the
-# destination; without them am reports "sha1 information is lacking" instead
-# of merging against the destination's version of the file.
-declare -A imported_blob=()
-import_preimage_blobs() {
-    local patch blob
-    local -a blobs=()
-    for patch in "$@"; do
-        while IFS= read -r blob; do
-            [[ -n $blob ]] || continue
-            [[ $blob =~ ^0+$ ]] && continue
-            [[ -z ${imported_blob[$blob]+set} ]] || continue
-            imported_blob[$blob]=1
-            blobs+=("$blob")
-        done < <(sed -n 's/^index \([0-9a-f][0-9a-f]*\)\.\..*/\1/p' "$patch")
-    done
-    ((${#blobs[@]})) || return 0
-    printf '%s\n' "${blobs[@]}" |
-        git pack-objects --stdout -q |
-        git -C "$destination" unpack-objects -q
-}
+        have: set[str] = set()
+        if (
+            git(
+                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
+            ).returncode
+            == 0
+        ):
+            for path in git_out(
+                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
+            ).splitlines():
+                if path:
+                    have.add(path)
 
-dest_has() {
-    git -C "$destination" cat-file -e "HEAD:$1" 2>/dev/null
-}
+        if len(self.patched) == 1:
+            say(f"Would copy 1 commit to {self.destination}:")
+        else:
+            say(f"Would copy {len(self.patched)} commits to {self.destination}:")
 
-# Drop deletion records for paths the destination already lacks. Those changes
-# are already done; pulling in the commit that added the file only to delete it
-# again would be pointless. Returns 0 when a record was dropped.
-drop_satisfied_deletions() {
-    local sha=$1 kind p1 p2 out='' removed=0
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        if [[ $kind == D ]] && ! dest_has "$p1"; then
-            removed=1
-            continue
-        fi
-        out+=$kind$'\t'$p1$'\t'$p2$'\n'
-    done <<<"${changes[$sha]}"
-    if ((removed)); then
-        changes[$sha]=$out
-    fi
-    ((removed))
-}
+        missing: list[tuple[str, str]] = []
+        missing_seen: set[tuple[str, str]] = set()
+        all_paths: list[str] = []
 
-change_supplies() {
-    local sha=$1 path=$2 kind p1 p2
-    while IFS=$'\t' read -r kind p1 p2; do
-        case $kind in
-            A) [[ $p1 == "$path" ]] && return 0 ;;
-            R|C) [[ $p2 == "$path" ]] && return 0 ;;
-        esac
-    done <<<"${changes[$sha]}"
-    return 1
-}
+        for sha in self.patched:
+            say(git_out("show", "-s", "--format=  %h %s", sha))
+            changed: list[str] = []
+            for change in self.changes[sha]:
+                kind, src, dst = change.kind, change.src, change.dst
+                need = ""
+                result = ""
+                if kind in ("R", "C"):
+                    need, result = src, dst
+                    line = f"{kind} {src} -> {dst}"
+                elif kind == "A":
+                    result = src
+                    line = f"A {src}"
+                elif kind == "D":
+                    need = src
+                    line = f"D {src}"
+                else:
+                    need = result = src
+                    line = f"{kind} {src}"
 
-print_changes() {
-    local sha=$1 kind p1 p2
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        case $kind in
-            R|C) printf '    %s %s -> %s\n' "$kind" "$p1" "$p2" >&2 ;;
-            *) printf '    %s %s\n' "$kind" "$p1" >&2 ;;
-        esac
-    done <<<"${changes[$sha]}"
-}
+                if need and need not in have:
+                    row = (sha, need)
+                    if row not in missing_seen:
+                        missing_seen.add(row)
+                        missing.append(row)
 
-confirm_include() {
-    local answer
-    while :; do
-        printf 'Include it and continue? [y/N] ' >&2
-        if ! IFS= read -r answer <&3; then
-            printf '\n' >&2
+                if result:
+                    have.add(result)
+                if kind in ("D", "R"):
+                    have.discard(need)
+
+                changed.append(line)
+                all_paths.append(src)
+                if dst:
+                    all_paths.append(dst)
+
+            if self.opts.verbose:
+                if not changed:
+                    say("    (empty)")
+                else:
+                    for line in changed:
+                        say(f"    {line}")
+
+        if missing:
+            say("\nMissing from destination:")
+            for sha, need in missing:
+                say(f"  {need} needed by {short_sha(sha)}")
+                provider = self.provider_for(sha, need)
+                if provider is None:
+                    say("    no ancestor of this commit introduces it")
+                    continue
+                consumer_index = commit_index[sha]
+                provider_desc = git_out("show", "-s", "--format=%h (%s)", provider)
+                if provider in commit_index:
+                    provider_index = commit_index[provider]
+                    if provider_index > consumer_index:
+                        say(
+                            f"    introduced by {provider_desc}, "
+                            "which comes later in the copy"
+                        )
+                    else:
+                        say(
+                            f"    introduced by {provider_desc}, "
+                            "which is already in the copy"
+                        )
+                else:
+                    say(f"    introduced by {provider_desc}, which is not in the copy")
+
+        if all_paths:
+            unique = sorted(set(all_paths))
+            say(f"\nFiles ({len(unique)}):")
+            for path in unique:
+                say(f"  {path}")
+
+        if self.opts.new == "ask" and self.new_asked:
+            say(f"\nWould ask before copying these new paths ({len(self.new_asked)}):")
+            for path in self.new_asked:
+                say(f"  {path}")
+
+    # -- applying ----------------------------------------------------------
+
+    def interrupted(self, status: int) -> NoReturn:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        if os.path.isdir(os.path.join(self.git_dir, "rebase-apply")):
+            note(
+                f"\ngit copy: interrupted; aborting the am session in {self.destination}"
+            )
+            subprocess.run(
+                ["git", "-C", self.destination, "am", "--abort"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            note("\ngit copy: interrupted")
+        sys.exit(status)
+
+    def import_preimage_blobs(self, patches: list[str]) -> None:
+        """Copy the source pre-image blobs into the destination.
+
+        git am -3 reconstructs the pre-image from the blob named on each
+        patch's index line. Those blobs live in the source repository, so
+        without this am reports "sha1 information is lacking" instead of
+        merging against the destination's version of the file.
+        """
+        blobs: list[str] = []
+        imported: set[str] = set()
+        for patch in patches:
+            with open(patch, encoding="utf-8", errors="surrogateescape") as handle:
+                for line in handle:
+                    match = re.match(r"^index ([0-9a-f]+)\.\.", line)
+                    if not match:
+                        continue
+                    blob = match.group(1)
+                    if re.fullmatch(r"0+", blob):
+                        continue
+                    if blob in imported:
+                        continue
+                    imported.add(blob)
+                    blobs.append(blob)
+        if not blobs:
+            return
+        packed = subprocess.run(
+            ["git", "pack-objects", "--stdout", "-q"],
+            input=("\n".join(blobs) + "\n").encode(),
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout
+        subprocess.run(
+            ["git", "-C", self.destination, "unpack-objects", "-q"],
+            input=packed,
+            check=True,
+        )
+
+    def dest_has(self, path: str) -> bool:
+        return (
+            git(
+                "-C",
+                self.destination,
+                "cat-file",
+                "-e",
+                f"HEAD:{path}",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
+    def drop_satisfied_deletions(self, sha: str) -> bool:
+        """Drop deletions of paths the destination already lacks."""
+        kept: list[Change] = []
+        removed = False
+        for change in self.changes[sha]:
+            if change.kind == "D" and not self.dest_has(change.src):
+                removed = True
+                continue
+            kept.append(change)
+        if removed:
+            self.changes[sha] = kept
+        return removed
+
+    def change_supplies(self, sha: str, path: str) -> bool:
+        for change in self.changes[sha]:
+            if change.kind == "A" and change.src == path:
+                return True
+            if change.kind in ("R", "C") and change.dst == path:
+                return True
+        return False
+
+    def print_changes(self, sha: str) -> None:
+        for change in self.changes[sha]:
+            if change.kind in ("R", "C"):
+                note(f"    {change.kind} {change.src} -> {change.dst}")
+            else:
+                note(f"    {change.kind} {change.src}")
+
+    def confirm_include(self) -> bool:
+        while True:
+            sys.stderr.write("Include it and continue? [y/N] ")
+            sys.stderr.flush()
+            answer = self.read_answer()
+            if answer is None:
+                note()
+                return False
+            lowered = answer.lower()
+            if lowered in ("", "n", "no"):
+                return False
+            if lowered in ("y", "ye", "yes"):
+                return True
+            note("Please answer y or n.")
+
+    def have_conflicts_tool(self) -> bool:
+        if shutil.which("git-conflicts"):
+            return True
+        return (
+            git(
+                "config",
+                "--get",
+                "alias.conflicts",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
+    def should_open_conflicts(self) -> bool:
+        if self.opts.conflicts == "skip":
+            return False
+        if self.opts.conflicts == "open":
+            return True
+        return os.isatty(0) and os.isatty(1) and self.have_conflicts_tool()
+
+    def resolve_conflicts(self, sha: str) -> int:
+        """Open the resolver and continue the am session.
+
+        Returns 0 when the commit was recorded or resolved to nothing, 2 when
+        the resolver quit with conflicts left, and 1 when something else
+        needs the user.
+        """
+        if not self.have_conflicts_tool():
+            note("git copy: --conflicts=open needs the git conflicts command")
             return 1
-        fi
-        case $answer in
-            ''|[nN]|[nN][oO]) return 1 ;;
-            [yY]|[yY][eE][sS]) return 0 ;;
-            *) printf 'Please answer y or n.\n' >&2 ;;
-        esac
-    done
-}
-
-have_conflicts_tool() {
-    command -v git-conflicts >/dev/null 2>&1 ||
-        git config --get alias.conflicts >/dev/null 2>&1
-}
-
-should_open_conflicts() {
-    case $conflicts in
-        skip) return 1 ;;
-        open) return 0 ;;
-        *) [[ -t 0 && -t 1 ]] && have_conflicts_tool ;;
-    esac
-}
-
-# Resolve the failed patch with the interactive resolver, then continue the
-# am session. Returns 0 when the commit was recorded or resolved to nothing,
-# 2 when the resolver quit with conflicts left (after aborting the am session),
-# and 1 when something else needs the user.
-resolve_conflicts() {
-    local sha=$1
-    if ! have_conflicts_tool; then
-        printf 'git copy: --conflicts=open needs the git conflicts command\n' >&2
-        return 1
-    fi
-    git -C "$destination" conflicts
-    if [[ -n $(git -C "$destination" diff --name-only --diff-filter=U) ]]; then
-        printf 'git copy: conflicts remain in %s; aborting the am session\n' \
-            "$destination" >&2
-        git -C "$destination" am --abort >/dev/null 2>&1 || true
-        return 2
-    fi
-    # Resolving every conflict to the destination's side can undo the whole
-    # patch. am --continue refuses an empty result ("No changes - did you
-    # forget to use git add?"), so drop the commit instead; it was already
-    # applied. Both diffs must be empty, or the resolution was left unstaged
-    # and am should report that as before.
-    if git -C "$destination" diff --cached --quiet &&
-        git -C "$destination" diff --quiet; then
-        if ! git -C "$destination" am --skip >/dev/null 2>&1; then
-            printf 'git copy: could not skip the empty commit in %s\n' \
-                "$destination" >&2
-            return 1
-        fi
-        printf 'git copy: %s had no changes after resolving; dropped it\n' \
-            "$(git show -s --format='%h %s' "$sha")" >&2
-        return 0
-    fi
-    if git -C "$destination" am --continue; then
-        return 0
-    fi
-    printf 'git copy: could not continue the am session in %s\n' "$destination" >&2
-    return 1
-}
-
-declare -A attempted=() skip_reason=() dependency_handled=()
-skipped=()
-
-record_skip() {
-    [[ -n ${skip_reason[$1]+set} ]] || skipped+=("$1")
-    skip_reason[$1]=$2
-}
-
-# Set dep_path and dep_kind to the first changed path whose destination state
-# differs from the source pre-image: absent, or present with another blob.
-# Added files need no pre-image, and a deletion's content does not matter.
-next_dependency() {
-    local sha=$1 kind p1 p2 dest src
-    dep_path=''
-    dep_kind=''
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        case $kind in
-            A|D) continue ;;
-        esac
-        [[ -n ${dependency_handled[$sha:$p1]+set} ]] && continue
-        if dest=$(git -C "$destination" rev-parse --quiet --verify "HEAD:$p1"); then
-            src=$(git rev-parse --quiet --verify "$sha^:$p1") || src=''
-            [[ $dest == "$src" ]] && continue
-        fi
-        dep_path=$p1
-        dep_kind=$kind
-        return 0
-    done <<<"${changes[$sha]}"
-    return 1
-}
-
-# The newest ancestor of $1 that has $3 at $2, or empty. Extra git log
-# arguments select the history to search.
-find_basis() {
-    local consumer=$1 path=$2 blob=$3 sha
-    shift 3
-    while IFS= read -r sha; do
-        [[ -n $sha ]] || continue
-        if [[ $(git rev-parse --quiet --verify "$sha:$path") == "$blob" ]]; then
-            printf '%s\n' "$sha"
-            return 0
-        fi
-    done < <(git log --full-history --format=%H "$@" -- "$path")
-    return 0
-}
-
-# Print what the catch-up applies to the path: the change from the version the
-# destination has to the version the consumer's parent expects.
-print_catch_up_diff() {
-    local basis=$1 consumer=$2 path=$3 out
-    out=$(git --no-pager diff --no-color --no-ext-diff \
-        "$basis" "$consumer^" -- "$path") || return 0
-    [[ -n $out ]] || return 0
-    printf '\nCatching up changes %s from %s to the parent of %s:\n' \
-        "$path" "$(git show -s --format=%h "$basis")" \
-        "$(git show -s --format=%h "$consumer")" >&2
-    printf '%s\n' "$out" >&2
-}
-
-# Print the commits that would carry a path from the basis to the consumer's
-# parent, with the paths each would copy under the current filters. The
-# simulated file set lets --new=skip see files added by an earlier commit in
-# the same catch-up chain.
-preview_gap_commits() {
-    local consumer=$1 path=$2 basis=$3 c kind p1 p2 out p
-    declare -A preview_have=()
-    while IFS= read -r p; do
-        preview_have[$p]=1
-    done < <(git -C "$destination" ls-tree -r --name-only HEAD)
-
-    while IFS= read -r c; do
-        [[ -n $c ]] || continue
-        collect_changes "$c"
-        if [[ $new == skip ]]; then
-            out=''
-            while IFS=$'\t' read -r kind p1 p2; do
-                [[ -n $kind ]] || continue
-                case $kind in
-                    A|R|C) ;;
-                    D)
-                        if [[ -n ${preview_have[$p1]+set} ]]; then
-                            out+=$kind$'\t'$p1$'\t'$p2$'\n'
-                            unset 'preview_have[$p1]'
-                        fi
-                        ;;
-                    *)
-                        if [[ -n ${preview_have[$p1]+set} ]]; then
-                            out+=$kind$'\t'$p1$'\t'$p2$'\n'
-                        fi
-                        ;;
-                esac
-            done <<<"${changes[$c]}"
-            changes[$c]=$out
-        fi
-        printf '  %s\n' "$(git show -s --format='%h %s' "$c")" >&2
-        if [[ -z ${changes[$c]} ]]; then
-            printf '    (nothing under the current filters)\n' >&2
-        else
-            print_changes "$c"
-        fi
-    done < <(git rev-list --reverse --no-merges "$basis..$consumer^" -- "$path")
-}
-
-drop_path_change() {
-    local sha=$1 path=$2 kind p1 p2 out='' removed=0
-    while IFS=$'\t' read -r kind p1 p2; do
-        [[ -n $kind ]] || continue
-        if [[ $kind != R && $kind != C && $p1 == "$path" ]]; then
-            removed=1
-            continue
-        fi
-        out+=$kind$'\t'$p1$'\t'$p2$'\n'
-    done <<<"${changes[$sha]}"
-    if ((removed)); then
-        changes[$sha]=$out
-    fi
-    ((removed))
-}
-
-apply_with_deps() {
-    local sha=$1 depth=$2 patch rc
-    local had_changes=0 existed
-    if is_applied "$sha"; then
-        ((verbose)) && printf 'git copy: %s is already copied\n' \
-            "$(git show -s --format='%h %s' "$sha")" >&2
-        return 0
-    fi
-    [[ -n ${changes[$sha]} ]] && had_changes=1
-    drop_satisfied_deletions "$sha" || true
-
-    while next_dependency "$sha"; do
-        existed=0
-        dest_has "$dep_path" && existed=1
-        if ! resolve_dependency "$sha" "$dep_path" "$dep_kind" "$depth"; then
-            record_skip "$sha" "needs $dep_path"
-            return 1
-        fi
-        # A path that was absent is checked again: the provider only adds its
-        # first version, so the same path may still be behind and need the
-        # commits between that version and the consumer's parent.
-        if ((existed)); then
-            dependency_handled[$sha:$dep_path]=1
-        fi
-    done
-
-    patch=$(mktemp "$patch_dir/apply.XXXXXX") || return 1
-    make_patch "$sha" "$patch"
-    if ((had_changes)) && [[ -z ${changes[$sha]} ]]; then
-        : >"$patch"
-    fi
-    if [[ ! -s $patch ]]; then
-        return 2
-    fi
-
-    import_preimage_blobs "$patch"
-    if git -C "$destination" am "${am_args[@]}" <"$patch"; then
-        record_applied "$sha"
-        return 0
-    fi
-
-    if [[ $conflicts == stop ]]; then
-        cat >&2 <<EOF
-git copy: stopped while copying into $destination.
-The failed commit is left in place; resolve it and run
-'git -C $destination am --continue', or 'git -C $destination am --abort'.
-EOF
-        exit 1
-    fi
-
-    if should_open_conflicts; then
-        rc=0
-        resolve_conflicts "$sha" || rc=$?
-        case $rc in
-            0)
-                record_applied "$sha"
-                return 0
-                ;;
-            2)
-                printf 'git copy: skipped %s after quitting git conflicts\n' \
-                    "$(git show -s --format='%h %s' "$sha")" >&2
-                record_skip "$sha" 'conflicts left unresolved'
+        git("-C", self.destination, "conflicts", capture=False)
+        if git_out("-C", self.destination, "diff", "--name-only", "--diff-filter=U"):
+            note(
+                f"git copy: conflicts remain in {self.destination}; "
+                "aborting the am session"
+            )
+            git(
+                "-C",
+                self.destination,
+                "am",
+                "--abort",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return 2
+        # Resolving every conflict to the destination's side can undo the
+        # whole patch. am --continue refuses an empty result ("No changes -
+        # did you forget to use git add?"), so drop the commit instead; it
+        # was already applied. Both diffs must be empty, or the resolution
+        # was left unstaged and am should report that as before.
+        if (
+            git(
+                "-C",
+                self.destination,
+                "diff",
+                "--cached",
+                "--quiet",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+            and git(
+                "-C",
+                self.destination,
+                "diff",
+                "--quiet",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        ):
+            if (
+                git(
+                    "-C",
+                    self.destination,
+                    "am",
+                    "--skip",
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ).returncode
+                != 0
+            ):
+                note(f"git copy: could not skip the empty commit in {self.destination}")
                 return 1
-                ;;
-            *)
-                printf 'git copy: stopping with the am session in %s\n' \
-                    "$destination" >&2
-                exit 1
-                ;;
-        esac
-    fi
-
-    git -C "$destination" am --abort >/dev/null 2>&1 || true
-    printf 'git copy: skipped %s\n' "$(git show -s --format='%h %s' "$sha")" >&2
-    record_skip "$sha" 'did not apply cleanly'
-    return 1
-}
-
-# Resolve one path whose destination state differs from the source pre-image.
-# Absent paths need the commit that introduces them, and skipping that commit
-# blocks the consumer. A path with different content needs the commits between
-# the destination's version and the source parent; skipping those just leaves
-# the consumer to merge. Returns 1 only when the consumer cannot proceed.
-resolve_dependency() {
-    local consumer=$1 path=$2 kind=$3 depth=$4
-    local consumer_desc dest src provider short basis elsewhere rc c p
-    local -a source_before=()
-    consumer_desc=$(git show -s --format='%h %s' "$consumer")
-
-    if ((depth > 100)); then
-        printf 'git copy: %s needs %s, but the dependency chain is too deep\n' \
-            "$consumer_desc" "$path" >&2
-        return 1
-    fi
-
-    if ! dest=$(git -C "$destination" rev-parse --quiet --verify "HEAD:$path"); then
-        provider=$(provider_for "$consumer" "$path")
-        if [[ -z $provider ]]; then
-            printf 'git copy: %s needs %s, but no ancestor introduces it\n' \
-                "$consumer_desc" "$path" >&2
-            return 1
-        fi
-        short=$(git show -s --format='%h %s' "$provider")
-
-        if [[ -n ${attempted[$provider]+set} ]]; then
-            printf 'git copy: %s needs %s, introduced by %s, which was already skipped\n' \
-                "$consumer_desc" "$path" "$short" >&2
-            return 1
-        fi
-
-        collect_changes "$provider"
-        if [[ $new != include ]]; then
-            # An undo asks this provider's questions again, so the pass starts
-            # over with the source hints it had before; without that, the
-            # unfiltered change set (which the aborted pass never replaces)
-            # would be applied.
-            ((${#new_source[@]})) && source_before=("${!new_source[@]}")
-            while :; do
-                snapshot_dest_paths
-                new_source=()
-                for p in "${source_before[@]}"; do
-                    new_source[$p]=1
-                done
-                rc=0
-                filter_new_changes "$provider" || rc=$?
-                ((rc == 2)) || break
-                collect_changes "$provider"
-            done
-        fi
-
-        printf '\n%s needs %s, which the destination does not have.\n' \
-            "$consumer_desc" "$path" >&2
-        printf 'It was introduced by %s, which would copy:\n' "$short" >&2
-        if [[ -z ${changes[$provider]} ]]; then
-            printf '    (nothing under the current filters)\n' >&2
-        else
-            print_changes "$provider"
-        fi
-
-        if ! change_supplies "$provider" "$path"; then
-            case $new in
-                skip)
-                    printf 'git copy: --new=skip ignores added files and renames, so this cannot supply %s.\n' \
-                        "$path" >&2
-                    ;;
-                ask)
-                    printf 'git copy: --new=ask left %s out, so %s cannot supply it.\n' \
-                        "$path" "$short" >&2
-                    ;;
-                *)
-                    printf 'git copy: --diff-filter excludes the change that would supply %s.\n' \
-                        "$path" >&2
-                    ;;
-            esac
-            return 1
-        fi
-
-        if [[ $new == include ]]; then
-            case $missing in
-                skip) return 1 ;;
-                include) ;;
-                *) confirm_include || return 1 ;;
-            esac
-        fi
-
-        attempted[$provider]=1
-        rc=0
-        apply_with_deps "$provider" $((depth + 1)) || rc=$?
-        if ((rc == 0)); then
+            note(
+                f"git copy: {short_desc(sha)} had no changes after resolving; "
+                "dropped it"
+            )
             return 0
-        fi
-        if ((rc == 2)); then
-            printf 'git copy: %s has nothing to apply under the current filters\n' \
-                "$short" >&2
-        fi
-        return 1
-    fi
-
-    # The destination has the path but with different content.
-    src=$(git rev-parse --quiet --verify "$consumer^:$path") || src=''
-    [[ -n $src && $dest == "$src" ]] && return 0
-
-    # The destination already has this commit's result for the path, so the
-    # change is already applied even if another file in the commit is not.
-    if post=$(git rev-parse --quiet --verify "$consumer:$path"); then
-        [[ $dest == "$post" ]] && return 0
-    fi
-
-    basis=$(find_basis "$consumer" "$path" "$dest" "$consumer^")
-    if [[ -z $basis ]]; then
-        elsewhere=$(find_basis "$consumer" "$path" "$dest" --all)
-        if [[ -n $elsewhere ]] &&
-            git merge-base --is-ancestor "$consumer" "$elsewhere"; then
-            printf '\n%s changes %s, but the destination already has a newer version from %s; dropping the change.\n' \
-                "$consumer_desc" "$path" \
-                "$(git show -s --format='%h %s' "$elsewhere")" >&2
-            drop_path_change "$consumer" "$path"
+        if (
+            git("-C", self.destination, "am", "--continue", capture=False).returncode
+            == 0
+        ):
             return 0
-        fi
-        if [[ -n $elsewhere ]]; then
-            if ((verbose)); then
-                printf '\n%s changes %s, but the destination has a different version.\n' \
-                    "$consumer_desc" "$path" >&2
-                printf 'That version exists at %s, but not in this history; leaving it to the merge.\n' \
-                    "$(git show -s --format='%h %s' "$elsewhere")" >&2
-            fi
-        elif ((verbose)); then
-            printf '\n%s changes %s, but the destination version is not in the source history; leaving it to the merge.\n' \
-                "$consumer_desc" "$path" >&2
-        fi
-        return 0
-    fi
+        note(f"git copy: could not continue the am session in {self.destination}")
+        return 1
 
-    printf '\n%s changes %s, but the destination has a different version.\n' \
-        "$consumer_desc" "$path" >&2
-    printf 'The destination matches %s; catching up would copy:\n' \
-        "$(git show -s --format='%h %s' "$basis")" >&2
-    preview_gap_commits "$consumer" "$path" "$basis"
-    print_catch_up_diff "$basis" "$consumer" "$path"
+    def record_skip(self, sha: str, reason: str) -> None:
+        if sha not in self.skip_reason:
+            self.skipped.append(sha)
+        self.skip_reason[sha] = reason
 
-    case $missing in
-        skip)
-            printf 'git copy: skipping %s; %s is behind the source\n' \
-                "$consumer_desc" "$path" >&2
-            return 1
-            ;;
-        include) ;;
-        *)
-            if ! confirm_include; then
-                printf 'git copy: leaving %s to the merge\n' "$path" >&2
+    def next_dependency(self, sha: str) -> tuple[str, str] | None:
+        """The first changed path whose destination state differs from the pre-image."""
+        for change in self.changes[sha]:
+            path, kind = change.src, change.kind
+            if kind in ("A", "D"):
+                continue
+            if (sha, path) in self.dependency_handled:
+                continue
+            dest = git(
+                "-C",
+                self.destination,
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                f"HEAD:{path}",
+                stderr=subprocess.DEVNULL,
+            )
+            if dest.returncode == 0:
+                dst_blob = (dest.stdout or "").rstrip("\n")
+                src = git(
+                    "rev-parse",
+                    "--quiet",
+                    "--verify",
+                    f"{sha}^:{path}",
+                    stderr=subprocess.DEVNULL,
+                )
+                src_blob = (
+                    (src.stdout or "").rstrip("\n") if src.returncode == 0 else ""
+                )
+                if dst_blob == src_blob:
+                    continue
+            return path, kind
+        return None
+
+    def find_basis(
+        self, consumer: str, path: str, blob: str, *extra: str
+    ) -> str | None:
+        """The newest commit in the given history that has blob at path."""
+        out = git_out("log", "--full-history", "--format=%H", *extra, "--", path)
+        for sha in out.splitlines():
+            if not sha:
+                continue
+            found = git(
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                f"{sha}:{path}",
+                stderr=subprocess.DEVNULL,
+            )
+            if (found.stdout or "").rstrip("\n") == blob:
+                return sha
+        return None
+
+    def print_catch_up_diff(self, basis: str, consumer: str, path: str) -> None:
+        proc = git(
+            "--no-pager",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            basis,
+            f"{consumer}^",
+            "--",
+            path,
+        )
+        if proc.returncode != 0:
+            return
+        out = (proc.stdout or "").rstrip("\n")
+        if not out:
+            return
+        note(
+            f"\nCatching up changes {path} from {short_sha(basis)} "
+            f"to the parent of {short_sha(consumer)}:"
+        )
+        note(out)
+
+    def preview_gap_commits(self, consumer: str, path: str, basis: str) -> None:
+        """Print the commits that would carry a path from basis to consumer^."""
+        preview_have: set[str] = set()
+        if (
+            git(
+                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
+            ).returncode
+            == 0
+        ):
+            for existing in git_out(
+                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
+            ).splitlines():
+                if existing:
+                    preview_have.add(existing)
+
+        out = git_out(
+            "rev-list",
+            "--reverse",
+            "--no-merges",
+            f"{basis}..{consumer}^",
+            "--",
+            path,
+        )
+        for candidate in out.splitlines():
+            if not candidate:
+                continue
+            self.collect_changes(candidate)
+            if self.opts.new == "skip":
+                kept: list[Change] = []
+                for change in self.changes[candidate]:
+                    if change.kind in ("A", "R", "C"):
+                        continue
+                    if change.kind == "D":
+                        if change.src in preview_have:
+                            kept.append(change)
+                            preview_have.discard(change.src)
+                    elif change.src in preview_have:
+                        kept.append(change)
+                self.changes[candidate] = kept
+            note(f"  {short_desc(candidate)}")
+            if not self.changes[candidate]:
+                note("    (nothing under the current filters)")
+            else:
+                self.print_changes(candidate)
+
+    def drop_path_change(self, sha: str, path: str) -> bool:
+        kept: list[Change] = []
+        removed = False
+        for change in self.changes[sha]:
+            if change.kind not in ("R", "C") and change.src == path:
+                removed = True
+                continue
+            kept.append(change)
+        if removed:
+            self.changes[sha] = kept
+        return removed
+
+    def apply_with_deps(self, sha: str, depth: int) -> int:
+        """Apply one commit, pulling in any commits its pre-images need."""
+        if self.is_applied(sha):
+            if self.opts.verbose:
+                note(f"git copy: {short_desc(sha)} is already copied")
+            return 0
+        had_changes = bool(self.changes.get(sha))
+        self.drop_satisfied_deletions(sha)
+
+        while True:
+            dependency = self.next_dependency(sha)
+            if dependency is None:
+                break
+            path, kind = dependency
+            existed = self.dest_has(path)
+            if not self.resolve_dependency(sha, path, kind, depth):
+                self.record_skip(sha, f"needs {path}")
+                return 1
+            # A path that was absent is checked again: the provider only adds
+            # its first version, so the same path may still be behind and
+            # need the commits between that version and the consumer's parent.
+            if existed:
+                self.dependency_handled.add((sha, path))
+
+        fd, patch = tempfile.mkstemp(dir=self.patch_dir, prefix="apply.")
+        os.close(fd)
+        self.make_patch(sha, patch)
+        if had_changes and not self.changes[sha]:
+            open(patch, "wb").close()
+        if os.path.getsize(patch) == 0:
+            return 2
+
+        self.import_preimage_blobs([patch])
+        with open(patch, "rb") as patch_file:
+            applied = subprocess.run(
+                ["git", "-C", self.destination, "am", *self.am_args],
+                stdin=patch_file,
+                check=False,
+            )
+        if applied.returncode == 0:
+            self.record_applied(sha)
+            return 0
+
+        if self.opts.conflicts == "stop":
+            note(
+                f"git copy: stopped while copying into {self.destination}.\n"
+                "The failed commit is left in place; resolve it and run\n"
+                f"'git -C {self.destination} am --continue', or "
+                f"'git -C {self.destination} am --abort'."
+            )
+            sys.exit(1)
+
+        if self.should_open_conflicts():
+            status = self.resolve_conflicts(sha)
+            if status == 0:
+                self.record_applied(sha)
                 return 0
-            fi
-            ;;
-    esac
+            if status == 2:
+                note(
+                    f"git copy: skipped {short_desc(sha)} after quitting git conflicts"
+                )
+                self.record_skip(sha, "conflicts left unresolved")
+                return 1
+            note(f"git copy: stopping with the am session in {self.destination}")
+            sys.exit(1)
 
-    while IFS= read -r c; do
-        [[ -n $c ]] || continue
-        if [[ -n ${skip_reason[$c]+set} ]]; then
-            printf 'git copy: %s was skipped earlier, so %s cannot catch up\n' \
-                "$(git show -s --format=%h "$c")" "$path" >&2
+        git(
+            "-C",
+            self.destination,
+            "am",
+            "--abort",
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        note(f"git copy: skipped {short_desc(sha)}")
+        self.record_skip(sha, "did not apply cleanly")
+        return 1
+
+    def resolve_dependency(
+        self, consumer: str, path: str, kind: str, depth: int
+    ) -> bool:
+        """Make the destination agree with the consumer's pre-image for a path.
+
+        Absent paths need the commit that introduces them, and skipping that
+        commit blocks the consumer. A path with different content needs the
+        commits between the destination's version and the source parent;
+        skipping those just leaves the consumer to merge. Returns False only
+        when the consumer cannot proceed.
+        """
+        consumer_desc = short_desc(consumer)
+
+        if depth > 100:
+            note(
+                f"git copy: {consumer_desc} needs {path}, "
+                "but the dependency chain is too deep"
+            )
+            return False
+
+        dest = git(
+            "-C",
+            self.destination,
+            "rev-parse",
+            "--quiet",
+            "--verify",
+            f"HEAD:{path}",
+            stderr=subprocess.DEVNULL,
+        )
+        if dest.returncode != 0:
+            provider = self.provider_for(consumer, path)
+            if provider is None:
+                note(
+                    f"git copy: {consumer_desc} needs {path}, "
+                    "but no ancestor introduces it"
+                )
+                return False
+            short = short_desc(provider)
+
+            if provider in self.attempted:
+                note(
+                    f"git copy: {consumer_desc} needs {path}, introduced by "
+                    f"{short}, which was already skipped"
+                )
+                return False
+
+            self.collect_changes(provider)
+            if self.opts.new != "include":
+                # An undo asks this provider's questions again, so the pass
+                # starts over with the source hints it had before; without
+                # that, the unfiltered change set (which the aborted pass
+                # never replaces) would be applied.
+                sources = set(self.new_source)
+                while True:
+                    self.snapshot_dest_paths()
+                    self.new_source = set(sources)
+                    try:
+                        self.filter_new_changes(provider)
+                    except Undo:
+                        self.collect_changes(provider)
+                        continue
+                    break
+
+            note(
+                f"\n{consumer_desc} needs {path}, which the destination does not have."
+            )
+            note(f"It was introduced by {short}, which would copy:")
+            if not self.changes[provider]:
+                note("    (nothing under the current filters)")
+            else:
+                self.print_changes(provider)
+
+            if not self.change_supplies(provider, path):
+                if self.opts.new == "skip":
+                    note(
+                        "git copy: --new=skip ignores added files and renames, "
+                        f"so this cannot supply {path}."
+                    )
+                elif self.opts.new == "ask":
+                    note(
+                        f"git copy: --new=ask left {path} out, "
+                        f"so {short} cannot supply it."
+                    )
+                else:
+                    note(
+                        "git copy: --diff-filter excludes the change that "
+                        f"would supply {path}."
+                    )
+                return False
+
+            if self.opts.new == "include":
+                if self.opts.missing == "skip":
+                    return False
+                if self.opts.missing != "include" and not self.confirm_include():
+                    return False
+
+            self.attempted.add(provider)
+            status = self.apply_with_deps(provider, depth + 1)
+            if status == 0:
+                return True
+            if status == 2:
+                note(
+                    f"git copy: {short} has nothing to apply under the current filters"
+                )
+            return False
+
+        # The destination has the path but with different content.
+        src = git(
+            "rev-parse",
+            "--quiet",
+            "--verify",
+            f"{consumer}^:{path}",
+            stderr=subprocess.DEVNULL,
+        )
+        src_blob = (src.stdout or "").rstrip("\n") if src.returncode == 0 else ""
+        dest_blob = (dest.stdout or "").rstrip("\n")
+        if src_blob and dest_blob == src_blob:
+            return True
+
+        # The destination already has this commit's result for the path, so
+        # the change is already applied even if another file in it is not.
+        post = git(
+            "rev-parse",
+            "--quiet",
+            "--verify",
+            f"{consumer}:{path}",
+            stderr=subprocess.DEVNULL,
+        )
+        if post.returncode == 0 and dest_blob == (post.stdout or "").rstrip("\n"):
+            return True
+
+        basis = self.find_basis(consumer, path, dest_blob, f"{consumer}^")
+        if basis is None:
+            elsewhere = self.find_basis(consumer, path, dest_blob, "--all")
+            if elsewhere is not None and (
+                git(
+                    "merge-base",
+                    "--is-ancestor",
+                    consumer,
+                    elsewhere,
+                    stderr=subprocess.DEVNULL,
+                ).returncode
+                == 0
+            ):
+                note(
+                    f"\n{consumer_desc} changes {path}, but the destination "
+                    f"already has a newer version from {short_desc(elsewhere)}; "
+                    "dropping the change."
+                )
+                self.drop_path_change(consumer, path)
+                return True
+            if elsewhere is not None:
+                if self.opts.verbose:
+                    note(
+                        f"\n{consumer_desc} changes {path}, "
+                        "but the destination has a different version."
+                    )
+                    note(
+                        f"That version exists at {short_desc(elsewhere)}, "
+                        "but not in this history; leaving it to the merge."
+                    )
+            elif self.opts.verbose:
+                note(
+                    f"\n{consumer_desc} changes {path}, but the destination "
+                    "version is not in the source history; leaving it to the "
+                    "merge."
+                )
+            return True
+
+        note(
+            f"\n{consumer_desc} changes {path}, "
+            "but the destination has a different version."
+        )
+        note(f"The destination matches {short_desc(basis)}; catching up would copy:")
+        self.preview_gap_commits(consumer, path, basis)
+        self.print_catch_up_diff(basis, consumer, path)
+
+        if self.opts.missing == "skip":
+            note(f"git copy: skipping {consumer_desc}; {path} is behind the source")
+            return False
+        if self.opts.missing != "include" and not self.confirm_include():
+            note(f"git copy: leaving {path} to the merge")
+            return True
+
+        out = git_out(
+            "rev-list",
+            "--reverse",
+            "--no-merges",
+            f"{basis}..{consumer}^",
+            "--",
+            path,
+        )
+        for candidate in out.splitlines():
+            if not candidate:
+                continue
+            if candidate in self.skip_reason:
+                note(
+                    f"git copy: {short_sha(candidate)} was skipped earlier, "
+                    f"so {path} cannot catch up"
+                )
+                return True
+            self.attempted.add(candidate)
+            status = self.apply_with_deps(candidate, depth + 1)
+            if status == 1:
+                note(
+                    f"git copy: {short_sha(candidate)} did not apply; "
+                    f"leaving {path} to the merge"
+                )
+                return True
+        return True
+
+    # -- top level ---------------------------------------------------------
+
+    def run(self) -> int:
+        self.state_sig = self.compute_state_sig()
+        self.load_state()
+        self.prepass()
+
+        if not self.patched:
+            try:
+                os.unlink(self.state_file)
+            except OSError:
+                pass
+            if self.opts.new == "ask" and self.new_declined:
+                self.print_declined_paths()
+                return 0
+            if self.opts.paths:
+                note(f"git copy: no commits touch {' '.join(self.opts.paths)}")
+            else:
+                note("git copy: no commits to copy")
+            return 1
+
+        if self.opts.dry_run:
+            self.print_plan()
             return 0
-        fi
-        attempted[$c]=1
-        rc=0
-        apply_with_deps "$c" $((depth + 1)) || rc=$?
-        if ((rc == 1)); then
-            printf 'git copy: %s did not apply; leaving %s to the merge\n' \
-                "$(git show -s --format=%h "$c")" "$path" >&2
-            return 0
-        fi
-    done < <(git rev-list --reverse --no-merges "$basis..$consumer^" -- "$path")
-    return 0
-}
 
-am_args=(-3)
-if ((keep_empty)); then
-    am_args+=(--empty=keep)
-else
-    am_args+=(--empty=drop)
-fi
+        dirty = git("-C", self.destination, "diff", "--quiet")
+        staged = git("-C", self.destination, "diff", "--cached", "--quiet")
+        if dirty.returncode != 0 or staged.returncode != 0:
+            die(f"destination has uncommitted changes: {self.destination}")
 
-for sha in "${patched[@]}"; do
-    attempted[$sha]=1
-    apply_with_deps "$sha" 0 || true
-done
+        if os.path.isdir(os.path.join(self.git_dir, "rebase-apply")):
+            die(
+                f"destination has an am session in progress: {self.destination}\n"
+                f"Run 'git -C {self.destination} am --abort' first, "
+                "or finish it by hand."
+            )
 
-print_declined_paths
+        signal.signal(signal.SIGINT, lambda *_: self.interrupted(130))
+        signal.signal(signal.SIGTERM, lambda *_: self.interrupted(143))
+        signal.signal(signal.SIGHUP, lambda *_: self.interrupted(129))
 
-if ((${#skipped[@]})); then
-    printf '\ngit copy: skipped %d commit(s):\n' "${#skipped[@]}" >&2
-    for sha in "${skipped[@]}"; do
-        printf '  %s (%s)\n' \
-            "$(git show -s --format='%h %s' "$sha")" "${skip_reason[$sha]}" >&2
-    done
-    cat >&2 <<EOF
-Changes that depend on a skipped commit were likely skipped too. Re-run the
-copy with -- <path>... to narrow it, with --conflicts=stop to resolve one,
-or with --missing=include to pull in a needed commit automatically.
-EOF
-    exit 1
-fi
+        for sha in self.patched:
+            self.attempted.add(sha)
+            self.apply_with_deps(sha, 0)
 
-rm -f "$state_file"
-exit 0
+        self.print_declined_paths()
+
+        if self.skipped:
+            note(f"\ngit copy: skipped {len(self.skipped)} commit(s):")
+            for sha in self.skipped:
+                note(f"  {short_desc(sha)} ({self.skip_reason[sha]})")
+            note(
+                "Changes that depend on a skipped commit were likely skipped "
+                "too. Re-run the\n"
+                "copy with -- <path>... to narrow it, with --conflicts=stop "
+                "to resolve one,\n"
+                "or with --missing=include to pull in a needed commit "
+                "automatically."
+            )
+            return 1
+
+        try:
+            os.unlink(self.state_file)
+        except OSError:
+            pass
+        return 0
+
+
+def main(argv: list[str]) -> int:
+    cast(io.TextIOWrapper, sys.stdout).reconfigure(
+        line_buffering=True, errors="surrogateescape"
+    )
+    cast(io.TextIOWrapper, sys.stderr).reconfigure(errors="surrogateescape")
+    cast(io.TextIOWrapper, sys.stdin).reconfigure(errors="surrogateescape")
+    opts = parse_args(argv)
+
+    if not os.path.isdir(opts.destination):
+        die(f"destination is not a directory: {opts.destination}")
+    if git("-C", opts.destination, "rev-parse", "--git-dir").returncode != 0:
+        die(f"destination is not a git repository: {opts.destination}")
+
+    try:
+        commits = collect_commits(opts.revs)
+        return Copy(opts, commits).run()
+    except subprocess.CalledProcessError as exc:
+        return exc.returncode
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
