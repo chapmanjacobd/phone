@@ -1129,6 +1129,131 @@ fi
 [ "$(cat "$root/new-ask-edit-modify/dep")" = 'dep v2' ] ||
     fail 'new-ask-edit-modify did not copy the change'
 
+# A declined path is remembered for the destination, so a later copy leaves it
+# out without asking, even if the file changes.
+printf 'remembered\n' >"$src/remember-me"
+git -C "$src" add remember-me
+git -C "$src" commit -qm 'add remember-me'
+remembered_add=$(git -C "$src" rev-parse HEAD)
+
+new_dst new-ask-remember
+if ! out=$(printf 'n\n' | git copy --new=ask "$remembered_add" \
+    "$root/new-ask-remember" 2>&1); then
+    fail "new-ask-remember failed: $out"
+fi
+[ ! -e "$root/new-ask-remember/remember-me" ] ||
+    fail 'new-ask-remember copied a declined path'
+refusals=$(git -C "$root/new-ask-remember" rev-parse --absolute-git-dir)/git-copy/refused.json
+[ -f "$refusals" ] || fail 'new-ask-remember did not save the refusal'
+grep -q '"remember-me"' "$refusals" ||
+    fail 'new-ask-remember did not list the refused path'
+
+if ! out=$(git copy --new=ask "$remembered_add" "$root/new-ask-remember" \
+    </dev/null 2>&1); then
+    fail "new-ask-remember repeat failed: $out"
+fi
+case $out in
+    *'Copy it?'*) fail 'new-ask-remember asked again about the refused path' ;;
+esac
+case $out in
+    *'remember-me (remembered)'*) ;;
+    *) fail "new-ask-remember did not mark the refused path: $out" ;;
+esac
+
+# The memory is per path, not per content: a later change is still left out.
+printf 'changed\n' >"$src/remember-me"
+git -C "$src" commit -qam 'change remember-me'
+remembered_change=$(git -C "$src" rev-parse HEAD)
+if ! out=$(git copy --new=ask "$remembered_change" "$root/new-ask-remember" \
+    </dev/null 2>&1); then
+    fail "new-ask-remember change failed: $out"
+fi
+case $out in
+    *'Copy it?'*) fail 'new-ask-remember asked after the refused file changed' ;;
+esac
+[ ! -e "$root/new-ask-remember/remember-me" ] ||
+    fail 'new-ask-remember copied the changed refused path'
+
+# --forget asks about the path again, and a yes clears the memory.
+if ! out=$(printf 'y\n' | git copy --new=ask --forget=remember-me \
+    "$remembered_change" "$root/new-ask-remember" 2>&1); then
+    fail "new-ask-remember forget failed: $out"
+fi
+[ "$(cat "$root/new-ask-remember/remember-me")" = changed ] ||
+    fail 'new-ask-remember --forget did not copy the path'
+[ ! -e "$refusals" ] || fail 'new-ask-remember --forget kept the refusal'
+
+# --new=include still copies a remembered path without asking.
+printf 'include me\n' >"$src/include-me"
+git -C "$src" add include-me
+git -C "$src" commit -qm 'add include-me'
+include_me=$(git -C "$src" rev-parse HEAD)
+new_dst new-ask-remember-include
+if ! out=$(printf 'n\n' | git copy --new=ask "$include_me" \
+    "$root/new-ask-remember-include" 2>&1); then
+    fail "new-ask-remember-include failed: $out"
+fi
+[ ! -e "$root/new-ask-remember-include/include-me" ] ||
+    fail 'new-ask-remember-include copied the refused path'
+check_status 0 git copy --new=include "$include_me" "$root/new-ask-remember-include"
+[ -e "$root/new-ask-remember-include/include-me" ] ||
+    fail '--new=include did not copy a refused path'
+
+# Undoing a refusal clears it, so the same pass can accept the path.
+mkdir -p "$src/remember-undo"
+printf 'a\n' >"$src/remember-undo/a"
+printf 'b\n' >"$src/remember-undo/b"
+git -C "$src" add remember-undo
+git -C "$src" commit -qm 'add two remembered paths'
+remember_undo=$(git -C "$src" rev-parse HEAD)
+new_dst new-ask-remember-undo
+if ! out=$(printf 'n\nu\ny\nn\n' | git copy --new=ask "$remember_undo" \
+    "$root/new-ask-remember-undo" 2>&1); then
+    fail "new-ask-remember-undo failed: $out"
+fi
+[ -e "$root/new-ask-remember-undo/remember-undo/a" ] ||
+    fail 'new-ask-remember-undo did not copy the path accepted after the undo'
+[ -e "$root/new-ask-remember-undo/remember-undo/b" ] &&
+    fail 'new-ask-remember-undo copied the declined path'
+refusals=$(git -C "$root/new-ask-remember-undo" rev-parse --absolute-git-dir)/git-copy/refused.json
+grep -q '"remember-undo/b"' "$refusals" ||
+    fail 'new-ask-remember-undo did not remember the declined path'
+grep -q '"remember-undo/a"' "$refusals" &&
+    fail 'new-ask-remember-undo kept the undone refusal'
+
+# --forget-all clears the memory before the copy asks again.
+if ! out=$(printf 'n\n' | git copy --new=ask --forget-all "$remember_undo" \
+    "$root/new-ask-remember-undo" 2>&1); then
+    fail "new-ask-remember-undo forget-all failed: $out"
+fi
+case $out in
+    *'Copy it?'*) ;;
+    *) fail '--forget-all did not ask about the remembered path again' ;;
+esac
+case $out in
+    *'(remembered)'*) fail '--forget-all kept the remembered marker' ;;
+esac
+
+# A dry run honors the memory and names the paths it would leave out.
+new_dst_file new-ask-remember-dry dep 'dep v2'
+if ! out=$(printf 'n\n' | git copy --new=ask "$remembered_add" \
+    "$root/new-ask-remember-dry" 2>&1); then
+    fail "new-ask-remember-dry setup failed: $out"
+fi
+printf 'dep v3\n' >"$src/dep"
+printf 'changed again\n' >"$src/remember-me"
+git -C "$src" add dep remember-me
+git -C "$src" commit -qm 'touch dep and remember-me'
+remember_dry=$(git -C "$src" rev-parse HEAD)
+out=$(git copy -n --new=ask "$remember_dry" "$root/new-ask-remember-dry" </dev/null)
+case $out in
+    *'Would leave out these refused paths (1):'*'remember-me'*) ;;
+    *) fail "new-ask-remember-dry did not list the refused path: $out" ;;
+esac
+case $out in
+    *'Copy it?'*) fail 'new-ask-remember-dry prompted' ;;
+esac
+
 # A dry run lists the paths it would ask about and does not read stdin.
 new_dst_file new-ask-preview existing before
 head_before=$(git -C "$root/new-ask-preview" rev-parse HEAD)

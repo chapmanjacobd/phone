@@ -21,8 +21,12 @@
 # prompt shows in capitals, so the first question defaults to no. Answering u
 # goes back to the previous question; e opens the file the path would get in
 # the editor, only to look at it, and then asks again. Any unrecognized answer
-# is asked again instead of being treated as no. --diff-filter selects which
-# kinds of change are copied, using the same letters as git diff --diff-filter.
+# is asked again instead of being treated as no. Answering n also remembers
+# the path: later copies leave it out without asking, even when the file
+# changes, until --forget=PATH (repeatable) or --forget-all clears it.
+# --new=include still copies remembered paths, and --new=skip ignores the
+# memory. --diff-filter selects which kinds of change are copied, using the
+# same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -40,7 +44,8 @@
 # <destination>/.git/git-copy/progress. Re-running the same copy reuses those
 # answers and skips the commits already copied, so Ctrl-C and the next run
 # pick up near where the previous one stopped. The file is removed once there
-# is nothing left to resume.
+# is nothing left to resume. Paths refused with --new=ask are remembered
+# separately in <destination>/.git/git-copy/refused.json, which is kept.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -61,6 +66,7 @@ from __future__ import annotations
 
 import atexit
 import io
+import json
 import os
 import re
 import shutil
@@ -102,8 +108,14 @@ Options:
                    first question defaults to no. u goes back to the previous
                    question; e opens the file the path would get in the
                    editor, only to look at it. Any other answer asks again.
-                   With ask, an unanswered prompt exits 2 rather than silently
-                   leaving the paths out
+                   A no remembers the path, so later copies leave it out
+                   without asking even when the file changes, until --forget
+                   or --forget-all. With ask, an unanswered prompt exits 2
+                   rather than silently leaving the paths out
+      --forget=PATH
+                   forget a path refused by an earlier --new=ask run and ask
+                   about it again; may be repeated
+      --forget-all forget every remembered refusal
   -e, --exists, --existing-only
                    same as --new=skip: only apply changes to paths the
                    destination already has
@@ -135,6 +147,7 @@ Examples:
   git copy 574b430b ~/phone -- bin
   git copy --existing-only -3 ~/phone
   git copy --new=ask -3 ~/phone
+  git copy --new=ask --forget bin/tool -3 ~/phone
   git copy --diff-filter=MD -3 ~/phone
 """
 
@@ -161,6 +174,8 @@ class Options:
     diff_filter: str = ""
     revs: list[str] = field(default_factory=list)
     paths: list[str] = field(default_factory=list)
+    forget: list[str] = field(default_factory=list)
+    forget_all: bool = False
     destination: str = ""
 
 
@@ -234,6 +249,15 @@ def parse_args(argv: list[str]) -> Options:
                 die("--new needs a value")
             opts.new = argv[i + 1]
             i += 1
+        elif arg.startswith("--forget="):
+            opts.forget.append(arg[len("--forget=") :])
+        elif arg == "--forget":
+            if i + 1 >= len(argv):
+                die("--forget needs a value")
+            opts.forget.append(argv[i + 1])
+            i += 1
+        elif arg == "--forget-all":
+            opts.forget_all = True
         elif arg.startswith("--conflicts="):
             opts.conflicts = arg[len("--conflicts=") :]
         elif arg == "--conflicts":
@@ -335,6 +359,7 @@ class Copy:
         )
         self.state_dir = os.path.join(self.git_dir, "git-copy")
         self.state_file = os.path.join(self.state_dir, "progress")
+        self.refusal_file = os.path.join(self.state_dir, "refused.json")
         self.state_sig = ""
 
         self.patch_dir = tempfile.mkdtemp()
@@ -350,6 +375,8 @@ class Copy:
         self.new_source: set[str] = set()
         self.new_asked: list[str] = []
         self.new_declined: list[str] = []
+        self.refused: set[str] = set()
+        self.remembered: set[str] = set()
         self.decision_order: list[str] = []
         self.prepass_sources: set[str] = set()
 
@@ -460,6 +487,101 @@ class Copy:
             except OSError:
                 pass
 
+    # -- paths the destination never wants ---------------------------------
+
+    def load_refusals(self) -> None:
+        """Read the paths this destination has been told to leave out."""
+        try:
+            with open(
+                self.refusal_file,
+                encoding="utf-8",
+                errors="surrogateescape",
+            ) as handle:
+                data = json.load(handle)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            note(
+                f"git copy: ignoring unreadable refusal list in "
+                f"{self.refusal_file}: {exc}"
+            )
+            return
+        paths = data.get("refused", []) if isinstance(data, dict) else data
+        if isinstance(paths, list):
+            self.refused = {path for path in paths if isinstance(path, str)}
+
+    def save_refusals(self) -> None:
+        if self.opts.dry_run:
+            return
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+        except OSError as exc:
+            note(f"git copy: cannot save refused paths in {self.state_dir}: {exc}")
+            return
+        if not self.refused:
+            try:
+                os.unlink(self.refusal_file)
+            except OSError:
+                pass
+            return
+        tmp = f"{self.refusal_file}.tmp.{os.getpid()}"
+        try:
+            with open(tmp, "w", encoding="ascii") as handle:
+                json.dump(
+                    {"refused": sorted(self.refused)},
+                    handle,
+                    ensure_ascii=True,
+                    indent=2,
+                )
+                handle.write("\n")
+        except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            note(f"git copy: cannot save refused paths in {self.refusal_file}: {exc}")
+            return
+        try:
+            os.replace(tmp, self.refusal_file)
+        except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            note(f"git copy: cannot save refused paths in {self.refusal_file}: {exc}")
+
+    def apply_forgets(self) -> None:
+        """Drop remembered refusals, and their answers in a resumed copy."""
+        if not self.opts.forget and not self.opts.forget_all:
+            return
+        if self.opts.forget_all:
+            forgotten = set(self.decision_order)
+            refusals_changed = bool(self.refused)
+            self.refused.clear()
+        else:
+            forgotten = set(self.opts.forget)
+            refusals_changed = False
+            for path in forgotten:
+                if path in self.refused:
+                    self.refused.discard(path)
+                    refusals_changed = True
+
+        decisions_changed = False
+        for path in forgotten:
+            if self.new_decision.pop(path, None) is not None:
+                decisions_changed = True
+            if path in self.decision_interactive:
+                self.decision_interactive.discard(path)
+                decisions_changed = True
+        if forgotten:
+            self.decision_order = [
+                path for path in self.decision_order if path not in forgotten
+            ]
+        if refusals_changed:
+            self.save_refusals()
+        if decisions_changed:
+            self.save_state()
+
     def record_applied(self, sha: str) -> None:
         dst = git("-C", self.destination, "rev-parse", "--quiet", "--verify", "HEAD")
         if dst.returncode != 0:
@@ -555,6 +677,12 @@ class Copy:
         if self.opts.new == "skip":
             self.new_decision[path] = 0
             return False
+        if self.opts.new == "ask" and path in self.refused:
+            # A refused path stays out without another question, even when a
+            # later commit changes it. --forget asks about it again.
+            self.remembered.add(path)
+            self.decline_path(path)
+            return False
         if self.opts.dry_run:
             self.new_decision[path] = 1
             self.new_asked.append(path)
@@ -594,6 +722,9 @@ class Copy:
                 self.decision_interactive.add(path)
                 self.decision_order.append(path)
                 self.save_state()
+                if path in self.refused:
+                    self.refused.discard(path)
+                    self.save_refusals()
                 return True
             if lowered in ("n", "no"):
                 self.new_decision[path] = 0
@@ -601,6 +732,9 @@ class Copy:
                 self.decision_order.append(path)
                 self.decline_path(path)
                 self.save_state()
+                if path not in self.refused:
+                    self.refused.add(path)
+                    self.save_refusals()
                 return False
             if lowered in ("e", "edit"):
                 self.preview_path(sha, path)
@@ -613,11 +747,15 @@ class Copy:
                 self.new_decision.pop(undone, None)
                 self.decision_interactive.discard(undone)
                 # The path is undecided again and may be accepted by the next
-                # pass, so it must not stay in the report of left-out paths.
+                # pass, so it must not stay in the report of left-out paths or
+                # be remembered as refused.
                 self.declined_seen.discard(undone)
                 if undone in self.new_declined:
                     self.new_declined.remove(undone)
                 self.save_state()
+                if undone in self.refused:
+                    self.refused.discard(undone)
+                    self.save_refusals()
                 note("git copy: going back to the previous question")
                 raise Undo
             note("Please answer y, n, u, or e.")
@@ -817,8 +955,12 @@ class Copy:
             return
         note("\ngit copy: left these new paths out:")
         for path in self.new_declined:
-            note(f"  {path}")
-        note("Re-run from an earlier commit with --new=include to add them.")
+            marker = " (remembered)" if path in self.remembered else ""
+            note(f"  {path}{marker}")
+        note(
+            "Re-run from an earlier commit with --new=include to add them, or\n"
+            "with --forget PATH to have them asked about again."
+        )
 
     # -- the plan ----------------------------------------------------------
 
@@ -828,6 +970,7 @@ class Copy:
         self.new_asked = []
         self.new_declined = []
         self.declined_seen = set()
+        self.remembered = set()
         # A rename source accepted by a pass that was undone must not stay
         # eligible for an unprompted addition, so start from the hints the
         # copy began with.
@@ -964,6 +1107,11 @@ class Copy:
         if self.opts.new == "ask" and self.new_asked:
             say(f"\nWould ask before copying these new paths ({len(self.new_asked)}):")
             for path in self.new_asked:
+                say(f"  {path}")
+
+        if self.opts.new == "ask" and self.remembered:
+            say(f"\nWould leave out these refused paths ({len(self.remembered)}):")
+            for path in sorted(self.remembered):
                 say(f"  {path}")
 
     # -- applying ----------------------------------------------------------
@@ -1468,6 +1616,12 @@ class Copy:
                         "git copy: --new=skip ignores added files and renames, "
                         f"so this cannot supply {path}."
                     )
+                elif self.opts.new == "ask" and path in self.refused:
+                    note(
+                        f"git copy: {path} was refused earlier, "
+                        f"so {short} cannot supply it."
+                    )
+                    note(f"Use --forget {path} to have it asked about again.")
                 elif self.opts.new == "ask":
                     note(
                         f"git copy: --new=ask left {path} out, "
@@ -1606,6 +1760,8 @@ class Copy:
     def run(self) -> int:
         self.state_sig = self.compute_state_sig()
         self.load_state()
+        self.load_refusals()
+        self.apply_forgets()
         self.prepass()
 
         if not self.patched:
