@@ -12,7 +12,9 @@ from pathlib import Path
 
 PROG = "git edit"
 USAGE = f"""usage: {PROG} [--require-selection] [<commit>[:<path>]]
-       {PROG} [--require-selection] <commit> <path>"""
+       {PROG} [--require-selection] <commit> <path>
+       {PROG} [--require-selection] <path>
+       {PROG} [--require-selection] -- <path>"""
 
 HELP = f"""{USAGE}
 
@@ -29,6 +31,17 @@ instead.
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
 directory, or to the repository root when absolute.
+
+Without a commit, a single argument that names a path is resolved to
+the most recent commit on HEAD that touched it. Append ^ to edit the
+commit before that one, ^^ or ~2 for the one before that, and so on.
+This is like HEAD^, but follows the path's own history, so it names an
+earlier commit that touched the path rather than the parent commit.
+
+An argument that is a git reference is always treated as a commit, even
+when a path has the same name. Prefix the path with -- to force path
+interpretation: 'git edit -- HEAD' edits the file named HEAD, and
+'git edit -- main^' edits the file main in its previous commit.
 
 When editing an older commit, unselected changes are stashed and
 restored after the rewritten history has been replayed. Merges in that
@@ -160,7 +173,7 @@ def abort_rebase(env):
 def sync_index(env):
     """Unstage the leftovers of a rewritten commit; safe to repeat."""
     try:
-        git_run(["reset", "--quiet", "--mixed", "HEAD"], env=env)
+        git_run(["reset", "--quiet", "--mixed", "HEAD", "--"], env=env)
     except AmeditError:
         return False
     return True
@@ -246,6 +259,48 @@ def rev_parse_optional(ref, env):
     return value.decode() if value else None
 
 
+def is_commit(ref, env):
+    """Return whether *ref* names a commit."""
+    proc = _git(
+        ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def path_commits(path, env, limit=1):
+    """Return up to *limit* commits that touched *path*, newest first."""
+    literal_env = env.copy()
+    literal_env["GIT_LITERAL_PATHSPECS"] = "1"
+    return (
+        git_out(["rev-list", "-n", str(limit), "HEAD", "--", path], env=literal_env)
+        .decode()
+        .split()
+    )
+
+
+def split_ancestry(token):
+    """Split trailing ^ and ~N suffixes, returning (base, steps back)."""
+    steps = 0
+    base = token
+    while True:
+        if base.endswith("^"):
+            base = base[:-1]
+            steps += 1
+            continue
+        tilde = base.rfind("~")
+        if tilde > 0:
+            count = base[tilde + 1 :]
+            if count.isdigit():
+                steps += int(count)
+                base = base[:tilde]
+                continue
+        break
+    return base, steps
+
+
 def diff_has_changes(args, env):
     proc = _git(["diff", *args], env=env, capture=True, check=False)
     if proc.returncode == 0:
@@ -292,40 +347,42 @@ def main(argv):
         return 0
 
     require_selection = False
-    positional = []
+    operands = []
     literal = False
     for arg in argv:
-        if literal:
-            positional.append(arg)
-        elif arg == "--":
+        if arg == "--":
             literal = True
-            positional.append(arg)
-        elif arg == "--require-selection":
+        elif not literal and arg == "--require-selection":
             require_selection = True
-        elif arg.startswith("-"):
+        elif not literal and arg.startswith("-"):
             print(USAGE, file=sys.stderr)
             return 2
         else:
-            positional.append(arg)
-    argv = positional
+            operands.append((arg, literal))
 
-    commit = "HEAD"
+    commit = None
     path = None
-    if len(argv) == 3 and argv[1] == "--":
-        commit, path = argv[0], argv[2]
-    elif len(argv) == 2:
-        commit, path = argv
-    elif len(argv) == 1:
-        commit, sep, maybe_path = argv[0].partition(":")
-        if sep:
-            path = maybe_path
-    elif argv:
+    lookup = None
+    path_mode = False
+    if not operands:
+        commit = "HEAD"
+    elif len(operands) == 1:
+        arg, arg_literal = operands[0]
+        if arg_literal:
+            path = arg
+            path_mode = True
+        else:
+            lookup = arg
+    elif len(operands) == 2:
+        (first, first_literal), (second, _) = operands
+        if first_literal:
+            print(USAGE, file=sys.stderr)
+            return 2
+        commit, path = first, second
+    else:
         print(USAGE, file=sys.stderr)
         return 2
 
-    if commit.startswith("-"):
-        print(USAGE, file=sys.stderr)
-        return 2
     if path is not None and not path:
         print(f"{PROG}: empty path", file=sys.stderr)
         return 2
@@ -351,16 +408,61 @@ def main(argv):
         )
         os.chdir(toplevel)
         baseline_stash = rev_parse_optional("refs/stash", real_env)
-        if path is not None:
+        pathspec_env = real_env.copy()
+        pathspec_env["GIT_LITERAL_PATHSPECS"] = "1"
+
+        def repo_path(name):
             absolute = (
-                path if os.path.isabs(path) else os.path.join(invocation_cwd, path)
+                name if os.path.isabs(name) else os.path.join(invocation_cwd, name)
             )
             relative = os.path.relpath(absolute, toplevel)
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                raise AmeditError(f"path is outside the repository: {path}")
-            path = relative.replace(os.sep, "/")
-        pathspec_env = real_env.copy()
-        pathspec_env["GIT_LITERAL_PATHSPECS"] = "1"
+                raise AmeditError(f"path is outside the repository: {name}")
+            return relative.replace(os.sep, "/")
+
+        if lookup is not None:
+            base, steps = split_ancestry(lookup)
+            if is_commit(lookup, real_env) or (
+                steps and is_commit(base, real_env)
+            ):
+                commit = lookup
+            else:
+                base, sep, maybe_path = lookup.partition(":")
+                if sep and is_commit(base, real_env):
+                    commit, path = base, maybe_path
+                    if not path:
+                        raise AmeditError("empty path")
+                else:
+                    path = lookup
+                    path_mode = True
+        elif commit is None:
+            path_mode = True
+
+        if path_mode:
+            exact = repo_path(path)
+            commits = path_commits(exact, real_env)
+            steps = 0
+            if commits:
+                path = exact
+            else:
+                base, steps = split_ancestry(path)
+                if steps:
+                    path = repo_path(base)
+                    commits = path_commits(path, real_env, steps + 1)
+                if len(commits) <= steps:
+                    if lookup is not None and not steps:
+                        raise AmeditError(
+                            f"not a commit or a path with history: {lookup}"
+                        )
+                    if not commits:
+                        raise AmeditError(f"no commits touch path: {path}")
+                    raise AmeditError(
+                        f"only {len(commits)} commit(s) touch {path}; "
+                        f"cannot go back {steps}"
+                    )
+            commit = commits[steps]
+        elif path is not None:
+            path = repo_path(path)
 
         for marker in (
             "rebase-merge",
@@ -456,7 +558,7 @@ def main(argv):
             ):
                 raise AmeditError(f"{commit} is not an ancestor of HEAD")
             first_parent = set(
-                git_out(["rev-list", "--first-parent", "HEAD"], env=real_env)
+                git_out(["rev-list", "--first-parent", "HEAD", "--"], env=real_env)
                 .decode()
                 .splitlines()
             )
@@ -712,7 +814,7 @@ def main(argv):
         if rebasing:
             keep_rebase = True
         try:
-            git_run(["reset", "--quiet", "--mixed", "HEAD"], env=real_env)
+            git_run(["reset", "--quiet", "--mixed", "HEAD", "--"], env=real_env)
         except AmeditError as exc:
             if rebasing:
                 raise AmeditError(
