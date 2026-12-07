@@ -33,6 +33,8 @@ bind ^/ comment main
 bind ^A mark main
 bind ^C copy main
 bind ^E execute main
+# Keep Tab bound to insert/indent even if a system nanorc rebinds it.
+bind ^I tab main
 bind F5 refresh main
 bind ^l location all
 bind ^O insert main
