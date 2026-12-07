@@ -32,7 +32,7 @@ General:
   AlternateRows: false
   ColumnMode: false
   LineNumMode: false
-  Wrap: "none"
+  Wrap: "word"
   ColumnDelimiter: ","
   MarkStyleWidth: 1
 
