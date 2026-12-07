@@ -2526,3 +2526,57 @@ def test_config_diff_ignores_the_project_modification_time(
         phone="phone",
         remote="/backup.xml",
     ) == []
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        (
+            '<TaskerData sr="" dvi="1">\n<Action>\n'
+            '<Int sr="arg2" val="0"/>\n</Action>\n</TaskerData>\n'
+        ),
+        (
+            '<TaskerData sr="" dvi="1">\n<Action>\n'
+            '<Int val="0" sr="arg2" />\n</Action>\n</TaskerData>\n'
+        ),
+    ],
+    ids=["empty-element-spacing", "attribute-order"],
+)
+def test_config_diff_ignores_xml_serialization(
+    tmp_path: Path, current: str
+) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1">\n<Action>\n<Int sr="arg2" val="0" />\n'
+        "</Action>\n</TaskerData>\n",
+        encoding="utf-8",
+    )
+
+    assert tc.config_diff(
+        tracked,
+        current,
+        phone="phone",
+        remote="/backup.xml",
+    ) == []
+
+
+def test_config_diff_reports_a_changed_value(tmp_path: Path) -> None:
+    tracked = tmp_path / "tasker.xml"
+    tracked.write_text(
+        '<TaskerData sr="" dvi="1">\n<Action>\n<Int sr="arg2" val="0"/>\n'
+        "</Action>\n</TaskerData>\n",
+        encoding="utf-8",
+    )
+    current = (
+        '<TaskerData sr="" dvi="1">\n<Action>\n<Int sr="arg2" val="1"/>\n'
+        "</Action>\n</TaskerData>\n"
+    )
+
+    diff = tc.config_diff(
+        tracked,
+        current,
+        phone="phone",
+        remote="/backup.xml",
+    )
+
+    assert any('val="1"' in line for line in diff)

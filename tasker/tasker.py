@@ -435,16 +435,35 @@ def project_xml(text: str, name: str = DEFAULT_PROJECT_NAME) -> str:
     return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n"
 
 
+def canonical_xml(text: str) -> str:
+    """Return a canonical form that ignores XML serialization details.
+
+    Tasker rewrites the backup with its own serializer on every export, so
+    insignificant differences such as ``<Int ... />`` versus ``<Int .../>`` or
+    attribute order must not count as a configuration change.
+
+    Examples
+    --------
+    >>> canonical_xml('<a x="1" y="2" />') == canonical_xml('<a y="2" x="1"/>')
+    True
+    """
+    return ET.canonicalize(normalize_volatile(text))
+
+
 def config_diff(
     tracked: Path, current: str, *, phone: str, remote: str
 ) -> list[str]:
     """Compare sanitized *current* text with the tracked config.
 
     Tasker's project modification time is masked because an import updates it
-    without changing the automation configuration.
+    without changing the automation configuration. Formatting differences that
+    Tasker's own writer introduces are ignored, but any real difference is
+    returned as a readable unified diff.
     """
     tracked_text = normalize_volatile(tracked.read_text(encoding="utf-8"))
     current_text = normalize_volatile(current)
+    if canonical_xml(tracked_text) == canonical_xml(current_text):
+        return []
     return list(
         difflib.unified_diff(
             tracked_text.splitlines(keepends=True),
