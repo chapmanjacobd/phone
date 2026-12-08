@@ -933,3 +933,4 @@ abbr -a -- gws worktree.switch
 abbr -a -- gwc worktree.clean
 abbr -a -- gwd worktree.delete
 abbr -a -- gwm worktree.merge
+abbr -a -- rebase git rebase -i --autosquash
