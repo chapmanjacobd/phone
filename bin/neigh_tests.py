@@ -300,6 +300,88 @@ def test_device_sort_handles_mixed_ip_families():
     assert ordered[0] is v4
 
 
+def test_default_sort_orders_by_iface_state_new_vendor_mac():
+    on_wlan = neigh.Device(
+        ip="192.168.1.50", iface="wlan0", state="REACHABLE", vendor="Zeta", mac="aa:bb:cc:dd:ee:05"
+    )
+    stale_eth = neigh.Device(
+        ip="192.168.1.40", iface="eth0", state="STALE", vendor="Alpha", mac="aa:bb:cc:dd:ee:02"
+    )
+    new_beta = neigh.Device(
+        ip="192.168.1.30",
+        iface="eth0",
+        state="REACHABLE",
+        vendor="Beta",
+        mac="aa:bb:cc:dd:ee:03",
+        is_new=True,
+    )
+    old_alpha = neigh.Device(
+        ip="192.168.1.20", iface="eth0", state="REACHABLE", vendor="Alpha", mac="aa:bb:cc:dd:ee:04"
+    )
+    new_alpha = neigh.Device(
+        ip="192.168.1.10",
+        iface="eth0",
+        state="REACHABLE",
+        vendor="Alpha",
+        mac="aa:bb:cc:dd:ee:01",
+        is_new=True,
+    )
+    ordered = sorted(
+        [on_wlan, stale_eth, new_beta, old_alpha, new_alpha],
+        key=neigh.device_sort_key,
+    )
+    assert [dev.ip for dev in ordered] == [
+        "192.168.1.10",
+        "192.168.1.30",
+        "192.168.1.20",
+        "192.168.1.40",
+        "192.168.1.50",
+    ]
+
+
+def test_sort_by_ip_orders_numerically_and_after_ipv4():
+    devices = [
+        neigh.Device(ip="fe80::1"),
+        neigh.Device(ip="192.168.1.31"),
+        neigh.Device(ip="192.168.1.5"),
+    ]
+    ordered = sorted(devices, key=lambda dev: neigh.device_sort_key(dev, ("ip",)))
+    assert [dev.ip for dev in ordered] == ["192.168.1.5", "192.168.1.31", "fe80::1"]
+
+
+def test_sort_by_name_sorts_hostnames_with_missing_last():
+    devices = [
+        neigh.Device(ip="192.168.1.20", hostname="zebra"),
+        neigh.Device(ip="192.168.1.10", hostname="alpha"),
+        neigh.Device(ip="192.168.1.5", hostname=""),
+    ]
+    ordered = sorted(devices, key=lambda dev: neigh.device_sort_key(dev, ("name",)))
+    assert [dev.hostname for dev in ordered] == ["alpha", "zebra", ""]
+
+
+def test_parse_sort_fields_accepts_comma_separated_fields():
+    assert neigh.parse_sort_fields("iface,state,new,vendor,mac") == (
+        "iface",
+        "state",
+        "new",
+        "vendor",
+        "mac",
+    )
+    assert neigh.parse_sort_fields("name") == ("name",)
+
+
+def test_parse_sort_fields_rejects_unknown_field():
+    with pytest.raises(neigh.argparse.ArgumentTypeError):
+        neigh.parse_sort_fields("iface,bogus")
+
+
+def test_cli_default_sort_excludes_name_and_accepts_ip():
+    parser = neigh.build_parser()
+    assert parser.parse_args([]).sort == ("iface", "state", "new", "vendor", "mac")
+    assert parser.parse_args(["--sort=ip"]).sort == ("ip",)
+    assert parser.parse_args(["--sort=name"]).sort == ("name",)
+
+
 def test_parse_ip_addr_and_default_route():
     addr = (
         "2: enp4s0    inet 192.168.1.185/24 brd 192.168.1.255 scope global dynamic enp4s0\n"

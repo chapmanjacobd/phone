@@ -822,9 +822,49 @@ def device_to_json(dev: Device) -> dict:
     }
 
 
-def device_sort_key(dev: Device):
-    version, number = addr_sort_key(dev.ip)
-    return (0 if dev.is_new else 1, dev.iface, version, number)
+SORT_FIELDS = ("ip", "iface", "state", "new", "vendor", "mac", "name")
+DEFAULT_SORT = ("iface", "state", "new", "vendor", "mac")
+
+
+def parse_sort_fields(text: str) -> tuple[str, ...]:
+    fields = tuple(field.strip().lower() for field in text.split(",") if field.strip())
+    if not fields:
+        raise argparse.ArgumentTypeError("sort needs at least one field")
+    unknown = [field for field in fields if field not in SORT_FIELDS]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown sort field: {', '.join(unknown)}"
+            f" (choose from {', '.join(SORT_FIELDS)})"
+        )
+    return fields
+
+
+def _text_sort_key(value: str | None) -> tuple[int, str]:
+    """Case-insensitive text sort with empty values last."""
+    text = (value or "").strip().lower()
+    return (1 if not text else 0, text)
+
+
+def device_sort_key(dev: Device, fields: tuple[str, ...] = DEFAULT_SORT) -> tuple[Any, ...]:
+    key: list[Any] = []
+    for sort_field in fields:
+        if sort_field == "ip":
+            key.append(addr_sort_key(dev.ip))
+        elif sort_field == "iface":
+            key.append(_text_sort_key(dev.iface))
+        elif sort_field == "state":
+            key.append((1 if not dev.state else 0, STATE_RANK.get(dev.state, 99)))
+        elif sort_field == "new":
+            key.append(0 if dev.is_new else 1)
+        elif sort_field == "vendor":
+            key.append(_text_sort_key(dev.vendor))
+        elif sort_field == "mac":
+            key.append(_text_sort_key(dev.mac))
+        elif sort_field == "name":
+            key.append(_text_sort_key(dev.hostname))
+    # Keep output deterministic when every requested field ties.
+    key.append(addr_sort_key(dev.ip))
+    return tuple(key)
 
 
 # --------------------------------------------------------------------------
@@ -856,6 +896,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gone", action="store_true", help="also list known devices not currently present")
 
     p.add_argument("--json", action="store_true", help="JSON output")
+    p.add_argument("--sort", type=parse_sort_fields, default=DEFAULT_SORT, metavar="FIELDS",
+                   help="comma-separated sort fields: "
+                   + ", ".join(SORT_FIELDS)
+                   + f" (default: {','.join(DEFAULT_SORT)}; name is opt-in)")
     p.add_argument("-w", "--watch", nargs="?", const=3.0, type=float, metavar="SEC",
                    help="refresh continuously (default every 3s)")
     p.add_argument("--wide", action="store_true", help="do not truncate columns")
@@ -993,7 +1037,7 @@ def report(args: argparse.Namespace) -> tuple[str, int, int, str]:
     if args.new:
         devices = [d for d in devices if d.is_new]
 
-    devices.sort(key=device_sort_key)
+    devices.sort(key=lambda dev: device_sort_key(dev, args.sort))
 
     new_count = sum(1 for d in devices if d.is_new)
     rpi_count = sum(1 for d in devices if "RPI" in d.flags)
