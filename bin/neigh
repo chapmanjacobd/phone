@@ -1,0 +1,1084 @@
+#!/usr/bin/env python3
+"""neigh -- fast, readable IPv4 neighbour report with change tracking.
+
+Data sources (all optional except the kernel cache):
+  * kernel ARP/NDP cache      `ip -4 neigh show`   (always, instant)
+  * mDNS service discovery    `avahi-browse`       (default; --no-mdns to skip)
+  * active LAN sweep          `arp-scan` / `nmap`  (--active)
+  * IEEE OUI vendor lookup    /usr/share/arp-scan/ieee-oui.txt
+
+Devices are remembered in a small state file, so a device first seen within
+the new-device window is flagged NEW. Raspberry Pis and other noteworthy
+devices are highlighted by OUI, including newer prefixes the local IEEE
+database may not know yet.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+VERSION = "1.0"
+
+XDG_STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+KNOWN_FILE = XDG_STATE / "neigh" / "known.json"
+USER_OUI = XDG_CONFIG / "neigh" / "oui.tsv"
+SYS_OUI = (
+    Path("/usr/share/arp-scan/ieee-oui.txt"),
+    Path("/usr/share/nmap/nmap-mac-prefixes"),
+)
+
+DEFAULT_NEW_WINDOW = 24 * 3600
+RPI_OUIS = {"B827EB", "DCA632", "E45F01", "D83ADD", "28CDC1", "2CCF67"}
+
+# Newer registrations missing from older packaged IEEE databases.
+BUILTIN_OUI = {
+    "2CCF67": "Raspberry Pi Ltd",
+}
+
+SERVICE_NAMES = {
+    "_ssh._tcp": "ssh",
+    "_sftp-ssh._tcp": "sftp",
+    "_http._tcp": "http",
+    "_https._tcp": "https",
+    "_workstation._tcp": "workstation",
+    "_device-info._tcp": "device-info",
+    "_ipp._tcp": "ipp",
+    "_ipps._tcp": "ipps",
+    "_printer._tcp": "printer",
+    "_smb._tcp": "smb",
+    "_afpovertcp._tcp": "afp",
+    "_nfs._tcp": "nfs",
+    "_rfb._tcp": "vnc",
+    "_airplay._tcp": "airplay",
+    "_raop._tcp": "raop",
+    "_googlecast._tcp": "cast",
+    "_companion-link._tcp": "apple",
+    "_kdeconnect._udp": "kdeconnect",
+    "_spotify-connect._tcp": "spotify",
+    "_hap._tcp": "homekit",
+    "_matter._tcp": "matter",
+    "_matterc._udp": "matter",
+    "_meshcop._udp": "thread",
+    "_trel._udp": "thread",
+    "_googlezone._tcp": "google",
+    "_googcrossdevice._tcp": "google",
+    "_gmultichannel._tcp": "google",
+    "_asquic._udp": "airdrop",
+    "_rdlink._tcp": "airdrop",
+}
+
+
+@dataclass
+class Device:
+    ip: str
+    mac: str | None = None
+    iface: str = ""
+    state: str = ""
+    hostname: str = ""
+    services: set[str] = field(default_factory=set)
+    addr_states: dict[str, str] = field(default_factory=dict)
+    vendor: str = ""
+    flags: list[str] = field(default_factory=list)
+    first_seen: float | None = None
+    last_seen: float | None = None
+    is_new: bool = False
+
+    def __post_init__(self) -> None:
+        if self.ip and self.ip not in self.addr_states:
+            self.addr_states[self.ip] = self.state
+
+    @property
+    def addresses(self) -> list[str]:
+        return sorted(self.addr_states, key=addr_sort_key)
+
+    def key(self) -> str:
+        if self.mac and not is_multicast_mac(self.mac):
+            return self.mac.lower()
+        return f"ip:{self.ip}"
+
+
+# --------------------------------------------------------------------------
+# small helpers
+# --------------------------------------------------------------------------
+
+
+def is_local_mac(mac: str) -> bool:
+    """Locally administered (randomised / virtual) MAC."""
+    try:
+        return bool(int(mac.split(":")[0], 16) & 0x02)
+    except (ValueError, IndexError):
+        return False
+
+
+def is_multicast_mac(mac: str) -> bool:
+    try:
+        return bool(int(mac.split(":")[0], 16) & 0x01)
+    except (ValueError, IndexError):
+        return False
+
+
+# Lower is better. Used to pick the STATE shown for a device with several
+# addresses (e.g. a REACHABLE IPv6 next to a STALE IPv4).
+STATE_RANK = {
+    "REACHABLE": 0,
+    "DELAY": 1,
+    "PROBE": 2,
+    "STALE": 3,
+    "NOARP": 4,
+    "CACHED": 5,
+    "mdns": 6,
+    "": 7,
+    "FAILED": 8,
+    "INCOMPLETE": 9,
+    "GONE": 10,
+}
+
+
+def addr_sort_key(ip: str) -> tuple[int, int]:
+    """Comparable key for mixed IPv4/IPv6 without raising TypeError."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return (9, 0)
+    return (addr.version, int(addr))
+
+
+def is_link_local(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_link_local
+    except ValueError:
+        return False
+
+
+def addr_family_rank(ip: str) -> int:
+    """Prefer IPv4, then global IPv6, then link-local IPv6 for the IP column."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return 3
+    if addr.version == 4:
+        return 0
+    return 2 if addr.is_link_local else 1
+
+
+def usable_address(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return not (addr.is_multicast or addr.is_unspecified)
+
+
+def parse_duration(text: str) -> float:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhdw]?)\s*", text)
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad duration: {text!r}")
+    value, unit = float(m.group(1)), m.group(2) or "s"
+    return value * {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[unit]
+
+
+def format_age(seconds: float | None) -> str:
+    if seconds is None:
+        return "-"
+    seconds = int(max(0, seconds))
+    for suffix, unit in (("w", 604800), ("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= unit:
+            return f"{seconds // unit}{suffix}"
+    return f"{seconds}s"
+
+
+def truncate(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    return text[: width - 1] + "\u2026"
+
+
+# --------------------------------------------------------------------------
+# OUI vendor lookup
+# --------------------------------------------------------------------------
+
+_OUI_CACHE: dict[str, str] | None = None
+
+
+def load_oui_db(extra_paths: tuple[Path, ...] = ()) -> dict[str, str]:
+    global _OUI_CACHE
+    if _OUI_CACHE is not None and not extra_paths:
+        return _OUI_CACHE
+    db: dict[str, str] = {}
+    for path in (*SYS_OUI, *extra_paths):
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^([0-9A-Fa-f]{6})\s+(.+)$", line)
+            if m:
+                db[m.group(1).upper()] = m.group(2).strip()
+    db.update(BUILTIN_OUI)
+    try:
+        for line in USER_OUI.read_text(errors="replace").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^([0-9A-Fa-f:]{6,17})\s+(.+)$", line)
+            if m:
+                db[re.sub(r"[^0-9A-Fa-f]", "", m.group(1)).upper()[:6]] = m.group(2).strip()
+    except OSError:
+        pass
+    if not extra_paths:
+        _OUI_CACHE = db
+    return db
+
+
+def oui_lookup(mac: str | None, db: dict[str, str] | None = None) -> str:
+    if not mac:
+        return ""
+    db = db if db is not None else load_oui_db()
+    return db.get(re.sub(r"[^0-9A-Fa-f]", "", mac).upper()[:6], "")
+
+
+# --------------------------------------------------------------------------
+# parsers
+# --------------------------------------------------------------------------
+
+_NEIGH_RE = re.compile(
+    r"^(?P<ip>\S+) dev (?P<iface>\S+)"
+    r"(?: lladdr (?P<mac>[0-9a-fA-F:]{17}))?"
+    r"(?: (?P<rest>.*))?$"
+)
+
+
+def parse_ip_neigh(text: str) -> list[Device]:
+    devices: list[Device] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = _NEIGH_RE.match(line)
+        if not m:
+            continue
+        ip = m.group("ip")
+        if not usable_address(ip):
+            continue
+        rest = (m.group("rest") or "").split()
+        state = rest[-1] if rest else ""
+        devices.append(
+            Device(
+                ip=ip,
+                mac=m.group("mac"),
+                iface=m.group("iface"),
+                state=state,
+            )
+        )
+    return devices
+
+
+def parse_arp(text: str) -> list[Device]:
+    devices: list[Device] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        ip, rest = parts[0], parts[1:]
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+            continue
+        mac = None
+        iface = ""
+        for token in rest:
+            if re.fullmatch(r"[0-9a-fA-F:]{17}", token):
+                mac = token
+            elif token in ("ether", "C", "M", "P", "*", "(incomplete)"):
+                continue
+            else:
+                iface = token
+        state = "INCOMPLETE" if mac is None else "CACHED"
+        devices.append(Device(ip=ip, mac=mac, iface=iface, state=state))
+    return devices
+
+
+def _avahi_unescape(text: str) -> str:
+    # avahi-browse escapes bytes as decimal: \032 is a space, \058 is a colon.
+    return re.sub(
+        r"\\([0-9]{3}|.)",
+        lambda m: chr(int(m.group(1), 10)) if len(m.group(1)) == 3 else m.group(1),
+        text,
+    )
+
+
+def _service_label(service_type: str) -> str:
+    if service_type in SERVICE_NAMES:
+        return SERVICE_NAMES[service_type]
+    label = re.sub(r"^_", "", service_type)
+    label = re.sub(r"\._(tcp|udp)$", "", label)
+    return label or service_type
+
+
+def parse_avahi(text: str, iface: str | None = None, ipv6: bool = True) -> list[Device]:
+    devices: list[Device] = []
+    for line in text.splitlines():
+        if not line.startswith("="):
+            continue
+        parts = line.split(";", 9)
+        if len(parts) < 9:
+            continue
+        _, record_iface, proto, _name, service_type, _domain, host, addr, _port = parts[:9]
+        if proto not in ("IPv4", "IPv6"):
+            continue
+        if proto == "IPv6" and not ipv6:
+            continue
+        if not usable_address(addr):
+            continue
+        if iface and record_iface != iface:
+            continue
+        hostname = _avahi_unescape(host).rstrip(".").removesuffix(".local")
+        devices.append(
+            Device(
+                ip=addr,
+                iface=record_iface,
+                state="mdns",
+                hostname=hostname,
+                services={_service_label(service_type)},
+            )
+        )
+    return devices
+
+
+def _absorb(cur: Device, dev: Device) -> None:
+    if dev.mac and not cur.mac:
+        cur.mac = dev.mac
+    if dev.hostname and not cur.hostname:
+        cur.hostname = dev.hostname
+    if dev.iface and not cur.iface:
+        cur.iface = dev.iface
+    cur.services |= dev.services
+    for ip, state in dev.addr_states.items():
+        old = cur.addr_states.get(ip)
+        if old is None or STATE_RANK.get(state, 99) < STATE_RANK.get(old, 99):
+            cur.addr_states[ip] = state
+
+
+def _finalize(dev: Device) -> Device:
+    dev.state = min(dev.addr_states.values(), key=lambda s: STATE_RANK.get(s, 99))
+    dev.ip = min(
+        dev.addr_states,
+        key=lambda ip: (
+            addr_family_rank(ip),
+            STATE_RANK.get(dev.addr_states[ip], 99),
+            addr_sort_key(ip),
+        ),
+    )
+    return dev
+
+
+def merge_devices(devices: list[Device]) -> list[Device]:
+    """Collapse every address of one device into a single row.
+
+    Devices are unified by MAC first, then by mDNS hostname, then by address.
+    A dual-stack host therefore appears once, with IPv4 preferred as the
+    primary address and any other addresses kept in ``addr_states``.
+    """
+    merged: list[Device] = []
+    for dev in devices:
+        target: Device | None = None
+        for cur in merged:
+            same_mac = dev.mac and cur.mac and dev.mac.lower() == cur.mac.lower()
+            same_name = (
+                dev.hostname
+                and cur.hostname
+                and dev.hostname.lower() == cur.hostname.lower()
+            )
+            # Two different MACs are different devices even if they claim the
+            # same hostname (or briefly share a recycled address).
+            name_ok = not (dev.mac and cur.mac)
+            same_ip = dev.ip == cur.ip and name_ok
+            if same_mac or same_ip or (name_ok and same_name):
+                target = cur
+                break
+        if target is None:
+            merged.append(dev)
+        else:
+            _absorb(target, dev)
+    return [_finalize(dev) for dev in merged]
+
+
+def parse_ip_addr(text: str) -> list[tuple[str, str, int]]:
+    """Return (iface, ipv4, prefixlen) from `ip -o -4 addr show`."""
+    nets: list[tuple[str, str, int]] = []
+    for line in text.splitlines():
+        m = re.search(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+        if m:
+            nets.append((m.group(1).split("@")[0], m.group(2), int(m.group(3))))
+    return nets
+
+
+def parse_ip6_addr(text: str) -> list[tuple[str, str, int]]:
+    """Return (iface, ipv6, prefixlen) from `ip -o -6 addr show`."""
+    nets: list[tuple[str, str, int]] = []
+    for line in text.splitlines():
+        m = re.search(r"^\d+:\s+(\S+)\s+inet6\s+([0-9a-fA-F:.]+)/(\d+)", line)
+        if m:
+            nets.append((m.group(1).split("@")[0], m.group(2), int(m.group(3))))
+    return nets
+
+
+def parse_default_route(text: str) -> tuple[str, str] | None:
+    for line in text.splitlines():
+        m = re.match(r"^default via (\S+) dev (\S+)", line)
+        if m:
+            return m.group(1), m.group(2)
+    return None
+
+
+# --------------------------------------------------------------------------
+# collection
+# --------------------------------------------------------------------------
+
+
+def run_cmd(cmd: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def read_neighbors(iface: str | None = None, ipv6: bool = True) -> list[Device]:
+    devices: list[Device] = []
+    families = ("-4", "-6") if ipv6 else ("-4",)
+    for family in families:
+        cmd = ["ip", family, "neigh", "show"]
+        if iface:
+            cmd += ["dev", iface]
+        proc = run_cmd(cmd)
+        if proc is not None and proc.returncode == 0:
+            devices += parse_ip_neigh(proc.stdout)
+    if devices:
+        return devices
+    proc = run_cmd(["arp", "-n"])
+    if proc is not None and proc.returncode == 0:
+        return parse_arp(proc.stdout)
+    return []
+
+
+def browse_mdns(timeout_s: float = 2.0, iface: str | None = None, ipv6: bool = True) -> list[Device]:
+    exe = shutil.which("avahi-browse")
+    if not exe:
+        return []
+    cmd = [exe, "-a", "-t", "-r", "-p"]
+    if shutil.which("stdbuf"):
+        cmd = ["stdbuf", "-oL", *cmd]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            text=True,
+            errors="replace",
+            timeout=timeout_s,
+            stdin=subprocess.DEVNULL,
+        )
+        out = proc.stdout
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+    except OSError:
+        return []
+    return parse_avahi(out, iface=iface, ipv6=ipv6)
+
+
+def _ping_sweep(network: ipaddress.IPv4Network) -> None:
+    hosts = list(network.hosts())
+    if len(hosts) > 1024:
+        return
+    workers = min(64, max(8, len(hosts)))
+
+    def ping(host: ipaddress.IPv4Address) -> None:
+        run_cmd(["ping", "-c", "1", "-W", "1", "-n", str(host)], timeout=3)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(ping, hosts))
+
+
+def active_scan(iface: str, network: str) -> str | None:
+    """Populate the kernel ARP cache. Returns the tool used, if any."""
+    arp_scan = shutil.which("arp-scan")
+    if arp_scan:
+        base = [arp_scan, f"--interface={iface}", network, "--retry=1", "--ignoredups", "--quiet"]
+        candidates = []
+        if os.geteuid() == 0:
+            candidates.append(base)
+        else:
+            sudo = shutil.which("sudo")
+            if sudo:
+                probe = run_cmd([sudo, "-n", "true"], timeout=3)
+                if probe is not None and probe.returncode == 0:
+                    candidates.append([sudo, "-n", *base])
+            candidates.append(base)
+        for cmd in candidates:
+            proc = run_cmd(cmd, timeout=30)
+            if proc is not None and proc.returncode == 0:
+                return "arp-scan"
+
+    nmap = shutil.which("nmap")
+    if nmap:
+        proc = run_cmd([nmap, "-sn", "-n", "--max-retries", "1", network], timeout=45)
+        if proc is not None and proc.returncode == 0:
+            return "nmap"
+
+    try:
+        _ping_sweep(ipaddress.IPv4Network(network, strict=False))
+        return "ping"
+    except ValueError:
+        return None
+
+
+def scan_target(iface: str | None) -> tuple[str, str] | None:
+    addr_proc = run_cmd(["ip", "-o", "-4", "addr", "show"])
+    nets = parse_ip_addr(addr_proc.stdout) if addr_proc else []
+    route_proc = run_cmd(["ip", "-4", "route", "show", "default"])
+    route = parse_default_route(route_proc.stdout) if route_proc else None
+
+    chosen_iface = iface or (route[1] if route else None)
+    candidates = [n for n in nets if n[0] == chosen_iface] or nets
+    if not candidates:
+        return None
+    dev, ip, prefix = candidates[0]
+    prefix = max(prefix, 24)
+    net = ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
+    return dev, str(net)
+
+
+# --------------------------------------------------------------------------
+# state / known devices
+# --------------------------------------------------------------------------
+
+
+def load_known(path: Path = KNOWN_FILE) -> tuple[dict[str, Any], bool]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}, False
+    devices = data.get("devices", {}) if isinstance(data, dict) else {}
+    return devices if isinstance(devices, dict) else {}, True
+
+
+def stabilize_primary(devices: list[Device], known: dict[str, Any]) -> None:
+    """Keep showing the address a device used last time when still present."""
+    for dev in devices:
+        if not dev.mac:
+            continue
+        rec = known.get(dev.mac.lower())
+        prev = rec.get("ip") if isinstance(rec, dict) else None
+        if prev and prev in dev.addr_states:
+            dev.ip = prev
+
+
+def save_known(known: dict[str, Any], now: float, path: Path = KNOWN_FILE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    payload = {"version": 1, "updated": now, "devices": known}
+    tmp.write_text(json.dumps(payload, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def update_known(
+    known: dict[str, Any], devices: list[Device], now: float, mark_new: bool
+) -> set[str]:
+    present: set[str] = set()
+    for dev in devices:
+        key = dev.key()
+        rec: Any
+
+        # Migrate older IP-keyed records (one per alias) once a MAC is known,
+        # and drop leftovers that carry the same MAC but a rotated address.
+        if not key.startswith("ip:"):
+            mac_lower = dev.mac.lower() if dev.mac else ""
+            for alias in dev.addr_states:
+                legacy = known.pop(f"ip:{alias}", None)
+                if legacy is None:
+                    continue
+                legacy_mac = str(legacy.get("mac", "")).lower()
+                if legacy_mac and legacy_mac != mac_lower:
+                    continue  # recycled address; do not inherit its history
+                rec = known.get(key)
+                if rec is None:
+                    known[key] = legacy
+                else:
+                    old = legacy.get("first_seen")
+                    new = rec.get("first_seen")
+                    if old and new:
+                        rec["first_seen"] = min(old, new)
+            for other_key in list(known):
+                if (
+                    other_key.startswith("ip:")
+                    and str(known[other_key].get("mac", "")).lower() == mac_lower
+                ):
+                    del known[other_key]
+
+        rec = known.get(key)
+        if rec is None:
+            rec = cast(Any, {"first_seen": now, "last_seen": now})
+            if not mark_new:
+                # First run: remember the existing network as the baseline.
+                rec["seeded"] = True
+            known[key] = rec
+            dev.is_new = mark_new
+        else:
+            rec["last_seen"] = now
+
+        rec["ip"] = dev.ip
+        rec["addresses"] = dev.addresses
+        if dev.mac:
+            rec["mac"] = dev.mac.lower()
+        if dev.vendor:
+            rec["vendor"] = dev.vendor
+        if dev.hostname:
+            rec["hostname"] = dev.hostname
+        if dev.iface:
+            rec["iface"] = dev.iface
+        if dev.services:
+            rec["services"] = sorted(set(rec.get("services", [])) | dev.services)
+
+        dev.first_seen = rec.get("first_seen", now)
+        dev.last_seen = rec.get("last_seen", now)
+        present.add(key)
+    return present
+
+
+def known_device(key: str, rec: dict[str, Any]) -> Device:
+    addresses = rec.get("addresses") or ([rec["ip"]] if rec.get("ip") else [])
+    services = rec.get("services", [])
+    if not isinstance(services, list):
+        services = []
+    return Device(
+        ip=rec.get("ip", ""),
+        mac=rec.get("mac"),
+        iface=rec.get("iface", ""),
+        state="GONE",
+        hostname=rec.get("hostname", ""),
+        services=set(services),
+        addr_states={ip: "GONE" for ip in addresses},
+        vendor=rec.get("vendor", ""),
+        first_seen=rec.get("first_seen"),
+        last_seen=rec.get("last_seen"),
+    )
+
+
+def forget_matches(rec: dict, token: str) -> bool:
+    token = token.lower()
+    for fieldname in ("ip", "mac", "hostname", "vendor"):
+        value = str(rec.get(fieldname, "")).lower()
+        if value and (token == value or token in value):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------
+# presentation
+# --------------------------------------------------------------------------
+
+BOLD = "1"
+DIM = "2"
+RED = "31"
+GREEN = "1;32"
+YELLOW = "33"
+MAGENTA = "35"
+CYAN = "36"
+
+
+def paint(text: str, code: str | None, enabled: bool) -> str:
+    if not enabled or not code:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def cell_style(dev: Device, column: str) -> str | None:
+    if column == "flags":
+        if "NEW" in dev.flags:
+            return GREEN
+        if "RPI" in dev.flags:
+            return MAGENTA
+    if column == "vendor" and "RPI" in dev.flags:
+        return MAGENTA
+    if column == "mac" and "RAND" in dev.flags:
+        return YELLOW
+    if column == "state":
+        if dev.state in ("REACHABLE", "mdns", "CACHED"):
+            return None
+        return DIM
+    return None
+
+
+def render_table(devices: list[Device], width: int = 100, wide: bool = False, color: bool = False) -> str:
+    headers = {
+        "flags": "FLAGS",
+        "ip": "IP",
+        "also": "ALSO",
+        "mac": "MAC",
+        "vendor": "VENDOR",
+        "name": "NAME",
+        "iface": "IFACE",
+        "services": "SERVICES",
+        "state": "STATE",
+    }
+    rows = []
+    for dev in devices:
+        extras = [ip for ip in dev.addresses if ip != dev.ip]
+        # Stable link-local addresses first; hide a long tail of rotating
+        # temporary IPv6 addresses unless --wide is used.
+        extras.sort(key=lambda ip: (0 if is_link_local(ip) else 1, addr_sort_key(ip)))
+        if not wide and len(extras) > 2:
+            extra_text = ",".join(extras[:2]) + f" +{len(extras) - 2} more"
+        else:
+            extra_text = ",".join(extras)
+        rows.append(
+            (
+                dev,
+                {
+                    "flags": ",".join(dev.flags) or "-",
+                    "ip": dev.ip or "-",
+                    "also": extra_text or "-",
+                    "mac": dev.mac or "-",
+                    "vendor": dev.vendor or "-",
+                    "name": dev.hostname or "-",
+                    "iface": dev.iface or "-",
+                    "services": ",".join(sorted(dev.services)) or "-",
+                    "state": dev.state or "-",
+                },
+            )
+        )
+
+    present = ["flags", "ip", "mac", "vendor", "name", "iface", "services", "state"]
+    if any(len(dev.addresses) > 1 for dev in devices):
+        present.insert(2, "also")
+    caps = {"flags": 16, "ip": 39, "also": 48, "mac": 17, "vendor": 30, "name": 24, "iface": 8, "services": 24, "state": 12}
+    widths = {}
+    for col in present:
+        longest = max((len(cells[col]) for _, cells in rows), default=0)
+        widths[col] = max(len(headers[col]), longest if wide else min(caps[col], longest))
+
+    if not wide:
+        def total() -> int:
+            return sum(widths[c] for c in present) + len(present) - 1
+
+        for optional in ("services", "also", "mac"):
+            if total() > width and optional in present:
+                present.remove(optional)
+        for col, minimum in (("vendor", 10), ("name", 8), ("flags", 5), ("state", 5)):
+            while total() > width and col in present and widths[col] > minimum:
+                widths[col] -= 1
+
+    out = []
+    header = " ".join(paint(headers[c].ljust(widths[c]), BOLD, color) for c in present)
+    out.append(header.rstrip())
+
+    for dev, cells in rows:
+        parts = []
+        for col in present:
+            text = truncate(cells[col], widths[col]).ljust(widths[col])
+            parts.append(paint(text, cell_style(dev, col), color))
+        out.append(" ".join(parts).rstrip())
+    return "\n".join(out)
+
+
+def device_to_json(dev: Device) -> dict:
+    return {
+        "ip": dev.ip,
+        "addresses": dev.addresses,
+        "mac": dev.mac,
+        "hostname": dev.hostname,
+        "vendor": dev.vendor,
+        "iface": dev.iface,
+        "state": dev.state,
+        "services": sorted(dev.services),
+        "flags": dev.flags,
+        "first_seen": dev.first_seen,
+        "last_seen": dev.last_seen,
+        "new": dev.is_new,
+    }
+
+
+def device_sort_key(dev: Device):
+    version, number = addr_sort_key(dev.ip)
+    return (0 if dev.is_new else 1, dev.iface, version, number)
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="neigh",
+        description="Fast, readable IPv4/IPv6 neighbours (ARP/NDP + mDNS + optional "
+        "scan), deduplicated per device, with new devices highlighted.",
+        epilog="Examples:  neigh   |   neigh --active   |   neigh --new   |   neigh -w",
+    )
+    p.add_argument("-a", "--active", action="store_true", help="run an active ARP scan first")
+    p.add_argument("--no-mdns", action="store_true", help="skip avahi-browse (faster)")
+    p.add_argument("--fast", action="store_true", help="alias for --no-mdns")
+    p.add_argument("--avahi-timeout", type=float, default=2.0, metavar="SEC", help="mDNS wait (default 2.0)")
+    p.add_argument("-i", "--interface", metavar="IFACE", help="only this interface (and scan target)")
+    p.add_argument("--all", action="store_true", help="include FAILED/INCOMPLETE ARP entries")
+    p.add_argument("--no-ipv6", action="store_true", help="IPv4 only (skip NDP and IPv6 mDNS)")
+    p.add_argument("--include-self", action="store_true", help="show this host's own addresses")
+    p.add_argument("--no-vendor", action="store_true", help="skip OUI vendor lookup")
+
+    p.add_argument("-n", "--new", action="store_true", help="only devices first seen within the new window")
+    p.add_argument("--new-window", type=parse_duration, default=DEFAULT_NEW_WINDOW, metavar="DUR",
+                   help="how long a device counts as NEW (default 24h; e.g. 1h, 7d)")
+    p.add_argument("--since", type=parse_duration, metavar="DUR", help="only devices first seen within DUR")
+    p.add_argument("--gone", action="store_true", help="also list known devices not currently present")
+
+    p.add_argument("--json", action="store_true", help="JSON output")
+    p.add_argument("-w", "--watch", nargs="?", const=3.0, type=float, metavar="SEC",
+                   help="refresh continuously (default every 3s)")
+    p.add_argument("--wide", action="store_true", help="do not truncate columns")
+    p.add_argument("--no-color", action="store_true", help="disable colour")
+    p.add_argument("--force-color", action="store_true", help="colour even when not a terminal")
+    p.add_argument("--legend", action="store_true", help="print the flag legend")
+    p.add_argument("--sources", action="store_true", help="show which data sources are available")
+    p.add_argument("--forget", action="append", metavar="TOKEN",
+                   help="forget a device by IP/MAC/hostname (repeatable)")
+    p.add_argument("--reset", action="store_true", help="clear the known-device database")
+    p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    return p
+
+
+def show_sources() -> int:
+    oui = load_oui_db()
+    print(f"known db      : {KNOWN_FILE}")
+    known, existed = load_known()
+    print(f"                {len(known)} devices" + ("" if existed else " (not created yet)"))
+    print(f"OUI database  : {len(oui)} entries")
+    for tool in ("ip", "arp", "avahi-browse", "arp-scan", "nmap", "ping"):
+        print(f"{tool:<14}: {shutil.which(tool) or 'missing'}")
+    sudo = shutil.which("sudo")
+    if sudo:
+        ok = run_cmd([sudo, "-n", "true"], timeout=3)
+        print(f"{'sudo -n':<14}: {'passwordless' if ok and ok.returncode == 0 else 'needs password'}")
+    return 0
+
+
+def collect(
+    args: argparse.Namespace,
+) -> tuple[list[Device], str | None, set[str], list[tuple[str, str, int]], str | None]:
+    ipv6 = not args.no_ipv6
+    addr_proc = run_cmd(["ip", "-o", "-4", "addr", "show"])
+    nets = parse_ip_addr(addr_proc.stdout) if addr_proc else []
+    self_ips = {ip for _, ip, _ in nets}
+    if ipv6:
+        addr6_proc = run_cmd(["ip", "-o", "-6", "addr", "show"])
+        if addr6_proc:
+            self_ips |= {ip for _, ip, _ in parse_ip6_addr(addr6_proc.stdout)}
+        self_ips.add("::1")
+    route_proc = run_cmd(["ip", "-4", "route", "show", "default"])
+    route = parse_default_route(route_proc.stdout) if route_proc else None
+    gw_ip = route[0] if route else None
+
+    used_scan = None
+    if args.active:
+        target = scan_target(args.interface)
+        if target:
+            used_scan = active_scan(*target)
+
+    devices = read_neighbors(args.interface, ipv6=ipv6)
+    devices = [d for d in devices if d.state not in ("FAILED", "INCOMPLETE") or args.all or d.mac]
+
+    if not (args.no_mdns or args.fast):
+        devices += browse_mdns(args.avahi_timeout, iface=args.interface, ipv6=ipv6)
+
+    devices = merge_devices(devices)
+
+    devices = [d for d in devices if d.ip and d.ip != "::1" and not d.ip.startswith("127.")]
+    if not args.include_self:
+        # Drop a row only when every address it has belongs to this host.
+        devices = [
+            d
+            for d in devices
+            if not (d.addr_states and all(ip in self_ips for ip in d.addr_states))
+        ]
+
+    if not args.no_vendor:
+        oui = load_oui_db()
+        for dev in devices:
+            dev.vendor = oui_lookup(dev.mac, oui)
+    for dev in devices:
+        if not dev.vendor and dev.mac and is_local_mac(dev.mac):
+            dev.vendor = "private/random MAC"
+
+    return devices, gw_ip, self_ips, nets, used_scan
+
+
+def apply_new_flags(
+    devices: list[Device],
+    known: dict[str, Any],
+    now: float,
+    new_window: float,
+    first_run: bool,
+) -> None:
+    for dev in devices:
+        rec = known.get(dev.key(), {})
+        if first_run or rec.get("seeded"):
+            dev.is_new = False
+        else:
+            dev.is_new = (
+                dev.first_seen is not None and (now - dev.first_seen) <= new_window
+            )
+
+
+def add_flags(devices: list[Device], gw_ip: str | None) -> None:
+    for dev in devices:
+        if dev.is_new:
+            dev.flags.append("NEW")
+        is_rpi = bool(dev.vendor and "raspberry" in dev.vendor.lower()) or bool(
+            dev.mac and re.sub(r"[^0-9A-Fa-f]", "", dev.mac).upper()[:6] in RPI_OUIS
+        )
+        if is_rpi:
+            dev.flags.append("RPI")
+        if gw_ip and dev.ip == gw_ip:
+            dev.flags.append("GW")
+        if dev.mac and is_local_mac(dev.mac):
+            dev.flags.append("RAND")
+        if dev.services & {"cast", "airplay", "raop"}:
+            dev.flags.append("CAST")
+
+
+def report(args: argparse.Namespace) -> tuple[str, int, int, str]:
+    now = time.time()
+    known, _ = load_known()
+    first_run = not known
+
+    devices, gw_ip, _self_ips, _nets, used_scan = collect(args)
+    stabilize_primary(devices, known)
+    present = update_known(known, devices, now, mark_new=not first_run)
+
+    apply_new_flags(devices, known, now, args.new_window, first_run)
+    add_flags(devices, gw_ip)
+    save_known(known, now)
+
+    if args.gone:
+        for key, rec in known.items():
+            if key not in present:
+                devices.append(known_device(key, rec))
+
+    if args.since:
+        cutoff = now - args.since
+        devices = [d for d in devices if (d.first_seen or 0) >= cutoff]
+    if args.new:
+        devices = [d for d in devices if d.is_new]
+
+    devices.sort(key=device_sort_key)
+
+    new_count = sum(1 for d in devices if d.is_new)
+    rpi_count = sum(1 for d in devices if "RPI" in d.flags)
+    mdns_only = sum(1 for d in devices if d.state == "mdns")
+    parts = [f"{len(devices)} devices"]
+    if new_count:
+        parts.append(f"{new_count} new")
+    if rpi_count:
+        parts.append(f"{rpi_count} Raspberry Pi")
+    if mdns_only:
+        parts.append(f"{mdns_only} mDNS-only")
+    if used_scan:
+        parts.append(f"scanned with {used_scan}")
+    summary = "  ".join(parts)
+    if first_run:
+        summary += "  (first run: seeded known-device database; NEW flags start next run)"
+
+    if args.json:
+        import json as _json
+
+        text = _json.dumps([device_to_json(d) for d in devices], indent=2)
+        return text, len(devices), new_count, summary
+
+    width = shutil.get_terminal_size((100, 24)).columns
+    color_enabled = args.force_color or (
+        not args.no_color
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM") != "dumb"
+        and sys.stdout.isatty()
+    )
+    table = render_table(devices, width=width, wide=args.wide, color=color_enabled)
+
+    has_extra = any(len(d.addresses) > 1 for d in devices)
+    if args.legend or any(d.flags for d in devices) or has_extra:
+        legend = "flags: NEW=new device  RPI=Raspberry Pi  GW=gateway  RAND=random MAC  CAST=cast/airplay"
+        if has_extra:
+            legend += "  ALSO=other addresses of the same device"
+        table += "\n" + legend
+    return table, len(devices), new_count, summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.sources:
+        return show_sources()
+
+    if args.forget:
+        known, _ = load_known()
+        for token in args.forget:
+            removed = [key for key, rec in known.items() if forget_matches(rec, token)]
+            for key in removed:
+                del known[key]
+            print(f"forgot {len(removed)} device(s) matching {token!r}", file=sys.stderr)
+        save_known(known, time.time())
+        return 0
+
+    if args.reset:
+        try:
+            KNOWN_FILE.unlink()
+            print(f"cleared {KNOWN_FILE}", file=sys.stderr)
+        except FileNotFoundError:
+            print(f"nothing to clear ({KNOWN_FILE})", file=sys.stderr)
+        return 0
+
+    first = True
+    try:
+        while True:
+            text, count, new_count, summary = report(args)
+            if args.watch:
+                if not first and sys.stdout.isatty():
+                    sys.stdout.write("\033[H\033[2J")
+                stamp = time.strftime("%H:%M:%S")
+                print(f"neigh  {stamp}  ({count} devices, {new_count} new)\n", file=sys.stderr)
+            print(text)
+            sys.stdout.flush()
+            print(summary, file=sys.stderr)
+            first = False
+            if not args.watch:
+                break
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
