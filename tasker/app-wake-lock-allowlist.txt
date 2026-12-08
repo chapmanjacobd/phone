@@ -21,3 +21,38 @@ com.termux.tasker
 com.tailscale.ipn
 com.chiller3.basicsync
 moe.shizuku.privileged.api
+#
+# VPN, device finding, and background transfers.
+com.cloudflare.onedotonedotonedotone
+com.google.android.apps.adm
+com.google.android.apps.nbu.files
+org.mozilla.fennec_fdroid
+com.ghisler.android.TotalCommander
+org.fdroid.fdroid
+dev.imranr.obtainium.fdroid
+#
+# VoIP, calls, and messaging. These need to keep the CPU and network alive while
+# the screen is off.
+us.zoom.videomeetings
+org.jitsi.meet
+com.whatsapp
+org.thoughtcrime.securesms
+com.google.android.ims
+com.google.android.apps.googlevoice
+#
+# Background media, navigation, and track recording.
+net.relisten.android
+com.hyperionics.avar
+net.osmand.plus
+#
+# Recording and camera apps that may keep recording with the screen off.
+com.android.soundrecorder
+com.dimowner.audiorecorder
+com.miui.screenrecorder
+infinitegra.app.usbcamera
+com.tello.ui
+#
+# Health and fitness tracking.
+com.google.android.apps.fitness
+com.samsung.android.service.health
+com.virginpulse.virginpulse
