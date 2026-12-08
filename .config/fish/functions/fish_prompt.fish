@@ -26,12 +26,39 @@ function fish_prompt
         set -l shas (pwd -P | cksum | string split -f1 ' ' | math --base=hex | string sub -s 3 | string match -ra ..)
         set -l col 0x$shas[1..3]
 
-        # If the (simplified idea of) luminance is below 120 (out of 255), add some more.
-        # (this runs at most twice because we add 60)
-        while test (math 0.2126 x $col[1] + 0.7152 x $col[2] + 0.0722 x $col[3]) -lt 120
-            set col[1] (math --base=hex "min(255, $col[1] + 60)")
-            set col[2] (math --base=hex "min(255, $col[2] + 60)")
-            set col[3] (math --base=hex "min(255, $col[3] + 60)")
+    #__fish_print_pipestatus $pipestatus
+
+    set -l color_cwd
+    set -l prefix
+    set -l suffix
+    switch "$USER"
+        case root toor
+            if set -q fish_color_cwd_root
+                set color_cwd $fish_color_cwd_root
+            else
+                set color_cwd $fish_color_cwd
+            end
+            # not #️⃣
+            set suffix '#'
+        case '*'
+            set color_cwd $fish_color_cwd
+            set suffix (random.emoji)
+    end
+
+    function prompt_git_pwd
+        set -q argv[1]
+        or set argv (pwd -P)
+
+        set -l reporoot (git rev-parse --show-toplevel 2>/dev/null)
+        set -l worktree_root "$HOME/.git-worktrees"
+        set -l escaped_root (string escape --style=regex -- $reporoot)
+
+        # A worktree at ~/.git-worktrees/<repo>/<branch> is labelled
+        # <repo>:/, matching the main checkout, instead of just <branch>:/.
+        set -l label (basename "$reporoot")
+        if string match -q -- "$worktree_root/*" "$reporoot"
+            set -l relative (string replace -r '^'(string escape --style=regex -- $worktree_root)'/' '' -- $reporoot)
+            set label (string split -m1 / -- $relative)[1]
         end
         set -l col (string replace 0x '' $col | string pad -c 0 -w 2 | string join "")
 
