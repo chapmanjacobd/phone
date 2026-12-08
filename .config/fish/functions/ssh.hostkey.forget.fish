@@ -1,5 +1,5 @@
 function ssh.hostkey.forget --description 'Remove a host from known_hosts'
-    argparse --name=ssh.hostkey.forget 'h/help' 'n/dry-run' -- $argv
+    argparse --name=ssh.hostkey.forget h/help n/dry-run -- $argv
     or return 2
     if set -q _flag_help
         echo 'usage: ssh.hostkey.forget [--dry-run] [user@]host[:port] ...'

@@ -1,5 +1,5 @@
 function ssh.hostkey.check --description 'Compare the host keys a server offers with known_hosts'
-    argparse --name=ssh.hostkey.check 'h/help' 'e/expect=' -- $argv
+    argparse --name=ssh.hostkey.check h/help 'e/expect=' -- $argv
     or return 2
     if set -q _flag_help
         echo 'usage: ssh.hostkey.check [--expect SHA256:...] [user@]host[:port]'
