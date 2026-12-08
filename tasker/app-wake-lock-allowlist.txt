@@ -1,6 +1,7 @@
 # Packages that keep normal (background) wake locks. Every other third-party
-# package is set to WAKE_LOCK=foreground by app_wake_locks.py, which lets a
-# background push post its notification without turning the screen on.
+# package is set to WAKE_LOCK=ignore by app_wake_locks.py, which lets a
+# background push post its notification without holding a wake lock or turning
+# the screen on.
 #
 # Alarm and calendar apps are here because an alarm receiver may take a wake
 # lock before its activity becomes foreground.

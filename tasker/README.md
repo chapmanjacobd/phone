@@ -297,8 +297,9 @@ adb shell settings get system power_center_wakeup_notification
 
 The two settings only control the notification system. An app can still light
 the screen by taking its own `FULL_WAKE_LOCK` with `ACQUIRE_CAUSES_WAKEUP`.
-Meetup does this through its Braze push SDK for marketing notifications. The
-system log names the app even though the two settings are off:
+Meetup and Too Good To Go do this through the Braze push SDK, which wakes the
+device for marketing notifications even though the two notification settings
+are off. The system log names the app:
 
 ```text
 PowerManagerService: acquireWakeLockInternal: lock=224107240, flags=0x1000001a,
@@ -311,13 +312,14 @@ PowerManagerService: Waking up from Dozing (uid=10340,
 ```
 
 MIUI treats `WAKE_LOCK` as an AppOps permission, so it can be limited per app.
-`foreground` lets the app take wake locks only while it is in the foreground,
-where the screen is already on; a background push can still post its
-notification, but the wake lock is ignored instead of lighting the screen.
-`.github/setup-tasker.sh` applies this to Meetup immediately:
+HyperOS still allows these locks in `foreground` mode, so the policy uses
+`ignore`. A background push can still post its notification with sound and
+vibration, but the app cannot hold a wake lock or light the screen.
+`.github/setup-tasker.sh` applies this to the known offenders immediately:
 
 ```sh
-adb shell cmd appops set com.meetup WAKE_LOCK foreground
+adb shell cmd appops set com.meetup WAKE_LOCK ignore
+adb shell cmd appops set com.app.tgtg WAKE_LOCK ignore
 ```
 
 The tracked helper `tasker/app_wake_locks.py` then applies the same mode to
@@ -332,8 +334,8 @@ Packages that need normal background wake locks go in
 `tasker/app-wake-lock-allowlist.txt`. The tracked list covers the alarm and
 calendar apps plus Tasker, Termux, Tailscale, BasicSync, and Shizuku. Allowlisted
 packages keep their normal `allow` mode; adding a package to the file also
-restores it if an earlier pass had set it to `foreground`. Packages with an
-explicit `ignore` or `deny` mode are left alone.
+restores it if an earlier pass had set it to `ignore` or `foreground`. Packages
+with an explicit `deny` mode are left alone.
 
 Inspect the current plan without changing anything:
 
@@ -357,6 +359,21 @@ adb shell cmd appops get com.meetup WAKE_LOCK
 The policy log is `~/.local/state/tasker/app-wake-locks.jsonl`. A notification
 channel set to Low or Minimum also stops Braze from waking the screen, but that
 silences the notification.
+
+### Notification spotlight
+
+HyperOS also has a per-app **Notification spotlight** switch on the app's
+notification page. It is separate from the notification settings above and
+lets the app use the lock-screen spotlight / Hyper Island style. The setting is
+stored in SystemUI's private `app_notification` SharedPreferences as
+`<package>_focus` and defaults to on. The Settings app writes it through
+`content://statusbar.notification` (`setShowFocus`), which requires
+`com.android.systemui.permission.NOTIFICATION`. Shell, Shizuku, `settings put`,
+and AppOps cannot change it; the secure `focus_notifs` setting is unrelated.
+Turn it off per app in **Settings > Notifications & status bar > App
+notifications > [app]** (or **App info > Notifications**). Without root or an
+Xposed module there is no way to disable it for every app at once. If the screen
+still wakes after `WAKE_LOCK=ignore`, this switch is the remaining path.
 
 ## Cached app freezer
 

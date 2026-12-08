@@ -63,11 +63,13 @@ def test_load_allowlist_rejects_an_invalid_package(tmp_path: Path) -> None:
     [
         ("com.example.offender", False, "default", True, False),
         ("com.example.offender", False, "allow", True, False),
-        ("com.example.offender", False, "foreground", False, False),
+        ("com.example.offender", False, "foreground", True, False),
         ("com.example.offender", False, "ignore", False, False),
+        ("com.example.offender", False, "deny", False, False),
         ("com.android.deskclock", True, "foreground", False, True),
         ("com.android.deskclock", True, "default", False, False),
-        ("com.android.deskclock", True, "ignore", False, False),
+        ("com.android.deskclock", True, "ignore", False, True),
+        ("com.android.deskclock", True, "deny", False, False),
     ],
 )
 def test_plan_only_changes_third_party_apps(
@@ -80,6 +82,7 @@ def test_plan_only_changes_third_party_apps(
     modes = aw.Modes(
         foreground=frozenset({package}) if mode == "foreground" else frozenset(),
         ignore=frozenset({package}) if mode == "ignore" else frozenset(),
+        deny=frozenset({package}) if mode == "deny" else frozenset(),
     )
     allowlist = frozenset({package}) if allowlisted else frozenset()
 
@@ -116,8 +119,9 @@ fi
         """#!/bin/sh
 if [ "$1" = appops ] && [ "$2" = query-op ]; then
     case "$4" in
-        foreground) printf '%s\\n' com.android.deskclock com.meetup ;;
-        ignore) printf '%s\\n' com.example.keep ;;
+        foreground) printf '%s\\n' com.android.deskclock ;;
+        ignore) printf '%s\\n' com.meetup ;;
+        deny) printf '%s\\n' com.example.keep ;;
     esac
     exit 0
 fi
@@ -133,7 +137,7 @@ exit 1
     return changes
 
 
-def test_apply_sets_foreground_and_restores_allowlisted_apps(
+def test_apply_sets_ignore_and_restores_allowlisted_apps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     changes = _fake_android(tmp_path, monkeypatch)
@@ -147,7 +151,7 @@ def test_apply_sets_foreground_and_restores_allowlisted_apps(
 
     assert result == 0
     assert changes.read_text(encoding="utf-8").splitlines() == [
-        "com.example.braze WAKE_LOCK foreground",
+        "com.example.braze WAKE_LOCK ignore",
         "com.android.deskclock WAKE_LOCK default",
     ]
     record = json.loads(log.read_text(encoding="utf-8"))

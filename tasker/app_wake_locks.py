@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 # 0BSD (BSD Zero Clause)
 
-"""Limit third-party apps to foreground wake locks.
+"""Block third-party background wake locks.
 
 A background full wake lock with ``ACQUIRE_CAUSES_WAKEUP`` can light the screen
 even when heads-up notifications and MIUI's notification wake policy are off.
-Push SDKs (Meetup's Braze SDK, for example) take one when they post a
-notification. Setting the ``WAKE_LOCK`` AppOp to ``foreground`` lets an app
-hold wake locks while it is on screen, where the screen is already on, but
-ignores the lock when the app is in the background. The notification still
-posts with its sound and vibration.
+Push SDKs (Meetup's and Too Good To Go's Braze SDK, for example) take one when
+they post a notification. HyperOS does not honour ``WAKE_LOCK=foreground`` for
+these locks, so this helper sets the ``WAKE_LOCK`` AppOp to ``ignore`` for every
+third-party package. The app can still post the notification with its sound and
+vibration, but it cannot hold a wake lock or light the screen.
 
-This helper scans third-party packages and applies that mode to every package
-that is not in ``app-wake-lock-allowlist.txt``. It also restores allowlisted
-packages that were previously set to ``foreground``, so adding an app to the
-allowlist is enough to undo the restriction. Explicit ``ignore`` and ``deny``
-modes are left alone.
+Packages that need background wake locks (alarms, music, automation) go in
+``app-wake-lock-allowlist.txt``. This helper restores allowlisted packages that
+were previously set to ``ignore`` or ``foreground``, so adding an app to the
+allowlist is enough to undo the restriction. Explicit ``deny`` modes are left
+alone.
 
 Run ``scan`` to see the plan, or ``apply`` to change the phone.
 """
@@ -39,7 +39,8 @@ from tasker_common import collect, configure_logging
 LOGGER = logging.getLogger("app_wake_locks")
 
 WAKE_LOCK_OP = "WAKE_LOCK"
-FOREGROUND = "foreground"
+IGNORE = "ignore"
+LEGACY = "foreground"
 DEFAULT = "default"
 ALLOWLIST_NAME = "app-wake-lock-allowlist.txt"
 PACKAGE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.]*\Z")
@@ -65,14 +66,14 @@ def default_log_path() -> Path:
 class Modes:
     """Packages that already have a non-default WAKE_LOCK mode."""
 
-    foreground: frozenset[str] = frozenset()
     ignore: frozenset[str] = frozenset()
     deny: frozenset[str] = frozenset()
+    foreground: frozenset[str] = frozenset()
 
     @property
     def stricter(self) -> frozenset[str]:
         """Return packages the policy must not loosen."""
-        return self.ignore | self.deny
+        return self.deny
 
 
 @dataclass(frozen=True)
@@ -162,13 +163,13 @@ def plan(packages: set[str], allowlist: frozenset[str], modes: Modes) -> Plan:
     >>> plan(
     ...     {"com.example.offender", "com.android.deskclock"},
     ...     frozenset({"com.android.deskclock"}),
-    ...     Modes(foreground=frozenset({"com.android.deskclock"})),
+    ...     Modes(ignore=frozenset({"com.android.deskclock"})),
     ... ).patch
     ('com.example.offender',)
     >>> plan(
     ...     {"com.example.offender", "com.android.deskclock"},
     ...     frozenset({"com.android.deskclock"}),
-    ...     Modes(foreground=frozenset({"com.android.deskclock"})),
+    ...     Modes(ignore=frozenset({"com.android.deskclock"})),
     ... ).restore
     ('com.android.deskclock',)
     """
@@ -177,7 +178,7 @@ def plan(packages: set[str], allowlist: frozenset[str], modes: Modes) -> Plan:
             package
             for package in packages
             if package not in allowlist
-            and package not in modes.foreground
+            and package not in modes.ignore
             and package not in modes.stricter
         )
     )
@@ -185,7 +186,8 @@ def plan(packages: set[str], allowlist: frozenset[str], modes: Modes) -> Plan:
         sorted(
             package
             for package in packages
-            if package in allowlist and package in modes.foreground
+            if package in allowlist
+            and (package in modes.ignore or package in modes.foreground)
         )
     )
     return Plan(
@@ -205,7 +207,7 @@ def packages_script() -> str:
 def modes_script() -> str:
     """Return the shell script that reports explicit WAKE_LOCK modes."""
     lines = [f"echo '{_MODES_MARKER}'"]
-    for mode in ("foreground", "ignore", "deny"):
+    for mode in (LEGACY, IGNORE, "deny"):
         lines.append(f"echo '##{mode.upper()}'")
         lines.append(f"cmd appops query-op {WAKE_LOCK_OP} {mode} 2>&1 || true")
     return "\n".join(lines) + "\n"
@@ -215,7 +217,7 @@ def changes_script(changes: Plan) -> str:
     """Return the shell script that applies *changes* and reports each result."""
     lines: list[str] = []
     for package in changes.patch:
-        lines.append(_change_line(package, FOREGROUND, "patched"))
+        lines.append(_change_line(package, IGNORE, "patched"))
     for package in changes.restore:
         lines.append(_change_line(package, DEFAULT, "restored"))
     lines.append(f"echo '{_DONE_MARKER}'")
@@ -473,8 +475,12 @@ def scan(*, shell: str | None, allowlist_path: Path) -> int:
 
     for package in sorted(packages & allowlist):
         print(f"allowlisted|{package}")
+    for package in sorted((packages & modes.ignore) - allowlist):
+        print(f"ignored|{package}")
     for package in sorted((packages & modes.foreground) - allowlist):
         print(f"foreground|{package}")
+    for package in sorted((packages & modes.deny) - allowlist):
+        print(f"deny|{package}")
     for package in changes.patch:
         print(f"would-patch|{package}")
     for package in changes.restore:
