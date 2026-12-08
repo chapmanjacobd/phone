@@ -1,20 +1,30 @@
-#!/usr/bin/env bash
-# Show a reflog with content-change and ahead/behind columns against a
-# target commit. The most recent 100 entries are shown by default.
-#
-#   git samelog              # 100 newest HEAD reflog entries vs HEAD
-#   git samelog -n 20 v1     # 20 newest entries vs v1
-#   git samelog --all        # every HEAD reflog entry
-#   git samelog -r main v1   # main's reflog vs v1
-#
-# CONTENT is green "same" when the entry and the target have the same tree,
-# so rebased or cherry-picked commits count as the same content. Otherwise
-# it shows the lines added and removed against the target, e.g. +12/-3.
-# AHEAD/BEHIND counts commits unique to the entry (+) or to the target (-).
-set -euo pipefail
+#!/usr/bin/env python3
+"""Show a reflog with content-change and ahead/behind columns against a target.
 
-usage() {
-    cat <<'EOF'
+The most recent 100 entries are shown by default.
+
+    git samelog              # 100 newest HEAD reflog entries vs HEAD
+    git samelog -n 20 v1     # 20 newest entries vs v1
+    git samelog --all        # every HEAD reflog entry
+    git samelog -r main v1   # main's reflog vs v1
+
+CONTENT is green "same" when the entry and the target have the same tree, so
+rebased or cherry-picked commits count as the same content. Otherwise it shows
+the lines added and removed against the target, e.g. +12/-3.
+AHEAD/BEHIND counts commits unique to the entry (+) or to the target (-).
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+NAME = "git samelog"
+
+USAGE = """\
 usage: git samelog [-n|--max-count <N>] [--all] [-r|--ref <reflog>]
                    [-j|--jobs <N>] [--no-header] [--color[=WHEN]] [<target>]
 
@@ -37,217 +47,258 @@ Options:
   --color[=WHEN]       color the same-content marker: auto, always, or never
   --no-color           same as --color=never
   -h, --help           show this help
-EOF
-}
+"""
 
-die() {
-    echo "git samelog: $*" >&2
-    exit 2
-}
+COUNT_RE = re.compile(r"^[1-9][0-9]*$")
 
-reflog_ref=HEAD
-header=1
-color=auto
-limit=100
-workers=''
-targets=()
 
-while (($#)); do
-    case $1 in
-        -n|--max-count)
-            (($# >= 2)) || die "$1 requires a number"
-            limit=$2
-            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
-            shift
-            ;;
-        -n*)
-            limit=${1#-n}
-            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
-            ;;
-        --all) limit=0 ;;
-        --max-count=*)
-            limit=${1#--max-count=}
-            [[ $limit =~ ^[1-9][0-9]*$ ]] || die "invalid entry count '$limit'"
-            ;;
-        -r|--ref)
-            (($# >= 2)) || die "$1 requires a ref"
-            reflog_ref=$2
-            shift
-            ;;
-        --ref=*) reflog_ref=${1#--ref=} ;;
-        -j|--jobs)
-            (($# >= 2)) || die "$1 requires a number"
-            workers=$2
-            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
-            shift
-            ;;
-        -j*)
-            workers=${1#-j}
-            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
-            ;;
-        --jobs=*)
-            workers=${1#--jobs=}
-            [[ $workers =~ ^[1-9][0-9]*$ ]] || die "invalid job count '$workers'"
-            ;;
-        --no-header) header=0 ;;
-        --color) color=always ;;
-        --color=*) color=${1#--color=} ;;
-        --no-color) color=never ;;
-        -h|--help) usage; exit 0 ;;
-        --) shift; targets+=("$@"); break ;;
-        -*) die "unknown option '$1'" ;;
-        *) targets+=("$1") ;;
-    esac
-    shift
-done
+class Failure(Exception):
+    pass
 
-((${#targets[@]} <= 1)) || die "expected at most one target commit"
-target=${targets[0]:-HEAD}
 
-target_sha=$(git rev-parse --verify --quiet "${target}^{commit}") ||
-    die "cannot resolve '$target' to a commit"
-target_tree=$(git rev-parse --verify --quiet "${target_sha}^{tree}") ||
-    die "cannot resolve '$target' to a tree"
+def die(message: str) -> None:
+    print(f"{NAME}: {message}", file=sys.stderr)
+    raise SystemExit(2)
 
-git rev-parse --verify --quiet "${reflog_ref}^{commit}" >/dev/null ||
-    die "cannot resolve reflog ref '$reflog_ref' to a commit"
 
-use_color=0
-case $color in
-    always) use_color=1 ;;
-    auto)
-        if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
-            use_color=1
-        fi
-        ;;
-    never) ;;
-    *) die "invalid color mode '$color' (want auto, always, or never)" ;;
-esac
+def parse_count(option: str, value: str) -> int:
+    if not COUNT_RE.match(value):
+        die(f"invalid entry count '{value}'")
+    return int(value)
 
-# Parallel diffs are allowed to finish out of order; results are keyed by tree.
-if [[ -z $workers ]]; then
-    workers=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-    if ! [[ $workers =~ ^[0-9]+$ ]] || ((workers < 1)); then
-        workers=4
-    elif ((workers > 16)); then
-        workers=16
-    fi
-fi
-if ! command -v xargs >/dev/null; then
-    workers=1
-fi
 
-declare -A distances=() diffstats=() seen_trees=()
-declare -a shas=() trees=() lines=() tree_list=()
-declare -a contents=() distance_column=()
+def parse_args(argv: list[str]) -> tuple[int, str, bool, str, int | None, list[str]]:
+    limit = 100
+    reflog_ref = "HEAD"
+    header = True
+    color = "auto"
+    workers: int | None = None
+    targets: list[str] = []
 
-# lines added and removed going from the target's tree to the entry's tree
-diffstat_one() {
-    local tree=$1 added deleted adds=0 dels=0
-    while read -r added deleted _; do
-        [[ $added == - ]] && continue
-        adds=$((adds + added))
-        dels=$((dels + deleted))
-    done < <(git diff --no-ext-diff --numstat "$target_sha" "$tree")
-    printf '%s\t+%d/-%d\n' "$tree" "$adds" "$dels"
-}
-export target_sha
-export -f diffstat_one
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-n", "--max-count"):
+            if i + 1 >= len(argv):
+                die(f"{arg} requires a number")
+            i += 1
+            limit = parse_count(arg, argv[i])
+        elif arg.startswith("-n"):
+            limit = parse_count(arg, arg[2:])
+        elif arg.startswith("--max-count="):
+            limit = parse_count(arg, arg.split("=", 1)[1])
+        elif arg == "--all":
+            limit = 0
+        elif arg in ("-r", "--ref"):
+            if i + 1 >= len(argv):
+                die(f"{arg} requires a ref")
+            i += 1
+            reflog_ref = argv[i]
+        elif arg.startswith("--ref="):
+            reflog_ref = arg.split("=", 1)[1]
+        elif arg in ("-j", "--jobs"):
+            if i + 1 >= len(argv):
+                die(f"{arg} requires a number")
+            i += 1
+            value = argv[i]
+            if not COUNT_RE.match(value):
+                die(f"invalid job count '{value}'")
+            workers = int(value)
+        elif arg.startswith("-j"):
+            value = arg[2:]
+            if not COUNT_RE.match(value):
+                die(f"invalid job count '{value}'")
+            workers = int(value)
+        elif arg.startswith("--jobs="):
+            value = arg.split("=", 1)[1]
+            if not COUNT_RE.match(value):
+                die(f"invalid job count '{value}'")
+            workers = int(value)
+        elif arg == "--no-header":
+            header = False
+        elif arg == "--color":
+            color = "always"
+        elif arg.startswith("--color="):
+            color = arg.split("=", 1)[1]
+        elif arg == "--no-color":
+            color = "never"
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            raise SystemExit(0)
+        elif arg == "--":
+            targets.extend(argv[i + 1:])
+            break
+        elif arg.startswith("-"):
+            die(f"unknown option '{arg}'")
+        else:
+            targets.append(arg)
+        i += 1
 
-# Diff each unique tree once, in parallel when possible.
-compute_diffstats() {
-    local tree
-    if ((workers == 1)); then
-        for tree in "$@"; do
-            diffstat_one "$tree"
-        done
-    else
-        printf '%s\n' "$@" |
-            xargs -P "$workers" -n 4 bash -c 'for tree; do diffstat_one "$tree"; done' _
-    fi
-}
+    return limit, reflog_ref, header, color, workers, targets
 
-# commits unique to the target (behind) and to the entry (ahead)
-distance() {
-    local sha=$1 value behind ahead
-    if [[ -n ${distances[$sha]+set} ]]; then
-        printf '%s' "${distances[$sha]}"
-        return
-    fi
-    read -r behind ahead < <(git rev-list --left-right --count "$target_sha...$sha")
-    if ((ahead == 0 && behind == 0)); then
-        value=0
-    elif ((behind == 0)); then
-        value="+$ahead"
-    elif ((ahead == 0)); then
-        value="-$behind"
-    else
-        value="+$ahead/-$behind"
-    fi
-    distances[$sha]=$value
-    printf '%s' "$value"
-}
 
-reflog_format='%H%x09%T%x09%h %gd: %gs'
-reflog_opts=(--format="$reflog_format")
-if ((limit > 0)); then
-    reflog_opts+=(--max-count="$limit")
-fi
+def git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
-while IFS= read -r row; do
-    sha=${row%%$'\t'*}
-    rest=${row#*$'\t'}
-    tree=${rest%%$'\t'*}
-    line=${rest#*$'\t'}
 
-    shas+=("$sha")
-    trees+=("$tree")
-    lines+=("$line")
-    if [[ $tree != "$target_tree" && -z ${seen_trees[$tree]+set} ]]; then
-        seen_trees[$tree]=1
-        tree_list+=("$tree")
-    fi
-done < <(git reflog show "${reflog_opts[@]}" "$reflog_ref")
+def resolve(ref: str, kind: str, display: str | None = None) -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{{kind}}}"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        die(f"cannot resolve '{display or ref}' to a {kind}")
+    return result.stdout.strip()
 
-if ((${#tree_list[@]})); then
-    while IFS=$'\t' read -r tree value; do
-        diffstats[$tree]=$value
-    done < <(compute_diffstats "${tree_list[@]}")
-fi
 
-content_width=7   # length of CONTENT
-distance_width=12 # length of AHEAD/BEHIND
+def use_color(color: str) -> bool:
+    if color == "always":
+        return True
+    if color == "never":
+        return False
+    if color != "auto":
+        die(f"invalid color mode '{color}' (want auto, always, or never)")
+    return bool(
+        sys.stdout.isatty()
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM") != "dumb"
+    )
 
-for i in "${!lines[@]}"; do
-    tree=${trees[$i]}
-    if [[ $tree == "$target_tree" ]]; then
-        content=same
-    else
-        content=${diffstats[$tree]}
-    fi
-    dist=$(distance "${shas[$i]}")
 
-    contents+=("$content")
-    distance_column+=("$dist")
-    if ((${#content} > content_width)); then
-        content_width=${#content}
-    fi
-    if ((${#dist} > distance_width)); then
-        distance_width=${#dist}
-    fi
-done
+def default_workers() -> int:
+    try:
+        count = os.cpu_count() or 4
+    except (AttributeError, NotImplementedError):
+        count = 4
+    if count < 1:
+        return 4
+    return min(count, 16)
 
-if ((header)); then
-    printf '%-*s  %*s  %s\n' "$content_width" CONTENT "$distance_width" AHEAD/BEHIND REFLOG
-fi
 
-for i in "${!lines[@]}"; do
-    printf -v padded '%-*s' "$content_width" "${contents[$i]}"
-    if ((use_color)) && [[ ${contents[$i]} == same ]]; then
-        printf '\033[32m%s\033[0m  %*s  %s\n' \
-            "$padded" "$distance_width" "${distance_column[$i]}" "${lines[$i]}"
-    else
-        printf '%s  %*s  %s\n' \
-            "$padded" "$distance_width" "${distance_column[$i]}" "${lines[$i]}"
-    fi
-done
+def diffstat(target_sha: str, tree: str) -> str:
+    """Lines added and removed going from the target's tree to the entry's tree."""
+    result = git("diff", "--no-ext-diff", "--numstat", target_sha, tree)
+    adds = dels = 0
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if not fields or fields[0] == "-" or len(fields) < 2:
+            continue
+        try:
+            adds += int(fields[0])
+            dels += int(fields[1])
+        except ValueError:
+            continue
+    return f"+{adds}/-{dels}"
+
+
+@dataclass
+class Entry:
+    sha: str
+    tree: str
+    line: str
+
+
+def show(limit: int, reflog_ref: str, header: bool, color: str,
+         workers: int | None, targets: list[str]) -> int:
+    if len(targets) > 1:
+        die("expected at most one target commit")
+    target = targets[0] if targets else "HEAD"
+
+    target_sha = resolve(target, "commit")
+    target_tree = resolve(target_sha, "tree", display=target)
+    if git("rev-parse", "--verify", "--quiet", f"{reflog_ref}^{{commit}}").returncode != 0:
+        die(f"cannot resolve reflog ref '{reflog_ref}' to a commit")
+
+    color_on = use_color(color)
+
+    if workers is None:
+        workers = default_workers()
+
+    reflog_format = "%H%x09%T%x09%h %gd: %gs"
+    args = ["reflog", "show", f"--format={reflog_format}"]
+    if limit > 0:
+        args.append(f"--max-count={limit}")
+    args.append(reflog_ref)
+    result = git(*args)
+
+    entries: list[Entry] = []
+    trees: list[str] = []
+    seen_trees: set[str] = set()
+    for row in result.stdout.splitlines():
+        sha, _, rest = row.partition("\t")
+        tree, _, line = rest.partition("\t")
+        entries.append(Entry(sha=sha, tree=tree, line=line))
+        if tree != target_tree and tree not in seen_trees:
+            seen_trees.add(tree)
+            trees.append(tree)
+
+    diffstats: dict[str, str] = {}
+    if trees:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for tree, value in zip(trees, pool.map(lambda t: diffstat(target_sha, t), trees)):
+                diffstats[tree] = value
+
+    distances: dict[str, str] = {}
+
+    def distance(sha: str) -> str:
+        cached = distances.get(sha)
+        if cached is not None:
+            return cached
+        result = git("rev-list", "--left-right", "--count", f"{target_sha}...{sha}")
+        parts = result.stdout.split()
+        behind = int(parts[0]) if len(parts) > 0 else 0
+        ahead = int(parts[1]) if len(parts) > 1 else 0
+        if ahead == 0 and behind == 0:
+            value = "0"
+        elif behind == 0:
+            value = f"+{ahead}"
+        elif ahead == 0:
+            value = f"-{behind}"
+        else:
+            value = f"+{ahead}/-{behind}"
+        distances[sha] = value
+        return value
+
+    contents: list[str] = []
+    distance_column: list[str] = []
+    content_width = len("CONTENT")
+    distance_width = len("AHEAD/BEHIND")
+
+    for entry in entries:
+        if entry.tree == target_tree:
+            content = "same"
+        else:
+            content = diffstats.get(entry.tree, "+0/-0")
+        dist = distance(entry.sha)
+        contents.append(content)
+        distance_column.append(dist)
+        content_width = max(content_width, len(content))
+        distance_width = max(distance_width, len(dist))
+
+    if header:
+        print(f"{'CONTENT':<{content_width}}  {'AHEAD/BEHIND':>{distance_width}}  REFLOG")
+
+    for entry, content, dist in zip(entries, contents, distance_column):
+        padded = f"{content:<{content_width}}"
+        if color_on and content == "same":
+            print(f"\033[32m{padded}\033[0m  {dist:>{distance_width}}  {entry.line}")
+        else:
+            print(f"{padded}  {dist:>{distance_width}}  {entry.line}")
+
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    limit, reflog_ref, header, color, workers, targets = parse_args(argv)
+    return show(limit, reflog_ref, header, color, workers, targets)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
