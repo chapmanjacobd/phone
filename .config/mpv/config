@@ -20,6 +20,30 @@ save-position-on-quit
 watch-later-options=start
 write-filename-in-watch-later-config
 
+alang=ja,jp,jpn,kr,krn,cn,ch,de,deu,ger,eng,en,enUS,en-US,English
+slang=en,eng
+blend-subtitles=no
+volume=80
+volume-max=140
+deinterlace=auto
+
+sub-fix-timing=yes
+sub-auto=fuzzy
+sub-gauss=1.0
+sub-gray=yes
+sub-ass-override=force
+sub-border-color="#000000"
+sub-border-size=4
+
+replaygain=track
+af=scaletempo2
+audio-channels=2
+profile-restore=copy-equal
+
+[video finished]
+profile-cond=eof_reached
+save-position-on-quit=no
+
 [audio]
 video=no
 
