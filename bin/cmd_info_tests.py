@@ -869,6 +869,48 @@ def test_clean_formatter_strips_sequences_from_exception_text() -> None:
     assert "read /tmp/pwnedtool" in text
 
 
+def test_verbose_logs_strip_terminal_sequences_from_paths(tmp_path: Path) -> None:
+    hostile = make_exec(tmp_path / "evil\x1b[31mname")
+
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--verbose", "--which", str(hostile)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert "DEBUG:" in result.stderr
+    assert "evilname" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert "\x1b" not in result.stdout
+
+
+def test_clean_formatter_strips_sequences_from_exception_text() -> None:
+    class HostileError(Exception):
+        pass
+
+    try:
+        raise HostileError("read /tmp/\x1b[31mpwned\x07tool")
+    except HostileError:
+        record = logging.LogRecord(
+            name="cmd_info",
+            level=logging.DEBUG,
+            pathname=__file__,
+            lineno=1,
+            msg="could not read source",
+            args=(),
+            exc_info=sys.exc_info(),
+        )
+
+    text = ci.CleanFormatter("%(message)s").format(record)
+
+    assert "\x1b" not in text
+    assert "\x07" not in text
+    assert "read /tmp/pwnedtool" in text
+
+
 def test_main_all_and_no_source(tmp_path: Path) -> None:
     first = tmp_path / "first"
     second = tmp_path / "second"
