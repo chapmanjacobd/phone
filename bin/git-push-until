@@ -13,7 +13,7 @@ if set -q _flag_help
     echo 'arguments:'
     echo '  <rev>     last commit to push (sha, tag, HEAD~2, ...)'
     echo '  [remote]  default: origin'
-    echo '  [branch]  default: the remote default branch, else the current branch'
+    echo '  [branch]  default: the branch the current branch tracks, else the current branch'
     echo
     echo 'options:'
     echo '  -n, --dry-run  print the push command instead of running it'
@@ -27,9 +27,21 @@ if test (count $argv) -lt 1 -o (count $argv) -gt 3
 end
 
 set -l rev $argv[1]
+
+# The current branch's upstream, split into remote and branch names.
+set -l upstream (git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)
+set -l upstream_remote
+set -l upstream_branch
+if test -n "$upstream"
+    set upstream_remote (string replace -r '/.*' '' -- $upstream)
+    set upstream_branch (string replace -r '^[^/]*/' '' -- $upstream)
+end
+
 set -l remote origin
 if test (count $argv) -ge 2
     set remote $argv[2]
+else if test -n "$upstream_remote"
+    set remote $upstream_remote
 end
 
 set -l commit (git rev-parse --verify --quiet "$rev^{commit}")
@@ -41,13 +53,10 @@ end
 set -l branch
 if test (count $argv) -ge 3
     set branch $argv[3]
+else if test -n "$upstream_branch"
+    set branch $upstream_branch
 else
-    set -l head_ref (git symbolic-ref --quiet --short "refs/remotes/$remote/HEAD" 2>/dev/null)
-    if test -n "$head_ref"
-        set branch (string replace -r "^$remote/" '' -- $head_ref)
-    else
-        set branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
-    end
+    set branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
 end
 if test -z "$branch"
     echo "$name: cannot determine a branch name; pass it as the third argument" >&2
