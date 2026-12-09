@@ -11,16 +11,34 @@ ytdl-format=bestaudio[format_id!$=-drc]
 demuxer-seekable-cache=yes
 demuxer-max-bytes=50MiB
 demuxer-readahead-secs=180
+input-ipc-server=~/.config/mpv/socket
 
-audio-channels=2
-replaygain=track
-af="scaletempo2,lavfi=[pan=1c|c0=0.5*c0+0.5*c1],lavfi=[loudnorm=i=-14.0:lra=13.0:tp=-1.0]"
+ytdl-format=bestvideo[height<=576][fps<=?31][vcodec!=?vp9]+bestaudio/best[height<=576]/best
+ytdl-raw-options=cookies-from-browser=firefox
+ytdl-raw-options-append='abort-on-error='
+ytdl-raw-options-append='sub-lang=en,en.*,write-sub='
+
+#vo=gpu
+#hwdec=auto-copy
+video-sync=display-resample
+hr-seek=absolute
+
+osd-font="Noto Sans"
+osd-font-size=40
+osd-color="#ffffff"
+osd-border-color="#000000"
+osd-shadow-color="#2f343f"
+osd-shadow-offset=1
+osd-border-size=1
+
+screenshot-directory=~/sync/image/other/
+screenshot-template=mpv-%F-%wH%wM_%wS.%wT
 
 save-position-on-quit
 watch-later-options=start
 write-filename-in-watch-later-config
 
-alang=ja,jp,jpn,kr,krn,cn,ch,de,deu,ger,eng,en,enUS,en-US,English
+alang=ja,ko,zh,de,en
 slang=en,eng
 blend-subtitles=no
 volume=80
@@ -54,3 +72,21 @@ image-display-duration=inf
 loop-file=yes
 audio=no
 speed=0.5
+
+[extension.gif]
+interpolation=no
+
+[protocol.http]
+demuxer-readahead-secs=120
+
+[protocol.https]
+demuxer-readahead-secs=120
+
+[live]
+no-resume-playback
+ytdl-raw-options-append='playlist-items=1'
+
+[webcam]
+no-resume-playback
+untimed
+profile=low-latency
