@@ -1,0 +1,175 @@
+#!/usr/bin/python3
+r"""Fetch pages with Selenium, reusing the cookies of the Firefox in ~/bin.
+
+By default this runs Firefox through Selenium with the default Firefox profile's
+cookies, so pages that require a login work without exporting a cookie file.
+
+Examples:
+    web.get https://example.com
+    web.get --format html --wait-for '#main' https://example.com
+    web.get --eval 'return document.title' https://example.com
+    web.get --eval 'return [...document.querySelectorAll("a")].map(a => a.href)' https://example.com
+    web.get --format jsonl https://one.example https://two.example
+    web.get --profile default-release https://example.com
+    web.get --screenshot page.png https://example.com
+    web.get --scroll https://example.com
+    printf 'https://one.example\\nhttps://two.example\\n' | web.get --format jsonl
+
+The `--eval` argument is a JavaScript function body; use `return` to emit a value.
+Use `--format jsonl` when asking an agent to process the output programmatically.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from library.utils import arggroups, argparse_utils, shell_utils, web
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse_utils.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    arggroups.requests(parser)
+    arggroups.selenium(parser)
+    arggroups.debug(parser)
+
+    parser.add_argument(
+        "--profile",
+        help="Firefox profile name or path (shorthand for --cookies-from-browser firefox:PROFILE)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "html", "json", "jsonl"],
+        default="text",
+        help="Output format: page text (default), page HTML, a JSON array, or one JSON object per URL",
+    )
+    parser.add_argument(
+        "--eval",
+        metavar="SCRIPT",
+        help="JavaScript function body to evaluate after the page loads; use `return` to emit a value",
+    )
+    parser.add_argument("--wait-for", metavar="CSS", help="Wait until this CSS selector exists")
+    parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="Sleep after the page settles")
+    parser.add_argument(
+        "--wait-timeout", type=float, default=90.0, metavar="SECONDS", help="Page load and wait timeout"
+    )
+    parser.add_argument("--screenshot", metavar="PATH", help="Save a screenshot (append an index for multiple URLs)")
+    parser.add_argument("--print-cookies", action="store_true", help="Include the browser cookies in the output")
+
+    arggroups.paths_or_stdin(parser)
+    parser.set_defaults(selenium=True, cookies_from_browser="firefox")
+    args = parser.parse_intermixed_args()
+    arggroups.args_post(args, parser)
+
+    if args.profile:
+        args.cookies_from_browser = f"firefox:{args.profile}"
+
+    arggroups.selenium_post(args)
+    return args
+
+
+def wait_for_page(driver, args: argparse.Namespace) -> None:
+    driver.set_page_load_timeout(args.wait_timeout)
+    if args.wait_for:
+        WebDriverWait(driver, args.wait_timeout).until(EC.presence_of_element_located((By.CSS_SELECTOR, args.wait_for)))
+    if args.wait:
+        time.sleep(args.wait)
+
+
+def scroll_to_bottom(driver, max_scrolls: int = 10, pause: float = 0.5) -> None:
+    last_height = driver.execute_script("return document.body.scrollHeight")
+    for _ in range(max_scrolls):
+        driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(pause)
+        new_height = driver.execute_script("return document.body.scrollHeight")
+        if new_height == last_height:
+            break
+        last_height = new_height
+
+
+def page_text(driver) -> str:
+    return driver.execute_script("return document.body ? document.body.innerText : ''")
+
+
+def screenshot_path(base: str, index: int, total: int) -> Path:
+    path = Path(base).expanduser()
+    if total == 1:
+        return path if path.suffix else path / "screenshot.png"
+    if path.suffix:
+        return path.with_name(f"{path.stem}-{index + 1:03d}{path.suffix}")
+    return path / f"{index + 1:03d}.png"
+
+
+def fetch(driver, args: argparse.Namespace, url: str, index: int, total: int) -> dict:
+    record = {"url": url, "ok": False}
+    try:
+        driver.get(url)
+        wait_for_page(driver, args)
+        if args.scroll:
+            scroll_to_bottom(driver)
+
+        record["final_url"] = driver.current_url
+        record["title"] = driver.title
+        if args.eval:
+            record["result"] = driver.execute_script(args.eval)
+        elif args.format == "html":
+            record["html"] = driver.page_source
+        else:
+            record["text"] = page_text(driver)
+
+        if args.screenshot:
+            path = screenshot_path(args.screenshot, index, total)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            driver.save_screenshot(str(path))
+            record["screenshot"] = str(path)
+
+        if args.print_cookies:
+            record["cookies"] = driver.get_cookies()
+
+        record["ok"] = True
+    except Exception as excinfo:  # noqa: BLE001 - report per-URL failures instead of aborting the batch
+        record["error"] = repr(excinfo)
+    return record
+
+
+def print_record(record: dict, output_format: str) -> None:
+    if output_format in {"json", "jsonl"}:
+        print(json.dumps(record, ensure_ascii=False, default=str), flush=True)
+    elif not record["ok"]:
+        print(f"error: {record['url']}: {record.get('error')}", flush=True)
+    elif "result" in record:
+        result = record["result"]
+        print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str), flush=True)
+    elif "html" in record:
+        print(record["html"], flush=True)
+    else:
+        print(record.get("text", ""), flush=True)
+
+
+def main() -> int:
+    args = parse_args()
+    urls = list(shell_utils.gen_paths(args))
+    if not urls:
+        raise SystemExit("No URLs passed in")
+
+    records = []
+    try:
+        for index, url in enumerate(urls):
+            record = fetch(args.driver, args, url, index, len(urls))
+            records.append(record)
+            if args.format != "json":
+                print_record(record, args.format)
+    finally:
+        web.quit_selenium(args)
+
+    if args.format == "json":
+        print(json.dumps(records, ensure_ascii=False, default=str))
+
+    return 0 if all(record["ok"] for record in records) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
