@@ -1,0 +1,917 @@
+#!/usr/bin/env python3
+"""Review unpushed commits, queue approvals, and push them in order.
+
+The commits after the upstream branch (or after --base) are shown oldest
+first, the order they have to be pushed. Each commit's diff opens in your git
+pager; approving a commit queues it, and pushing only ever moves the oldest
+approved run, so an unapproved commit is never carried along unseen.
+
+    git review                    # upstream..HEAD
+    git review --base main        # main..HEAD
+    git review --dry-run          # show the push commands, change nothing
+
+`i` opens the usual interactive rebase todo with the approved commits moved to
+the front in their original chronological order. If the rewritten history does
+not apply cleanly, the rebase is aborted and the previous history is restored.
+
+Keys:
+    y / a   approve the displayed commit and move to the next
+    u       unapprove the displayed commit
+    p       push the oldest run of approved commits
+    n       next file diff          N  previous file diff
+    ]       next commit             [  previous commit
+    d       whole-commit diff
+    e       edit the displayed file with git edit (whole commit if none shown)
+    E       edit the whole commit with git edit
+    i       interactive rebase: approved first, then the usual todo editor
+    ?       show the keys           q  quit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+PROG = "git review"
+
+KEYS = """\
+y / a   approve the displayed commit and move to the next one
+u       unapprove the displayed commit
+p       push the oldest run of approved commits
+n       next file diff             N  previous file diff
+]       next commit                [  previous commit
+d       whole-commit diff
+e       edit the displayed file with git edit (whole commit when none shown)
+E       edit the whole commit with git edit
+i       open the usual rebase todo with approved commits first
+?       this help                  q  quit
+"""
+
+
+class ReviewError(Exception):
+    """A problem that should end the review with a message, not a traceback."""
+
+
+# ------------------------------------------------------------------ git access
+
+
+def git(root, args):
+    """Run git in *root* and return the completed process."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+
+
+def resolve_commit(root, rev):
+    """Return *rev*'s commit ID, or None when it does not name a commit."""
+    result = git(root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"])
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def is_ancestor(root, older, newer):
+    """Return whether *older* is reachable from *newer*."""
+    return git(root, ["merge-base", "--is-ancestor", older, newer]).returncode == 0
+
+
+def unpushed_commits(root, base):
+    """List the commits after *base* oldest first."""
+    result = git(root, ["rev-list", "--reverse", "--topo-order", f"{base}..HEAD"])
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or f"cannot list {base}..HEAD")
+    return result.stdout.split()
+
+
+def changed_files(root, sha):
+    """Return the paths a commit changed, against its first parent for merges."""
+    result = git(
+        root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha]
+    )
+    files = [path for path in result.stdout.split("\0") if path]
+    if files:
+        return files
+    parent = git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^1"])
+    if parent.returncode != 0:
+        return []
+    result = git(root, ["diff", "--name-only", "-z", parent.stdout.strip(), sha])
+    return [path for path in result.stdout.split("\0") if path]
+
+
+def commit_subject(root, sha):
+    """Return the one-line subject of *sha*."""
+    return git(root, ["log", "-1", "--format=%s", sha]).stdout.rstrip("\n")
+
+
+def short_sha(sha):
+    """Return the abbreviation shown in the review header."""
+    return sha[:7]
+
+
+def split_upstream(ref):
+    """Split remote-tracking ref text into its remote and branch."""
+    remote, _, branch = ref.partition("/")
+    return remote, branch
+
+
+def push_argv(remote, branch, sha, remote_sha):
+    """Build the safe push command for one commit."""
+    argv = ["git", "push"]
+    if remote_sha:
+        argv.append(f"--force-with-lease=refs/heads/{branch}:{remote_sha}")
+    argv.extend([remote, f"{sha}:refs/heads/{branch}"])
+    return argv
+
+
+def rebase_in_progress(root):
+    """Return whether a rebase is waiting for the user."""
+    result = git(root, ["rev-parse", "--absolute-git-dir"])
+    if result.returncode != 0:
+        return False
+    git_dir = result.stdout.strip()
+    return any(
+        os.path.exists(os.path.join(git_dir, marker))
+        for marker in ("rebase-merge", "rebase-apply")
+    )
+
+
+def has_unmerged(root):
+    """Return whether the index has unresolved conflicts."""
+    return bool(git(root, ["diff", "--name-only", "--diff-filter=U"]).stdout.strip())
+
+
+def config_get(root, key):
+    """Return a git config value, or an empty string when it is unset."""
+    return git(root, ["config", "--get", key]).stdout.strip()
+
+
+def sequence_editor(root):
+    """Resolve the editor git would use for a rebase todo."""
+    for value in (
+        os.environ.get("GIT_SEQUENCE_EDITOR"),
+        config_get(root, "sequence.editor"),
+        os.environ.get("GIT_EDITOR"),
+        config_get(root, "core.editor"),
+        os.environ.get("VISUAL"),
+        os.environ.get("EDITOR"),
+    ):
+        if value:
+            return value
+    return "vi"
+
+
+def edit_commit(root, sha, path=None):
+    """Run git edit for *sha*, limited to *path* when it is given."""
+    command = ["git", "edit", sha]
+    if path:
+        command.extend(["--", path])
+    return subprocess.call(command, cwd=root)
+
+
+REBASE_START = {"pick", "reword", "edit", "drop"}
+REBASE_CONTINUE = {"fixup", "squash", "amend"}
+
+
+@dataclass
+class RebaseUnit:
+    """A todo line and the fixup/squash lines that belong to it."""
+
+    lines: list[str]
+    shas: list[str]
+    subject: str
+
+    def approved(self, approved):
+        return any(
+            full.startswith(short) or short.startswith(full)
+            for short in self.shas
+            for full in approved
+        )
+
+
+def parse_rebase_units(lines):
+    """Group todo lines into pick units plus trailing non-command lines."""
+    units = []
+    tail = []
+    current = None
+    sortable = True
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            tail.append(line)
+            continue
+        parts = line.rstrip("\n").split(" ", 2)
+        command = parts[0]
+        if command in REBASE_START:
+            if current is not None:
+                units.append(current)
+            subject = (parts[2] if len(parts) > 2 else "").removeprefix("# ")
+            current = RebaseUnit(
+                [line],
+                [parts[1]] if len(parts) > 1 else [],
+                subject,
+            )
+        elif command in REBASE_CONTINUE and current is not None:
+            current.lines.append(line)
+            if len(parts) > 1:
+                current.shas.append(parts[1])
+        else:
+            sortable = False
+            tail.append(line)
+    if current is not None:
+        units.append(current)
+    return units, tail, sortable
+
+
+def order_units(units, approved):
+    """Approved units first, preserving each group's chronological order."""
+    return [unit for unit in units if unit.approved(approved)] + [
+        unit for unit in units if not unit.approved(approved)
+    ]
+
+
+def sequence_editor_main(argv):
+    """Sort a rebase todo, run the user's editor, and record approvals."""
+    if len(argv) != 2:
+        print(
+            f"{PROG}: --sequence-editor needs a state file and a todo", file=sys.stderr
+        )
+        return 2
+    state_path, todo_path = argv
+    try:
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: cannot read the rebase state: {exc}", file=sys.stderr)
+        return 2
+
+    approved = set(state.get("approved", []))
+    path = Path(todo_path)
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    units, tail, sortable = parse_rebase_units(text.splitlines(keepends=True))
+    if sortable:
+        ordered = order_units(units, approved)
+        path.write_text(
+            "".join(line for unit in ordered for line in unit.lines) + "".join(tail),
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
+
+    editor = state.get("editor") or os.environ.get("VISUAL") or "vi"
+    command = shlex.split(editor) or ["vi"]
+    result = subprocess.call([*command, todo_path])
+    if result != 0:
+        return result
+
+    final_text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    units, _, _ = parse_rebase_units(final_text.splitlines(keepends=True))
+    state["result"] = [unit.subject for unit in units if unit.approved(approved)]
+    Path(state_path).write_text(json.dumps(state), encoding="utf-8")
+    return 0
+
+
+# ------------------------------------------------------------------- terminal
+
+
+class Style:
+    """ANSI styling that disappears when colors are unwanted."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
+    def dim(self, text):
+        return self("2", text)
+
+    def bold(self, text):
+        return self("1", text)
+
+    def marker(self, text):
+        return self("1;33", text)
+
+    def good(self, text):
+        return self("32", text)
+
+
+def terminal_width():
+    """Return the usable width for headers."""
+    return min(shutil.get_terminal_size((80, 24)).columns, 100)
+
+
+def show_diff(root, args, use_pager):
+    """Show a git diff through git's pager (or plainly when not a terminal)."""
+    env = os.environ.copy()
+    if not use_pager:
+        env["GIT_PAGER"] = "cat"
+        env["PAGER"] = "cat"
+    command = ["git", *args]
+    if sys.stdout.isatty():
+        return subprocess.call(command, cwd=root, env=env)
+    result = subprocess.run(
+        command,
+        cwd=root,
+        env=env,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def read_key(prompt):
+    """Read one key, returning None on end of input and '' for Enter."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        key = line.strip()[:1]
+        sys.stdout.write(key + "\n")
+        return key
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        key = os.read(fd, 1).decode("utf-8", "ignore")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stdout.write("\n")
+    if key == "":
+        return None
+    if key in ("\x03", "\x04"):
+        return "q"
+    if key in ("\r", "\n"):
+        return ""
+    return key
+
+
+# ------------------------------------------------------------------- reviewing
+
+
+@dataclass
+class Target:
+    """Where the reviewed commits are pushed."""
+
+    base: str
+    remote: str
+    branch: str
+    remote_sha: str | None
+    force: bool
+
+
+def resolve_target(root, base_arg, remote_arg, branch_arg, force):
+    """Work out the review range and the branch to push to."""
+    upstream = git(
+        root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]
+    )
+    upstream_text = upstream.stdout.strip() if upstream.returncode == 0 else ""
+    upstream_remote, upstream_branch = (
+        split_upstream(upstream_text) if upstream_text else ("", "")
+    )
+
+    branch = branch_arg or upstream_branch
+    if not branch:
+        branch = git(
+            root, ["symbolic-ref", "--quiet", "--short", "HEAD"]
+        ).stdout.strip()
+    if not branch:
+        raise ReviewError("HEAD is detached; pass --branch <name>")
+
+    remotes = git(root, ["remote"]).stdout.split()
+    if remote_arg:
+        remote = remote_arg
+    elif upstream_remote:
+        remote = upstream_remote
+    elif "origin" in remotes:
+        remote = "origin"
+    elif len(remotes) == 1:
+        remote = remotes[0]
+    else:
+        remote = ""
+
+    remote_sha = None
+    if remote:
+        remote_sha = resolve_commit(root, f"refs/remotes/{remote}/{branch}")
+
+    if base_arg:
+        base = resolve_commit(root, base_arg)
+        origin = base_arg
+    elif upstream_text:
+        base = resolve_commit(root, "@{upstream}")
+        origin = "@{upstream}"
+    elif remote_sha:
+        base = remote_sha
+        origin = f"{remote}/{branch}"
+    else:
+        raise ReviewError(
+            "no upstream for this branch and no --base; "
+            "pass --base <rev> to choose what to review"
+        )
+
+    if base is None:
+        raise ReviewError(f"{origin} does not name a commit")
+    if not is_ancestor(root, base, "HEAD"):
+        raise ReviewError(f"{origin} is not an ancestor of HEAD")
+    if not remote:
+        raise ReviewError("cannot choose a remote; pass --remote <name>")
+    if remote_sha and not is_ancestor(root, remote_sha, "HEAD"):
+        print(
+            f"{PROG}: warning: {remote}/{branch} has commits not in HEAD; "
+            "pushing needs --force or a rebase",
+            file=sys.stderr,
+        )
+
+    return Target(base, remote, branch, remote_sha, force)
+
+
+class Reviewer:
+    """The keys and state of one review session."""
+
+    def __init__(self, root, target, style, use_pager, dry_run):
+        self.root = root
+        self.target = target
+        self.style = style
+        self.use_pager = use_pager
+        self.dry_run = dry_run
+        self.review_base = target.base
+        self.commits = unpushed_commits(root, self.review_base)
+        self.index = 0
+        self.file_index = None
+        self.files = []
+        self.pushed = 0
+        self.approved = set()
+        self._subjects = {}
+
+    @property
+    def current(self):
+        return self.commits[self.index]
+
+    @property
+    def display_path(self):
+        if self.file_index is None or not self.files:
+            return None
+        return self.files[self.file_index]
+
+    def subject(self, sha):
+        """Return a commit subject, cached for the current history."""
+        if sha not in self._subjects:
+            self._subjects[sha] = commit_subject(self.root, sha)
+        return self._subjects[sha]
+
+    def approved_prefix(self):
+        """Return how many approved commits sit at the oldest end."""
+        count = 0
+        for sha in self.commits:
+            if sha not in self.approved:
+                break
+            count += 1
+        return count
+
+    def notice(self, text):
+        print(self.style.dim(text))
+
+    def draw(self):
+        sha = self.current
+        self.files = changed_files(self.root, sha)
+        if self.file_index is not None and self.file_index >= len(self.files):
+            self.file_index = None
+        subject = self.subject(sha)
+        approved = "  " + self.style.good("approved") if sha in self.approved else ""
+
+        print(self.style.dim("─" * terminal_width()))
+        total = self.pushed + len(self.commits)
+        print(
+            f"{self.style.bold(f'commit {self.pushed + self.index + 1}/{total}')}  "
+            f"{short_sha(sha)}  {subject}{approved}"
+        )
+        if self.file_index is not None and self.files:
+            path = self.files[self.file_index]
+            listing = f"file {self.file_index + 1}/{len(self.files)}: {path}"
+        elif self.files:
+            listing = f"files ({len(self.files)}): " + ", ".join(self.files)
+        else:
+            listing = "no files changed"
+        if len(listing) > terminal_width():
+            listing = listing[: terminal_width() - 1] + "…"
+        print(self.style.dim(listing))
+
+        args = ["show", "--stat", "--patch", "--find-renames", sha]
+        if self.display_path:
+            args.extend(["--", self.display_path])
+        show_diff(self.root, args, self.use_pager)
+
+    def prompt(self):
+        if self.file_index is not None and self.files:
+            path = self.files[self.file_index]
+            scope = f"file {self.file_index + 1}/{len(self.files)}: {path}"
+        elif self.files:
+            scope = f"whole commit ({len(self.files)} file(s))"
+        else:
+            scope = "whole commit"
+        approved = "approved" if self.current in self.approved else "not approved"
+        prefix = self.approved_prefix()
+        if prefix:
+            queue = f"{prefix} approved at the front"
+        elif self.approved:
+            queue = "oldest commit is not approved"
+        else:
+            queue = "nothing approved"
+        parts = [
+            self.style.dim(scope),
+            self.style.marker(approved),
+            self.style.dim(queue),
+        ]
+        return (
+            "\n"
+            + "  ·  ".join(parts)
+            + "\n"
+            + self.style.dim(
+                "y/a approve   u unapprove   p push approved   i rebase   "
+                "e edit   n/N file   [ ] commit   ? help   q quit"
+            )
+            + "\n > "
+        )
+
+    def next_file(self):
+        if not self.files:
+            self.notice("this commit changes no files")
+            return False
+        if self.file_index is None:
+            self.file_index = 0
+        elif self.file_index + 1 < len(self.files):
+            self.file_index += 1
+        else:
+            self.notice("last file in this commit")
+            return False
+        return True
+
+    def previous_file(self):
+        if not self.files:
+            self.notice("this commit changes no files")
+            return False
+        if self.file_index is None:
+            self.file_index = len(self.files) - 1
+        elif self.file_index > 0:
+            self.file_index -= 1
+        else:
+            self.file_index = None
+        return True
+
+    def push_commit(self, sha, count):
+        """Push *sha*, which carries the oldest *count* approved commits."""
+        if (
+            self.target.remote_sha
+            and not self.target.force
+            and not is_ancestor(self.root, self.target.remote_sha, sha)
+        ):
+            self.notice(
+                f"{self.target.remote}/{self.target.branch} has commits that "
+                f"{short_sha(sha)} does not contain; rebase or use --force"
+            )
+            return False
+
+        argv = push_argv(
+            self.target.remote,
+            self.target.branch,
+            sha,
+            self.target.remote_sha,
+        )
+        if self.dry_run:
+            print(self.style.bold("would run: ") + shlex.join(argv))
+            print(
+                self.style.good(
+                    f"would push {count} commit(s) to "
+                    f"{self.target.remote}/{self.target.branch}"
+                )
+            )
+        else:
+            result = subprocess.run(
+                argv,
+                cwd=self.root,
+                text=True,
+                errors="surrogateescape",
+                capture_output=True,
+                check=False,
+            )
+            if result.stdout:
+                sys.stdout.write(result.stdout)
+            if result.stderr:
+                sys.stderr.write(result.stderr)
+            if result.returncode != 0:
+                self.notice("push failed; the commits are still local")
+                return False
+            print(
+                self.style.good(
+                    f"pushed {count} commit(s) to "
+                    f"{self.target.remote}/{self.target.branch}"
+                )
+            )
+
+        self.target.remote_sha = sha
+        self.review_base = sha
+        return True
+
+    def push_approved(self):
+        """Push the longest run of approved commits at the oldest end."""
+        count = self.approved_prefix()
+        if count == 0:
+            self.notice(
+                "the oldest unpushed commit is not approved; "
+                "approve it with y/a, or reorder the queue with i"
+            )
+            return False
+
+        tip = self.commits[count - 1]
+        old_index = self.index
+        old_sha = self.current
+        if not self.push_commit(tip, count):
+            return False
+
+        self.approved.difference_update(self.commits[:count])
+        self.commits = unpushed_commits(self.root, self.review_base)
+        self._subjects.clear()
+        if old_sha in self.commits:
+            self.index = self.commits.index(old_sha)
+        elif self.commits:
+            self.index = min(max(old_index - count, 0), len(self.commits) - 1)
+        else:
+            self.index = 0
+        self.file_index = None
+        self.pushed += count
+        return True
+
+    def approve_current(self):
+        """Queue the displayed commit, then move to the next one."""
+        sha = self.current
+        if sha in self.approved:
+            self.notice(f"already approved: {self.subject(sha)}")
+        else:
+            self.approved.add(sha)
+            self.notice(f"approved {short_sha(sha)}: {self.subject(sha)}")
+        if self.index + 1 < len(self.commits):
+            self.index += 1
+            self.file_index = None
+        else:
+            self.notice("last commit; p pushes the approved run")
+        return True
+
+    def unapprove_current(self):
+        """Drop the displayed commit from the queue."""
+        sha = self.current
+        if sha in self.approved:
+            self.approved.remove(sha)
+            self.notice(f"unapproved {short_sha(sha)}: {self.subject(sha)}")
+        else:
+            self.notice("this commit is not approved")
+        return True
+
+    def edit_current(self, whole_commit):
+        approved_subjects = {self.subject(sha) for sha in self.approved}
+        path = None if whole_commit else self.display_path
+        result = edit_commit(self.root, self.current, path)
+        if result != 0:
+            self.notice(f"git edit exited with status {result}")
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        return True
+
+    def interactive(self):
+        """Open the usual rebase todo with approved commits moved first."""
+        editor = sequence_editor(self.root)
+        state = {"approved": sorted(self.approved), "result": [], "editor": editor}
+        fd, state_path = tempfile.mkstemp(prefix="git-review-", suffix=".json")
+        os.close(fd)
+        try:
+            Path(state_path).write_text(json.dumps(state), encoding="utf-8")
+            env = os.environ.copy()
+            env["GIT_SEQUENCE_EDITOR"] = shlex.join(
+                [
+                    sys.executable,
+                    os.path.abspath(__file__),
+                    "--sequence-editor",
+                    state_path,
+                ]
+            )
+            print(
+                self.style.dim(
+                    f"git rebase -i --autosquash {short_sha(self.review_base)}"
+                )
+            )
+            result = subprocess.call(
+                ["git", "rebase", "-i", "--autosquash", self.review_base],
+                cwd=self.root,
+                env=env,
+            )
+            if rebase_in_progress(self.root):
+                if has_unmerged(self.root):
+                    aborted = subprocess.call(
+                        ["git", "rebase", "--abort"], cwd=self.root
+                    )
+                    if aborted != 0:
+                        print(
+                            self.style.bold(
+                                "rebase conflicted and could not be aborted"
+                            )
+                            + "; resolve it manually, then run git review again"
+                        )
+                        return False
+                    self.notice("rebase conflicted; restored the previous history")
+                    return True
+                print(
+                    self.style.bold("rebase stopped")
+                    + ": finish it, then run git review again"
+                )
+                return False
+            if result != 0:
+                self.notice("rebase did not complete; the history is unchanged")
+                return True
+
+            state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            self.refresh()
+            self.reconcile_approvals(set(state.get("result", [])))
+            self.index = 0
+            self.file_index = None
+            queued = sum(1 for sha in self.commits if sha in self.approved)
+            self.notice(f"history rewritten; {queued} approved commit(s) queued")
+            return True
+        finally:
+            try:
+                os.unlink(state_path)
+            except OSError:
+                pass
+
+    def reconcile_approvals(self, subjects):
+        """Reattach approvals to the rewritten commits that kept their subject."""
+        wanted = set(subjects)
+        self.approved = {sha for sha in self.commits if self.subject(sha) in wanted}
+
+    def refresh(self):
+        """Re-read the commit list after history was rewritten."""
+        self._subjects.clear()
+        self.commits = unpushed_commits(self.root, self.review_base)
+        if self.index >= len(self.commits):
+            self.index = max(len(self.commits) - 1, 0)
+        self.file_index = None
+
+    def run(self):
+        redraw = True
+        while self.index < len(self.commits):
+            if redraw:
+                self.draw()
+                prompt = self.prompt()
+            else:
+                prompt = "\n > "
+            key = read_key(prompt)
+
+            if key is None or key == "q":
+                break
+
+            redraw = True
+
+            if key in ("n", ""):
+                redraw = self.next_file()
+            elif key == "N":
+                redraw = self.previous_file()
+            elif key == "d":
+                self.file_index = None
+            elif key == "]":
+                if self.index + 1 < len(self.commits):
+                    self.index += 1
+                    self.file_index = None
+                else:
+                    self.notice("last commit")
+                    redraw = False
+            elif key == "[":
+                if self.index > 0:
+                    self.index -= 1
+                    self.file_index = None
+                else:
+                    self.notice("first commit in the remaining history")
+                    redraw = False
+            elif key in ("y", "a"):
+                redraw = self.approve_current()
+            elif key == "u":
+                redraw = self.unapprove_current()
+            elif key == "p":
+                redraw = self.push_approved()
+            elif key == "e":
+                redraw = self.edit_current(whole_commit=False)
+            elif key == "E":
+                redraw = self.edit_current(whole_commit=True)
+            elif key == "i":
+                if not self.interactive():
+                    return 1
+            elif key == "?":
+                print("\n" + KEYS)
+                redraw = False
+            else:
+                self.notice(f"unknown key: {key!r}")
+                redraw = False
+
+        left = len(unpushed_commits(self.root, self.review_base))
+        if self.pushed:
+            verb = "would push" if self.dry_run else "pushed"
+            print(
+                f"\n{verb} {self.pushed} commit(s) to "
+                f"{self.target.remote}/{self.target.branch}"
+            )
+        if left:
+            print(f"{left} commit(s) left local")
+        return 0
+
+
+# ------------------------------------------------------------------------ main
+
+
+def repo_root():
+    """Return the top of the current work tree."""
+    result = git(os.getcwd(), ["rev-parse", "--show-toplevel"])
+    if result.returncode != 0:
+        raise ReviewError("not inside a git repository")
+    return result.stdout.strip()
+
+
+def main(argv):
+    if argv and argv[0] == "--sequence-editor":
+        return sequence_editor_main(argv[1:])
+
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Review unpushed commits, queue approvals, and push them in order.",
+        epilog=KEYS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--base",
+        metavar="REV",
+        help="review REV..HEAD instead of the upstream (for example --base main)",
+    )
+    parser.add_argument("--remote", metavar="NAME", help="remote to push to")
+    parser.add_argument("--branch", metavar="NAME", help="remote branch to push to")
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="print the push commands without pushing",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="allow a push that rewinds the remote branch",
+    )
+    parser.add_argument(
+        "--no-pager",
+        action="store_true",
+        help="do not use git's pager for the diffs",
+    )
+    parser.add_argument("--no-color", action="store_true", help="disable colors")
+    opts = parser.parse_args(argv)
+
+    try:
+        root = repo_root()
+        target = resolve_target(root, opts.base, opts.remote, opts.branch, opts.force)
+    except ReviewError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 2
+
+    style = Style(
+        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
+    reviewer = Reviewer(root, target, style, not opts.no_pager, opts.dry_run)
+    if not reviewer.commits:
+        print(
+            f"Nothing to push to {target.remote}/{target.branch}: "
+            "no commits after the review base."
+        )
+        return 0
+    return reviewer.run()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

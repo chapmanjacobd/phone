@@ -1,0 +1,8 @@
+complete -c git-review -l base -r -a '(__fish_git_custom_revisions)' -d 'Review commits after this revision'
+complete -c git-review -l remote -r -a '(__fish_git_custom_remotes)' -d 'Remote to push to'
+complete -c git-review -l branch -r -a '(__fish_git_custom_local_branches)' -d 'Remote branch to push to'
+complete -c git-review -s n -l dry-run -d 'Print the push commands instead of running them'
+complete -c git-review -l force -d 'Allow a push that rewinds the remote branch'
+complete -c git-review -l no-pager -d 'Do not use git'\''s pager for the diffs'
+complete -c git-review -l no-color -d 'Disable colors'
+complete -c git-review -s h -l help -d 'Show usage'

@@ -1,0 +1,308 @@
+#!/usr/bin/env pytest
+"""Tests for git-review."""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import GitRepo
+
+
+@pytest.fixture
+def gr(load_script):
+    """Load the git-review script as a module."""
+    return load_script("git-review", "git_review")
+
+
+def make_remote(repo: GitRepo, tmp_path: Path) -> Path:
+    """Create a bare origin remote and return its path."""
+    remote = tmp_path / "remote.git"
+    repo.run_git("init", "-q", "--bare", str(remote))
+    repo.run_git("remote", "add", "origin", str(remote))
+    return remote
+
+
+def remote_head(remote: Path, branch: str = "main") -> str:
+    """Return the commit at *branch* in the bare *remote*."""
+    result = repo_git(remote, "rev-parse", f"refs/heads/{branch}")
+    return result.stdout.strip()
+
+
+def remote_subjects(remote: Path, base: str, branch: str = "main") -> list[str]:
+    """Return the subjects added to the remote branch after *base*."""
+    result = repo_git(
+        remote, "log", "--reverse", "--format=%s", f"{base}..refs/heads/{branch}"
+    )
+    return result.stdout.splitlines()
+
+
+def repo_git(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in *path* and return the completed process."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=path,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+
+def review(gr, monkeypatch: pytest.MonkeyPatch, keys: str, *args: str) -> int:
+    """Run git-review's main with *keys* as the scripted stdin."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO(keys))
+    return gr.main(list(args))
+
+
+def pushed_base(repo: GitRepo, tmp_path: Path) -> tuple[Path, str]:
+    """Commit one file, push it, and return the remote and its tip."""
+    base = repo.commit_file("base.txt", "base\n", "base commit")
+    remote = make_remote(repo, tmp_path)
+    repo.run_git("push", "-q", "-u", "origin", "main")
+    return remote, base
+
+
+def test_unpushed_commits_are_oldest_first(gr, git_repo: GitRepo) -> None:
+    """The review order follows the order the commits will be pushed."""
+    base = git_repo.commit_file("base.txt", "base\n", "base")
+    first = git_repo.commit_file("first.txt", "first\n", "first")
+    second = git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert gr.unpushed_commits(git_repo.path, base) == [first, second]
+
+
+def test_changed_files_names_every_path_in_a_commit(gr, git_repo: GitRepo) -> None:
+    """A commit's file list covers added and modified paths."""
+    git_repo.commit_file("modified.txt", "one\n", "base")
+    git_repo.file("added.txt").write_text("new\n")
+    git_repo.file("modified.txt").write_text("two\n")
+    git_repo.run_git("add", "--", "added.txt", "modified.txt")
+    git_repo.run_git("commit", "-m", "both")
+    sha = git_repo.rev_parse()
+
+    assert set(gr.changed_files(git_repo.path, sha)) == {
+        "added.txt",
+        "modified.txt",
+    }
+
+
+def test_push_argv_leases_the_observed_remote_tip(gr) -> None:
+    """A push refuses to overwrite a branch that moved after review started."""
+    old = "1" * 40
+    sha = "2" * 40
+
+    assert gr.push_argv("origin", "main", sha, old) == [
+        "git",
+        "push",
+        f"--force-with-lease=refs/heads/main:{old}",
+        "origin",
+        f"{sha}:refs/heads/main",
+    ]
+
+
+def test_push_argv_creates_a_missing_remote_branch(gr) -> None:
+    """Without a remote tip there is no lease to check."""
+    sha = "2" * 40
+
+    assert gr.push_argv("origin", "main", sha, None) == [
+        "git",
+        "push",
+        "origin",
+        f"{sha}:refs/heads/main",
+    ]
+
+
+def test_split_upstream_keeps_slashes_in_the_branch(gr) -> None:
+    """Only the first slash separates the remote from the branch."""
+    assert gr.split_upstream("origin/feature/x") == ("origin", "feature/x")
+
+
+def test_approving_then_pushing_queues_only_that_commit(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """y approves, p pushes the oldest approved run, and later work stays local."""
+    remote, _ = pushed_base(git_repo, tmp_path)
+    first = git_repo.commit_file("first.txt", "first\n", "first")
+    second = git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert review(gr, monkeypatch, "y\np\nq\n") == 0
+
+    assert remote_head(remote) == first
+    assert git_repo.rev_parse() == second
+
+
+def test_p_does_not_push_past_an_unapproved_commit(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approved later commit waits until the older commits are approved."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert review(gr, monkeypatch, "]\ny\np\nq\n") == 0
+
+    assert remote_head(remote) == base
+
+
+def test_p_pushes_every_approved_commit_at_the_front(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """p sends the whole oldest approved run in one push."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    second = git_repo.commit_file("b.txt", "b\n", "B")
+    third = git_repo.commit_file("c.txt", "c\n", "C")
+
+    assert review(gr, monkeypatch, "y\ny\np\nq\n") == 0
+
+    assert remote_head(remote) == second
+    assert remote_subjects(remote, base) == ["A", "B"]
+    assert git_repo.rev_parse() == third
+
+
+def test_u_unapproves_the_displayed_commit(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mistaken approval can be dropped before p runs."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+
+    assert review(gr, monkeypatch, "y\nu\np\nq\n") == 0
+
+    assert remote_head(remote) == base
+
+
+def test_i_reorders_approved_first_and_keeps_approvals(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """i moves approved commits to the front and p pushes them past the rest."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.commit_file("c.txt", "c\n", "C")
+    git_repo.run_git("config", "sequence.editor", "true")
+    git_repo.run_git("config", "core.editor", "true")
+
+    # Approve A, skip B, approve C, reorder approved first, then push A and C.
+    assert review(gr, monkeypatch, "y\n]\ny\ni\np\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["A", "C", "B"]
+    assert remote_subjects(remote, base) == ["A", "C"]
+
+
+@pytest.mark.parametrize("mask", range(1 << 4))
+def test_approved_first_never_shortens_the_prefix(gr, mask: int) -> None:
+    """Moving approved units forward never loses an approved prefix entry."""
+    subjects = ["A", "B", "C", "D"]
+    units = [
+        gr.RebaseUnit([f"pick {i} # {subject}\n"], [str(i)], subject)
+        for i, subject in enumerate(subjects)
+    ]
+    approved = {str(i) for i in range(len(subjects)) if mask & (1 << i)}
+
+    def prefix(ordered):
+        count = 0
+        for unit in ordered:
+            if not unit.approved(approved):
+                break
+            count += 1
+        return count
+
+    assert prefix(gr.order_units(units, approved)) >= prefix(units)
+
+
+def test_i_auto_aborts_when_the_reorder_conflicts(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conflicting approved-first rebase restores the original history."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("conflict.txt", "A\n", "A")
+    git_repo.commit_file("conflict.txt", "B\n", "B")
+    git_repo.run_git("config", "sequence.editor", "true")
+    git_repo.run_git("config", "core.editor", "true")
+
+    # Approve only B; putting it first conflicts with A's patch.
+    assert review(gr, monkeypatch, "]\ny\ni\nq\n") == 0
+
+    assert not git_repo.has_rebase_state()
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["A", "B"]
+    assert remote_head(remote) == base
+
+
+def test_quitting_leaves_all_commits_local(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quitting before approving anything pushes nothing."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+
+    assert review(gr, monkeypatch, "q\n") == 0
+
+    assert remote_head(remote) == base
+
+
+def test_dry_run_prints_the_push_without_pushing(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """--dry-run reports the command but leaves the remote alone."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+
+    assert review(gr, monkeypatch, "y\np\nq\n", "--dry-run") == 0
+
+    assert remote_head(remote) == base
+    assert "git push" in capsys.readouterr().out
+
+
+def test_i_autosquashes_fixups(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """i still folds fixup commits and returns to the review."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "one\n", "change the file")
+    git_repo.commit_file("file.txt", "two\n", "fixup! change the file")
+    git_repo.run_git("config", "sequence.editor", "true")
+    git_repo.run_git("config", "core.editor", "true")
+
+    assert review(gr, monkeypatch, "i\nq\n") == 0
+
+    assert git_repo.output("rev-list", "--count", f"{base}..HEAD") == "1"
+    assert git_repo.file("file.txt").read_text() == "two\n"
+    assert git_repo.output("log", "-1", "--format=%s") == "change the file"
+
+
+def test_edit_targets_the_file_on_screen(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """e passes the displayed path to git edit."""
+    pushed_base(git_repo, tmp_path)
+    sha = git_repo.commit_file("file.txt", "one\n", "change the file")
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_edit(root, commit, path=None):
+        calls.append((commit, path))
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "n\ne\nq\n") == 0
+
+    assert calls == [(sha, "file.txt")]
+
+
+def test_review_requires_an_upstream_or_explicit_base(
+    gr, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Without somewhere to compare against, the range is ambiguous."""
+    git_repo.commit_file("file.txt", "one\n", "commit")
+
+    assert review(gr, monkeypatch, "") != 0
+    assert "upstream" in capsys.readouterr().err
