@@ -197,11 +197,9 @@ def assistant_prompt(sha, subject, path=None):
         "modify, commit, rebase, or push anything yet. Wait for the user to "
         "describe the edit they want.\n\n"
         "After the user gives edit instructions, apply them directly within "
-        f"{scope}. Do not push. Treat the history update like git edit: "
-        "amend the target when it is HEAD; otherwise create a fixup commit "
-        "and rebase --autosquash it into the target. Preserve unrelated "
-        "changes and leave the requested fix in the target commit before "
-        "you finish."
+        f"{scope}. Leave all edits unstaged and uncommitted. Do not commit, "
+        "amend, rebase, or push; git-review will apply the edits to the "
+        "target commit and preserve unrelated changes."
     )
 
 
@@ -222,6 +220,160 @@ def run_assistant(root, assistant, prompt):
         stdout=sys.stdout,
         stderr=sys.stderr,
     )
+
+
+def worktree_dirty(root):
+    """Return whether *root* has tracked or untracked changes."""
+    return bool(
+        git(root, ["status", "--porcelain", "--untracked-files=all"]).stdout
+    )
+
+
+def stash_worktree(root):
+    """Stash worktree changes and return the new stash commit, if any."""
+    if not worktree_dirty(root):
+        return None
+    before = resolve_commit(root, "refs/stash")
+    result = git(
+        root,
+        [
+            "stash",
+            "push",
+            "--include-untracked",
+            "--message",
+            "git-review: preserve changes during assistant edit",
+        ],
+    )
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "could not stash worktree changes")
+    after = resolve_commit(root, "refs/stash")
+    if not after or after == before:
+        raise ReviewError("could not find the stashed worktree changes")
+    return after
+
+
+def restore_stash(root, stash_sha):
+    """Restore and remove a stash created by *stash_worktree*."""
+    result = git(root, ["stash", "apply", "--index", stash_sha])
+    if result.returncode != 0:
+        raise ReviewError(
+            f"could not restore preserved changes; stash remains at {stash_sha}"
+        )
+    stashes = git(root, ["stash", "list", "--format=%H"]).stdout.splitlines()
+    try:
+        index = stashes.index(stash_sha)
+    except ValueError as exc:
+        raise ReviewError(
+            f"restored changes, but could not remove stash {stash_sha}"
+        ) from exc
+    result = git(root, ["stash", "drop", f"stash@{{{index}}}"])
+    if result.returncode != 0:
+        raise ReviewError(
+            f"restored changes, but could not remove stash {stash_sha}"
+        )
+
+
+def remove_worktree(root, worktree):
+    """Remove a temporary worktree and its metadata."""
+    result = git(root, ["worktree", "remove", "--force", worktree])
+    if result.returncode == 0:
+        return
+    shutil.rmtree(worktree, ignore_errors=True)
+    raise ReviewError(
+        result.stderr.strip() or f"could not remove temporary worktree {worktree}"
+    )
+
+
+def replace_target(root, target, amended):
+    """Replace *target* and replay its descendants onto *amended*."""
+    if resolve_commit(root, "HEAD") == target:
+        result = git(root, ["reset", "--hard", amended])
+        if result.returncode != 0:
+            raise ReviewError(result.stderr.strip() or "could not update HEAD")
+        return
+
+    result = subprocess.run(
+        ["git", "rebase", "--rebase-merges", "--onto", amended, target],
+        cwd=root,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    if rebase_in_progress(root):
+        aborted = subprocess.run(["git", "rebase", "--abort"], cwd=root, check=False)
+        if aborted.returncode != 0:
+            raise ReviewError("history rewrite conflicted and could not be aborted")
+    raise ReviewError("history rewrite conflicted; the original history was restored")
+
+
+def apply_assistant_edit(root, assistant, target, path, prompt):
+    """Apply an assistant's uncommitted edits to *target*."""
+    stash_sha = None
+    worktree = None
+    worktree_added = False
+    assistant_result = 0
+    amended = None
+    try:
+        stash_sha = stash_worktree(root)
+        worktree = tempfile.mkdtemp(prefix="git-review-assistant-")
+        result = git(
+            root,
+            ["worktree", "add", "--detach", "--quiet", worktree, target],
+        )
+        if result.returncode != 0:
+            raise ReviewError(
+                result.stderr.strip() or "could not create assistant worktree"
+            )
+        worktree_added = True
+        try:
+            assistant_result = run_assistant(worktree, assistant, prompt)
+            if rebase_in_progress(worktree):
+                raise ReviewError("assistant left a rebase in progress")
+
+            result = git(worktree, ["reset", "--mixed", target])
+            if result.returncode != 0:
+                raise ReviewError(
+                    result.stderr.strip() or "could not normalize assistant changes"
+                )
+
+            add_args = ["add", "--all"]
+            if path:
+                add_args.extend(["--", path])
+            result = git(worktree, add_args)
+            if result.returncode != 0:
+                raise ReviewError(
+                    result.stderr.strip() or "could not stage assistant changes"
+                )
+
+            result = git(worktree, ["diff", "--cached", "--quiet", target])
+            if result.returncode == 0:
+                return assistant_result, False
+            if result.returncode > 1:
+                raise ReviewError("could not inspect assistant changes")
+
+            result = git(worktree, ["commit", "--amend", "--no-edit"])
+            if result.returncode != 0:
+                raise ReviewError(
+                    result.stderr.strip() or "could not amend the assistant changes"
+                )
+            amended = resolve_commit(worktree, "HEAD")
+            if not amended:
+                raise ReviewError("could not resolve the amended target commit")
+        finally:
+            cleanup_worktree = worktree
+            worktree = None
+            if worktree_added:
+                remove_worktree(root, cleanup_worktree)
+
+        replace_target(root, target, amended)
+        return assistant_result, True
+    finally:
+        if worktree and worktree_added:
+            remove_worktree(root, worktree)
+        elif worktree:
+            shutil.rmtree(worktree, ignore_errors=True)
+        if stash_sha:
+            restore_stash(root, stash_sha)
 
 
 REBASE_START = {"pick", "reword", "edit", "drop"}
@@ -743,17 +895,25 @@ class Reviewer:
         return True
 
     def assist_current(self, assistant):
-        """Ask an assistant to fix the displayed commit and rewrite its history."""
+        """Ask an assistant for edits, then apply them to the displayed commit."""
         sha = self.current
         approved_subjects = {self.subject(commit) for commit in self.approved}
         prompt = assistant_prompt(sha, self.subject(sha), self.display_path)
         try:
-            result = run_assistant(self.root, assistant, prompt)
-        except OSError as exc:
-            self.notice(f"{assistant} could not start: {exc}")
-            return True
-        if result != 0:
-            self.notice(f"{assistant} exited with status {result}")
+            result, changed = apply_assistant_edit(
+                self.root,
+                assistant,
+                sha,
+                self.display_path,
+                prompt,
+            )
+        except (OSError, ReviewError) as exc:
+            self.notice(str(exc))
+        else:
+            if result != 0:
+                self.notice(f"{assistant} exited with status {result}")
+            if not changed:
+                self.notice("assistant made no changes")
         self.refresh()
         self.reconcile_approvals(approved_subjects)
         return True

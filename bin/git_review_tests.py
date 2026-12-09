@@ -333,9 +333,8 @@ def test_ai_assistant_receives_the_displayed_commit_context(
     assert "file.txt" in prompt
     assert "Wait for the user" in prompt
     assert "Do not inspect" in prompt
-    assert "amend" in prompt
-    assert "fixup" in prompt
-    assert "rebase --autosquash" in prompt
+    assert "Leave" in prompt
+    assert "unstaged and uncommitted" in prompt
 
 
 def test_ai_assistant_returns_to_a_refreshed_review(
@@ -350,8 +349,14 @@ def test_ai_assistant_returns_to_a_refreshed_review(
     git_repo.commit_file("file.txt", "one\n", "before")
 
     def fake_assistant(root, name, prompt):
+        Path(root, "file.txt").write_text("after\n")
         subprocess.run(
-            ["git", "commit", "--amend", "-m", "after"],
+            ["git", "add", "file.txt"],
+            cwd=root,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "--amend", "--no-edit"],
             cwd=root,
             check=True,
         )
@@ -362,6 +367,79 @@ def test_ai_assistant_returns_to_a_refreshed_review(
     assert review(gr, monkeypatch, "o\nq\n") == 0
 
     assert "after" in capsys.readouterr().out
+
+
+def test_ai_assistant_amends_the_target_programmatically(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Assistant edits are amended without asking the assistant to commit."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "before\n", "target")
+
+    def fake_assistant(root, name, prompt):
+        Path(root, "file.txt").write_text("after\n")
+        return 0
+
+    monkeypatch.setattr(gr, "run_assistant", fake_assistant)
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    assert git_repo.output("rev-list", "--count", f"{base}..HEAD") == "1"
+    assert git_repo.output("log", "-1", "--format=%s") == "target"
+    assert git_repo.file("file.txt").read_text() == "after\n"
+
+
+def test_ai_assistant_rebases_an_older_target_programmatically(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Assistant edits to an older commit are rebased onto later commits."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "before\n", "target")
+    git_repo.commit_file("later.txt", "later\n", "later")
+
+    def fake_assistant(root, name, prompt):
+        Path(root, "file.txt").write_text("after\n")
+        return 0
+
+    monkeypatch.setattr(gr, "run_assistant", fake_assistant)
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["target", "later"]
+    assert git_repo.file("file.txt").read_text() == "after\n"
+    assert git_repo.file("later.txt").read_text() == "later\n"
+
+
+def test_ai_assistant_preserves_unrelated_worktree_changes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uncommitted changes outside the assistant edit survive the rewrite."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "before\n", "target")
+    git_repo.file("unrelated.txt").write_text("keep\n")
+
+    def fake_assistant(root, name, prompt):
+        Path(root, "file.txt").write_text("after\n")
+        return 0
+
+    monkeypatch.setattr(gr, "run_assistant", fake_assistant)
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    assert git_repo.file("file.txt").read_text() == "after\n"
+    assert git_repo.file("unrelated.txt").read_text() == "keep\n"
+    assert "?? unrelated.txt" in git_repo.output("status", "--short")
 
 
 def test_review_requires_an_upstream_or_explicit_base(
