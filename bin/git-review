@@ -15,7 +15,8 @@ the front in their original chronological order. If the rewritten history does
 not apply cleanly, the rebase is aborted and the previous history is restored.
 
 Keys:
-    y / a   approve the displayed commit and move to the next
+    y / a   approve the displayed commit and move to the next; on the
+            last commit, quit and print the push command
     u       unapprove the displayed commit
     p       push the oldest run of approved commits
     ]       next commit             [  previous commit
@@ -47,7 +48,8 @@ HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
 LINE_MARGIN = 4
 
 KEYS = """\
-y / a   approve the displayed commit and move to the next one
+y / a   approve the displayed commit and move to the next one;
+        on the last commit, quit and print the push command
 u       unapprove the displayed commit
 p       push the oldest run of approved commits
 ]       next commit                [  previous commit
@@ -989,9 +991,28 @@ class Reviewer:
             self.notice(f"approved {short_sha(sha)}: {self.subject(sha)}")
         if self.index + 1 < len(self.commits):
             self.index += 1
-        else:
-            self.notice("last commit; p pushes the approved run")
         return True
+
+    def print_push_instruction(self):
+        """Print the push command for the approved run, if there is one."""
+        count = self.approved_prefix()
+        if count == 0:
+            self.notice(
+                "nothing to push: the oldest unpushed commit is not approved"
+            )
+            return
+        tip = self.commits[count - 1]
+        argv = push_argv(
+            self.target.remote,
+            self.target.branch,
+            tip,
+            self.target.remote_sha,
+        )
+        print(
+            f"\nTo push the approved commits up to "
+            f"{short_sha(tip)} {self.subject(tip)}, run:"
+        )
+        print(f"  {shlex.join(argv)}")
 
     def unapprove_current(self):
         """Drop the displayed commit from the queue."""
@@ -1233,7 +1254,11 @@ class Reviewer:
                     self.notice("first commit in the remaining history")
                     redraw = False
             elif key in ("y", "a"):
+                last = self.index + 1 == len(self.commits)
                 redraw = self.approve_current()
+                if last:
+                    self.print_push_instruction()
+                    break
             elif key == "u":
                 redraw = self.unapprove_current()
             elif key == "p":

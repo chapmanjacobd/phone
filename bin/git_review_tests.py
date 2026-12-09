@@ -175,6 +175,24 @@ def test_approving_then_pushing_queues_only_that_commit(
     assert git_repo.rev_parse() == second
 
 
+def test_y_on_the_last_commit_quits_with_the_push_command(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Approving the last commit ends the review and prints the push command."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+    last = git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert review(gr, monkeypatch, "y\ny\np\nq\n") == 0
+
+    assert remote_head(remote) == base
+    out = capsys.readouterr().out
+    assert (
+        f"git push --force-with-lease=refs/heads/main:{base} "
+        f"origin {last}:refs/heads/main"
+    ) in out
+
+
 def test_p_does_not_push_past_an_unapproved_commit(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -182,6 +200,7 @@ def test_p_does_not_push_past_an_unapproved_commit(
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
     git_repo.commit_file("second.txt", "second\n", "second")
+    git_repo.commit_file("third.txt", "third\n", "third")
 
     assert review(gr, monkeypatch, "]\ny\np\nq\n") == 0
 
@@ -210,8 +229,9 @@ def test_u_unapproves_the_displayed_commit(
     """A mistaken approval can be dropped before p runs."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
 
-    assert review(gr, monkeypatch, "y\nu\np\nq\n") == 0
+    assert review(gr, monkeypatch, "y\n[\nu\np\nq\n") == 0
 
     assert remote_head(remote) == base
 
@@ -224,6 +244,7 @@ def test_i_reorders_approved_first_and_keeps_approvals(
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
     git_repo.commit_file("c.txt", "c\n", "C")
+    git_repo.commit_file("d.txt", "d\n", "D")
     git_repo.run_git("config", "sequence.editor", "true")
     git_repo.run_git("config", "core.editor", "true")
 
@@ -232,7 +253,7 @@ def test_i_reorders_approved_first_and_keeps_approvals(
 
     assert git_repo.output(
         "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "C", "B"]
+    ).splitlines() == ["A", "C", "B", "D"]
     assert remote_subjects(remote, base) == ["A", "C"]
 
 
@@ -264,6 +285,7 @@ def test_i_auto_aborts_when_the_reorder_conflicts(
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("conflict.txt", "A\n", "A")
     git_repo.commit_file("conflict.txt", "B\n", "B")
+    git_repo.commit_file("later.txt", "C\n", "C")
     git_repo.run_git("config", "sequence.editor", "true")
     git_repo.run_git("config", "core.editor", "true")
 
@@ -273,7 +295,7 @@ def test_i_auto_aborts_when_the_reorder_conflicts(
     assert not git_repo.has_rebase_state()
     assert git_repo.output(
         "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "B"]
+    ).splitlines() == ["A", "B", "C"]
     assert remote_head(remote) == base
 
 
@@ -295,6 +317,7 @@ def test_dry_run_prints_the_push_without_pushing(
     """--dry-run reports the command but leaves the remote alone."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
 
     assert review(gr, monkeypatch, "y\np\nq\n", "--dry-run") == 0
 
