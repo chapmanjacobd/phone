@@ -712,6 +712,55 @@ def test_render_info_strips_terminal_sequences_from_paths() -> None:
     assert "target" in text
 
 
+@pytest.mark.parametrize(
+    ("source_line", "expected"),
+    [
+        ("echo \x1b[31mred\x1b[0m", "echo red"),
+        ("printf '\x07'", "printf ''"),
+        ("\x1b]0;title\x07visible", "visible"),
+        ("safe \u202ehidden", "safe hidden"),
+        ("line\u2028break", "linebreak"),
+        ("\tindented", "\tindented"),
+    ],
+)
+def test_render_info_strips_display_attacks_from_source(
+    source_line: str, expected: str
+) -> None:
+    info = ci.CommandInfo(
+        name="hello",
+        kind="file",
+        path="/home/xk/bin/hello",
+        description="script",
+        size=10,
+        source_lines=(source_line,),
+    )
+
+    text = ci.render_info(info)
+
+    assert expected in text
+
+
+def test_render_info_strips_terminal_sequences_from_paths() -> None:
+    info = ci.CommandInfo(
+        name="\x1b[31mtool\x1b[0m",
+        kind="file",
+        path="/tmp/\x1b[31mtool",
+        real_path="/tmp/\x07real",
+        link_target="\x1b]0;pwned\x07target",
+        description="script",
+        size=10,
+    )
+
+    text = ci.render_info(info)
+
+    assert "\x1b" not in text
+    assert "\x07" not in text
+    assert "tool\n" in text
+    assert "/tmp/tool" in text
+    assert "/tmp/real" in text
+    assert "target" in text
+
+
 def test_main_which_mode_and_exit_status(tmp_path: Path) -> None:
     target = make_exec(tmp_path / "hello", "#!/bin/sh\necho hello\n")
     out = io.StringIO()
@@ -743,6 +792,22 @@ def test_main_reports_missing_commands(tmp_path: Path) -> None:
     )
 
     assert status == 1
+    assert "no-such-command: not found" in err.getvalue()
+
+
+def test_main_strips_terminal_sequences_from_a_missing_name(tmp_path: Path) -> None:
+    err = io.StringIO()
+
+    status = ci.main(
+        ["--which", "\x1b[31mno-such-command\x1b[0m"],
+        path_value=str(tmp_path),
+        home=str(tmp_path),
+        out=io.StringIO(),
+        err=err,
+    )
+
+    assert status == 1
+    assert "\x1b" not in err.getvalue()
     assert "no-such-command: not found" in err.getvalue()
 
 
