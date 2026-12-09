@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Show one commit the way GitHub's PR "Files changed" tab does when a commit is
+# selected: a per-file summary followed by the diff against the first parent.
+#
+#   git changes            # HEAD
+#   git changes 6af179ec   # any commit
+#   git changes -h         # this help
+#
+# Extra arguments are passed to git show, e.g. `git changes <sha> --name-only`.
+# For a merge commit this shows what the merge brought in (diff against the
+# first parent) instead of the combined diff, matching GitHub's view.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+usage: git changes [<commit>] [git show options]
+
+Show a single commit as a stat header plus patch, diffed against its first
+parent. <commit> defaults to HEAD.
+
+Options:
+    -h, --help    show this help and exit
+
+Any other arguments are passed through to `git show`.
+EOF
+}
+
+case ${1:-} in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+if [[ $# -eq 0 ]]; then
+    set -- HEAD
+fi
+
+exec git show --first-parent --stat --patch "$@"
