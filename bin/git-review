@@ -23,6 +23,8 @@ Keys:
     d       whole-commit diff
     e       edit the displayed file with git edit (whole commit if none shown)
     E       edit the whole commit with git edit
+    o       edit the displayed commit with OpenCode
+    c       edit the displayed commit with Copilot
     i       interactive rebase: approved first, then the usual todo editor
     ?       show the keys           q  quit
 """
@@ -51,6 +53,8 @@ n       next file diff             N  previous file diff
 d       whole-commit diff
 e       edit the displayed file with git edit (whole commit when none shown)
 E       edit the whole commit with git edit
+o       edit the displayed commit with OpenCode
+c       edit the displayed commit with Copilot
 i       open the usual rebase todo with approved commits first
 ?       this help                  q  quit
 """
@@ -178,6 +182,34 @@ def edit_commit(root, sha, path=None):
     command = ["git", "edit", sha]
     if path:
         command.extend(["--", path])
+    return subprocess.call(command, cwd=root)
+
+
+def assistant_prompt(sha, subject, path=None):
+    """Build the short context and history-editing instructions for an agent."""
+    scope = f"the file {path}" if path else "the whole commit"
+    return (
+        "You are editing a commit in the current Git repository.\n"
+        f"Target commit: {sha} ({subject})\n"
+        f"Scope: {scope}\n\n"
+        "Inspect this commit and make the necessary fixes directly. "
+        "Do not push. Treat this like git edit: amend the target when it is "
+        "HEAD; otherwise create a fixup commit and rebase --autosquash it "
+        "into the target. Preserve unrelated changes and leave the fix in "
+        "the target commit before you finish."
+    )
+
+
+def run_assistant(root, assistant, prompt):
+    """Launch an interactive coding assistant with *prompt*."""
+    commands = {
+        "opencode": ["opencode", "--prompt", prompt],
+        "copilot": ["copilot", "--interactive", prompt],
+    }
+    try:
+        command = commands[assistant]
+    except KeyError as exc:
+        raise ReviewError(f"unknown assistant: {assistant}") from exc
     return subprocess.call(command, cwd=root)
 
 
@@ -550,7 +582,8 @@ class Reviewer:
             + "\n"
             + self.style.dim(
                 "y/a approve   u unapprove   p push approved   i rebase   "
-                "e edit   n/N file   [ ] commit   ? help   q quit"
+                "e edit   o OpenCode   c Copilot   n/N file   [ ] commit   "
+                "? help   q quit"
             )
             + "\n > "
         )
@@ -698,6 +731,22 @@ class Reviewer:
         self.reconcile_approvals(approved_subjects)
         return True
 
+    def assist_current(self, assistant):
+        """Ask an assistant to fix the displayed commit and rewrite its history."""
+        sha = self.current
+        approved_subjects = {self.subject(commit) for commit in self.approved}
+        prompt = assistant_prompt(sha, self.subject(sha), self.display_path)
+        try:
+            result = run_assistant(self.root, assistant, prompt)
+        except OSError as exc:
+            self.notice(f"{assistant} could not start: {exc}")
+            return True
+        if result != 0:
+            self.notice(f"{assistant} exited with status {result}")
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        return True
+
     def interactive(self):
         """Open the usual rebase todo with approved commits moved first."""
         editor = sequence_editor(self.root)
@@ -821,6 +870,10 @@ class Reviewer:
                 redraw = self.edit_current(whole_commit=False)
             elif key == "E":
                 redraw = self.edit_current(whole_commit=True)
+            elif key == "o":
+                redraw = self.assist_current("opencode")
+            elif key == "c":
+                redraw = self.assist_current("copilot")
             elif key == "i":
                 if not self.interactive():
                     return 1

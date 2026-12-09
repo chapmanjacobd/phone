@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -296,6 +295,45 @@ def test_edit_targets_the_file_on_screen(
     assert review(gr, monkeypatch, "n\ne\nq\n") == 0
 
     assert calls == [(sha, "file.txt")]
+
+
+@pytest.mark.parametrize(
+    ("key", "assistant"),
+    [
+        ("o", "opencode"),
+        ("c", "copilot"),
+    ],
+)
+def test_ai_assistant_receives_the_displayed_commit_context(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    assistant: str,
+) -> None:
+    """AI actions identify the displayed commit and selected file."""
+    pushed_base(git_repo, tmp_path)
+    sha = git_repo.commit_file("file.txt", "one\n", "change the file")
+    calls: list[tuple[str, str]] = []
+
+    def fake_assistant(root, name, prompt):
+        calls.append((name, prompt))
+        return 0
+
+    monkeypatch.setattr(gr, "run_assistant", fake_assistant)
+
+    assert review(gr, monkeypatch, f"n\n{key}\nq\n") == 0
+
+    assert len(calls) == 1
+    name, prompt = calls[0]
+    assert name == assistant
+    assert sha in prompt
+    assert "change the file" in prompt
+    assert "file.txt" in prompt
+    assert "amend" in prompt
+    assert "fixup" in prompt
+    assert "rebase --autosquash" in prompt
 
 
 def test_review_requires_an_upstream_or_explicit_base(
