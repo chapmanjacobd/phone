@@ -360,36 +360,6 @@ The policy log is `~/.local/state/tasker/app-wake-locks.jsonl`. A notification
 channel set to Low or Minimum also stops Braze from waking the screen, but that
 silences the notification.
 
-### Notification spotlight
-
-HyperOS also has a per-app **Notification spotlight** switch on the app's
-notification page. It is separate from the notification settings above and
-lets the app use the lock-screen spotlight / Hyper Island style. The setting is
-stored in SystemUI's private `app_notification` SharedPreferences as
-`<package>_focus` and defaults to on. The Settings app writes it through
-`content://statusbar.notification` (`setShowFocus`), which requires
-`com.android.systemui.permission.NOTIFICATION`. Shell, Shizuku, `settings put`,
-and AppOps cannot change it; the secure `focus_notifs` setting is unrelated.
-Turn it off per app in **Settings > Notifications & status bar > App
-notifications > [app]** (or **App info > Notifications**). If the screen still
-wakes after `WAKE_LOCK=ignore`, this switch is the remaining path.
-
-The host-side helper `tasker/notification_spotlight.py` drives that Settings
-page through Appium/UiAutomator2. It visits every third-party package by
-default, or only the packages passed on the command line:
-
-```sh
-uv run tasker/notification_spotlight.py --udid 192.168.1.15:38063
-uv run tasker/notification_spotlight.py com.whatsapp org.jitsi.meet
-uv run tasker/notification_spotlight.py --dry-run --limit 10
-```
-
-The phone must be unlocked and reachable over adb (USB or wireless debugging).
-The first run installs Appium's UiAutomator2 helper APKs; use
-`--cleanup uninstall` to remove them afterwards. The helper prints one line per
-package (`disabled|...`, `already-off|...`, `unsupported|...`) and a summary.
-It uses the real Settings UI, so it changes the foreground screen while it runs.
-
 ## Cached app freezer
 
 Android 11+ freezes cached app processes. A frozen Termux:API process does not
