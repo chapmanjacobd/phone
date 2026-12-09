@@ -189,14 +189,19 @@ def assistant_prompt(sha, subject, path=None):
     """Build the short context and history-editing instructions for an agent."""
     scope = f"the file {path}" if path else "the whole commit"
     return (
-        "You are editing a commit in the current Git repository.\n"
+        "You are assisting with an interactive edit in the current Git "
+        "repository.\n"
         f"Target commit: {sha} ({subject})\n"
         f"Scope: {scope}\n\n"
-        "Inspect this commit and make the necessary fixes directly. "
-        "Do not push. Treat this like git edit: amend the target when it is "
-        "HEAD; otherwise create a fixup commit and rebase --autosquash it "
-        "into the target. Preserve unrelated changes and leave the fix in "
-        "the target commit before you finish."
+        "This is context for the user's next message. Do not inspect, "
+        "modify, commit, rebase, or push anything yet. Wait for the user to "
+        "describe the edit they want.\n\n"
+        "After the user gives edit instructions, apply them directly within "
+        f"{scope}. Do not push. Treat the history update like git edit: "
+        "amend the target when it is HEAD; otherwise create a fixup commit "
+        "and rebase --autosquash it into the target. Preserve unrelated "
+        "changes and leave the requested fix in the target commit before "
+        "you finish."
     )
 
 

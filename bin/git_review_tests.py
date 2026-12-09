@@ -331,6 +331,8 @@ def test_ai_assistant_receives_the_displayed_commit_context(
     assert sha in prompt
     assert "change the file" in prompt
     assert "file.txt" in prompt
+    assert "Wait for the user" in prompt
+    assert "Do not inspect" in prompt
     assert "amend" in prompt
     assert "fixup" in prompt
     assert "rebase --autosquash" in prompt
