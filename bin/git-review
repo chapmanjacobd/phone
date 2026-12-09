@@ -210,7 +210,13 @@ def run_assistant(root, assistant, prompt):
         command = commands[assistant]
     except KeyError as exc:
         raise ReviewError(f"unknown assistant: {assistant}") from exc
-    return subprocess.call(command, cwd=root)
+    return subprocess.call(
+        command,
+        cwd=root,
+        stdin=sys.stdin,
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+    )
 
 
 REBASE_START = {"pick", "reword", "edit", "drop"}
@@ -824,6 +830,7 @@ class Reviewer:
         if self.index >= len(self.commits):
             self.index = max(len(self.commits) - 1, 0)
         self.file_index = None
+        self.files = []
 
     def run(self):
         redraw = True

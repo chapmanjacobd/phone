@@ -336,6 +336,32 @@ def test_ai_assistant_receives_the_displayed_commit_context(
     assert "rebase --autosquash" in prompt
 
 
+def test_ai_assistant_returns_to_a_refreshed_review(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The review redraws the rewritten commit after the assistant exits."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "one\n", "before")
+
+    def fake_assistant(root, name, prompt):
+        subprocess.run(
+            ["git", "commit", "--amend", "-m", "after"],
+            cwd=root,
+            check=True,
+        )
+        return 0
+
+    monkeypatch.setattr(gr, "run_assistant", fake_assistant)
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    assert "after" in capsys.readouterr().out
+
+
 def test_review_requires_an_upstream_or_explicit_base(
     gr, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
