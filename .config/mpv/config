@@ -76,7 +76,6 @@ sub-border-size=4
 replaygain=track
 af=scaletempo2
 audio-channels=2
-profile-restore=copy-equal
 
 [video finished]
 profile-cond=eof_reached
