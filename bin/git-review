@@ -23,6 +23,7 @@ Keys:
     d       whole-commit diff
     e       edit the displayed file with git edit (whole commit if none shown)
     E       edit the whole commit with git edit
+    A       amend the displayed commit into its parent, keeping its message
     o       edit the displayed commit with OpenCode
     c       edit the displayed commit with Copilot
     i       interactive rebase: approved first, then the usual todo editor
@@ -53,6 +54,7 @@ n       next file diff             N  previous file diff
 d       whole-commit diff
 e       edit the displayed file with git edit (whole commit when none shown)
 E       edit the whole commit with git edit
+A       amend the displayed commit into its parent, keeping its message
 o       edit the displayed commit with OpenCode
 c       edit the displayed commit with Copilot
 i       open the usual rebase todo with approved commits first
@@ -98,6 +100,19 @@ def unpushed_commits(root, base):
     if result.returncode != 0:
         raise ReviewError(result.stderr.strip() or f"cannot list {base}..HEAD")
     return result.stdout.split()
+
+
+def first_parent(root, sha):
+    """Return *sha*'s first parent commit ID, or None for a root commit."""
+    result = git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^1"])
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def is_merge(root, sha):
+    """Return whether *sha* has more than one parent."""
+    return git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^2"]).returncode == 0
 
 
 def changed_files(root, sha):
@@ -367,6 +382,57 @@ def apply_assistant_edit(root, assistant, target, path, prompt):
 
         replace_target(root, target, amended)
         return assistant_result, True
+    finally:
+        if worktree and worktree_added:
+            remove_worktree(root, worktree)
+        elif worktree:
+            shutil.rmtree(worktree, ignore_errors=True)
+        if stash_sha:
+            restore_stash(root, stash_sha)
+
+
+def amend_into_parent(root, sha, parent):
+    """Squash *sha* into *parent*, keeping the parent's message and author."""
+    stash_sha = None
+    worktree = None
+    worktree_added = False
+    try:
+        stash_sha = stash_worktree(root)
+        worktree = tempfile.mkdtemp(prefix="git-review-amend-")
+        result = git(
+            root,
+            ["worktree", "add", "--detach", "--quiet", worktree, sha],
+        )
+        if result.returncode != 0:
+            raise ReviewError(
+                result.stderr.strip() or "could not create amend worktree"
+            )
+        worktree_added = True
+        try:
+            result = git(worktree, ["reset", "--soft", parent])
+            if result.returncode != 0:
+                raise ReviewError(
+                    result.stderr.strip()
+                    or "could not stage the commit onto its parent"
+                )
+
+            result = git(worktree, ["commit", "--amend", "--no-edit"])
+            if result.returncode != 0:
+                raise ReviewError(
+                    result.stderr.strip()
+                    or "could not amend the commit into its parent"
+                )
+            amended = resolve_commit(worktree, "HEAD")
+            if not amended:
+                raise ReviewError("could not resolve the amended commit")
+        finally:
+            cleanup_worktree = worktree
+            worktree = None
+            if worktree_added:
+                remove_worktree(root, cleanup_worktree)
+
+        replace_target(root, sha, amended)
+        return amended
     finally:
         if worktree and worktree_added:
             remove_worktree(root, worktree)
@@ -745,8 +811,8 @@ class Reviewer:
             + "\n"
             + self.style.dim(
                 "y/a approve   u unapprove   p push approved   i rebase   "
-                "e edit   o OpenCode   c Copilot   n/N file   [ ] commit   "
-                "? help   q quit"
+                "e edit   A amend   o OpenCode   c Copilot   n/N file   "
+                "[ ] commit   ? help   q quit"
             )
             + "\n > "
         )
@@ -918,6 +984,34 @@ class Reviewer:
         self.reconcile_approvals(approved_subjects)
         return True
 
+    def amend_current(self):
+        """Fold the displayed commit into its parent, keeping the parent's message."""
+        sha = self.current
+        parent = first_parent(self.root, sha)
+        if parent is None or parent not in self.commits:
+            self.notice("the oldest unpushed commit has no parent to amend into")
+            return True
+        if is_merge(self.root, sha) or is_merge(self.root, parent):
+            self.notice("cannot amend a merge commit into its parent")
+            return True
+
+        approved_subjects = {self.subject(commit) for commit in self.approved}
+        try:
+            amended = amend_into_parent(self.root, sha, parent)
+        except (OSError, ReviewError) as exc:
+            self.notice(str(exc))
+            return True
+
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        if amended in self.commits:
+            self.index = self.commits.index(amended)
+        self.notice(
+            f"amended {short_sha(sha)} into {short_sha(parent)}: "
+            f"{self.subject(amended)}"
+        )
+        return True
+
     def interactive(self):
         """Open the usual rebase todo with approved commits moved first."""
         editor = sequence_editor(self.root)
@@ -1042,6 +1136,8 @@ class Reviewer:
                 redraw = self.edit_current(whole_commit=False)
             elif key == "E":
                 redraw = self.edit_current(whole_commit=True)
+            elif key == "A":
+                redraw = self.amend_current()
             elif key == "o":
                 redraw = self.assist_current("opencode")
             elif key == "c":

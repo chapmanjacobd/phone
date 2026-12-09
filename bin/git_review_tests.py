@@ -442,6 +442,93 @@ def test_ai_assistant_preserves_unrelated_worktree_changes(
     assert "?? unrelated.txt" in git_repo.output("status", "--short")
 
 
+def test_A_amends_the_displayed_commit_into_its_parent(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folds the displayed commit into its parent, keeping the parent's message."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "]\nA\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["A"]
+    assert git_repo.file("a.txt").read_text() == "a\n"
+    assert git_repo.file("b.txt").read_text() == "b\n"
+    git_repo.assert_no_transient_state()
+
+
+def test_A_replays_the_later_commits_onto_the_amended_parent(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Amending an older commit leaves the commits after it on top."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    second = git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.commit_file("c.txt", "c\n", "C")
+
+    assert review(gr, monkeypatch, "]\nA\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["A", "C"]
+    # The amended parent has the tree of the commit that was folded into it.
+    assert git_repo.output("diff", "--stat", second, "HEAD^") == ""
+    assert git_repo.file("c.txt").read_text() == "c\n"
+
+
+def test_A_refuses_the_oldest_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The oldest unpushed commit has no parent in the review to amend into."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "A\nq\n") == 0
+
+    assert git_repo.output(
+        "log", "--reverse", "--format=%s", f"{base}..HEAD"
+    ).splitlines() == ["A", "B"]
+    assert "no parent" in capsys.readouterr().out.lower()
+
+
+def test_A_keeps_an_approved_parent_in_the_push_queue(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folding the next commit into an approved parent pushes the amended parent."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "y\nA\np\nq\n") == 0
+
+    assert remote_subjects(remote, base) == ["A"]
+    assert remote_head(remote) == git_repo.rev_parse()
+
+
+def test_A_preserves_unrelated_worktree_changes(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Uncommitted changes outside the amend survive the history rewrite."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.file("unrelated.txt").write_text("keep\n")
+
+    assert review(gr, monkeypatch, "]\nA\nq\n") == 0
+
+    assert git_repo.file("unrelated.txt").read_text() == "keep\n"
+    assert "?? unrelated.txt" in git_repo.output("status", "--short")
+    git_repo.assert_no_transient_state()
+
+
 def test_review_requires_an_upstream_or_explicit_base(
     gr, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
