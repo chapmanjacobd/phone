@@ -1,39 +1,43 @@
 local utils = require "mp.utils"
 
-del_list = {}
+local del_list = {}
 
-function contains_item(l, i)
-   for k, v in pairs(l) do
-      if v == i then
-         mp.osd_message("undeleting current file")
-         l[k] = nil
-         return true
-      end
-   end
-   mp.osd_message("deleting current file")
-   return false
+local function contain_index(list, item)
+    for i, v in ipairs(list) do
+        if v == item then
+            return i
+        end
+    end
 end
 
-function mark_delete()
-   local work_dir = mp.get_property_native("working-directory")
-   local file_path = mp.get_property_native("path")
-   local s = file_path:find(work_dir, 0, true)
-   local final_path
-   if s and s == 0 then
-      final_path = file_path
-   else
-      final_path = utils.join_path(work_dir, file_path)
-   end
-   if not contains_item(del_list, final_path) then
-      table.insert(del_list, final_path)
-   end
+local function mark_delete()
+    local file_path = mp.get_property_native("path")
+    local work_dir = mp.get_property_native("working-directory")
+    if not file_path then
+        return
+    end
+
+    -- join_path returns an absolute path unchanged
+    local final_path = utils.join_path(work_dir, file_path)
+
+    local i = contain_index(del_list, final_path)
+    if i then
+        table.remove(del_list, i)
+        mp.osd_message("undeleting current file")
+    else
+        del_list[#del_list + 1] = final_path
+        mp.osd_message("deleting current file")
+    end
 end
 
-function delete()
-   for i, v in pairs(del_list) do
-      print("deleting: "..v)
-      os.remove(v)
-   end
+local function delete()
+    for _, path in ipairs(del_list) do
+        mp.msg.info("deleting: " .. path)
+        local ok, err = os.remove(path)
+        if not ok then
+            mp.msg.error(("failed to delete %s: %s"):format(path, err or "unknown error"))
+        end
+    end
 end
 
 mp.add_key_binding("ctrl+DEL", "delete_file", mark_delete)

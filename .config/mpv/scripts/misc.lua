@@ -8,49 +8,35 @@ mp.add_key_binding("shift+o", "random-seek", function()
 end)
 
 -- hide subs if same as audio (similar to --subs-with-matching-audio)
-local selected_tracks = {}
+-- only touch sub-visibility when this script hid the subtitles itself, so a
+-- manual toggle with v is not undone by track changes
+local hidden_by_script = false
 
-function get_selected_tracks()
-    local i = 0
-    local tracks_count = mp.get_property_number("track-list/count")
-    while i < tracks_count do
-        local track_type = mp.get_property(string.format("track-list/%d/type", i))
-        local track_index = mp.get_property_number(string.format("track-list/%d/ff-index", i))
-        local track_selected = mp.get_property(string.format("track-list/%d/selected", i))
-        local track_lang = mp.get_property(string.format("track-list/%d/lang", i))
-        local track_external = mp.get_property(string.format("track-list/%d/external", i))
-        local track_codec = mp.get_property(string.format("track-list/%d/codec", i))
+local function sync_sub_visibility()
+    local audio_lang, sub_lang
+    local tracks_count = mp.get_property_number("track-list/count", 0)
 
-        if track_selected == "yes" then
-            selected_tracks[track_type] = track_lang
-        end
+    for i = 0, tracks_count - 1 do
+        local selected = mp.get_property(string.format("track-list/%d/selected", i))
+        if selected == "yes" then
+            local track_type = mp.get_property(string.format("track-list/%d/type", i))
+            local track_lang = mp.get_property(string.format("track-list/%d/lang", i))
 
-        i = i + 1
-    end
-end
-
-function dump(o)
-    if type(o) == 'table' then
-        local s = '{ '
-        for k, v in pairs(o) do
-            if type(k) ~= 'number' then
-                k = '"' .. k .. '"'
+            if track_type == "audio" then
+                audio_lang = track_lang
+            elseif track_type == "sub" then
+                sub_lang = track_lang
             end
-            s = s .. '[' .. k .. '] = ' .. dump(v) .. ' '
         end
-        return s .. '} '
-    else
-        return tostring(o)
+    end
+
+    if audio_lang and sub_lang and audio_lang == sub_lang then
+        mp.set_property_bool("sub-visibility", false)
+        hidden_by_script = true
+    elseif hidden_by_script then
+        mp.set_property_bool("sub-visibility", true)
+        hidden_by_script = false
     end
 end
 
-function misc(name, value)
-    get_selected_tracks()
-    print(dump(selected_tracks))
-    mp.set_property('sub-visibility', 'yes')
-    if (selected_tracks['audio'] ~= nil) and (selected_tracks['audio'] == selected_tracks['sub']) then
-        mp.set_property('sub-visibility', 'no')
-    end
-end
-
-mp.observe_property('track-list', "native", misc)
+mp.observe_property("track-list", "native", sync_sub_visibility)
