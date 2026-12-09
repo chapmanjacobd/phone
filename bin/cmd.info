@@ -55,12 +55,19 @@ FISH_TIMEOUT = 3.0
 _ESCAPE_SEQUENCE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])"
 )
-_CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL_CHAR = re.compile(
+    r"[\x00-\x08\x0a-\x1f\x7f-\x9f"
+    r"\u061c\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]"
+)
 _GO_VERSION = re.compile(r":\s*(go\S+)")
 
 
 def clean_text(text: str) -> str:
     """Remove terminal escape sequences and control characters from text.
+
+    C0 and C1 control characters are removed along with bidi overrides and
+    other invisible characters that can reorder or split a line on screen.
+    Tabs are kept so indented source stays readable.
 
     Parameters
     ----------
@@ -79,6 +86,8 @@ def clean_text(text: str) -> str:
     'tool'
     >>> clean_text("tool\\x07 1.0")
     'tool 1.0'
+    >>> clean_text("safe\\u202ehidden")
+    'safehidden'
     """
     return _CONTROL_CHAR.sub("", _ESCAPE_SEQUENCE.sub("", text))
 
@@ -982,9 +991,9 @@ def _style(text: str, code: str, enabled: bool) -> str:
 def render_info(info: CommandInfo, *, color: bool = False) -> str:
     """Render one command record as text."""
     if info.kind == "missing":
-        return f"{info.name}: not found"
+        return f"{clean_text(info.name)}: not found"
 
-    lines = [_style(info.name, "1", color)]
+    lines = [_style(clean_text(info.name), "1", color)]
     rows: list[tuple[str, str]] = []
     if info.kind in ("function", "builtin", "keyword"):
         rows.append(("kind", f"fish {info.kind}"))
@@ -1016,10 +1025,12 @@ def render_info(info: CommandInfo, *, color: bool = False) -> str:
 
     width = max((len(label) for label, _ in rows), default=0)
     for label, value in rows:
-        lines.append(f"  {_style(label.ljust(width), '2', color)}  {value}")
+        lines.append(
+            f"  {_style(label.ljust(width), '2', color)}  {clean_text(value)}"
+        )
     if info.source_lines:
         lines.append(_style("  source:", "2", color))
-        lines.extend(info.source_lines)
+        lines.extend(clean_text(line) for line in info.source_lines)
         if info.source_truncated:
             lines.append("... more lines (use --full to print all)")
     return "\n".join(lines)
@@ -1137,7 +1148,7 @@ def main(
         )
         for info in infos:
             if info.kind == "missing":
-                print(f"{name}: not found", file=err)
+                print(f"{clean_text(name)}: not found", file=err)
                 missing += 1
                 continue
             if printed:
