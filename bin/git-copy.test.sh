@@ -332,7 +332,7 @@ esac
 new_dst dependency
 renamed_short=$(git -C "$src" show -s --format=%h "$renamed")
 old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
-out=$(git copy -n "$renamed" "$root/dependency")
+out=$(git copy -n --history=full "$renamed" "$root/dependency")
 case $out in
     *'Missing from destination:'*) ;;
     *) fail "dependency preview lacks the missing section: $out" ;;
@@ -540,7 +540,8 @@ git -C "$src" commit -qam 'update dep'
 dep_update=$(git -C "$src" rev-parse HEAD)
 
 new_dst missing-include
-if ! out=$(git copy --missing=include "$dep_update" "$root/missing-include" 2>&1); then
+if ! out=$(git copy --history=full --missing=include "$dep_update" \
+    "$root/missing-include" 2>&1); then
     fail "missing-include failed: $out"
 fi
 want='base
@@ -558,6 +559,77 @@ case $out in
     *"introduced by $(git -C "$src" show -s --format='%h %s' "$dep_add")"*) ;;
     *) fail "missing-include did not name the provider: $out" ;;
 esac
+
+# By default, a path introduced before the copy's base is added in one
+# synthetic commit at its base version instead of copying its old history.
+new_dst missing-base
+dep_add_short=$(git -C "$src" show -s --format=%h "$dep_add")
+if ! out=$(git copy --missing=include "$dep_update" "$root/missing-base" 2>&1); then
+    fail "missing-base failed: $out"
+fi
+want="base
+git copy: add dep as of $dep_add_short
+update dep"
+[ "$(subjects "$root/missing-base")" = "$want" ] ||
+    fail "missing-base subjects: $(subjects "$root/missing-base")"
+[ "$(cat "$root/missing-base/dep")" = 'dep v2' ] ||
+    fail 'missing-base did not update dep'
+case $out in
+    *"added dep as of $dep_add_short"*) ;;
+    *) fail "missing-base did not report the synthetic add: $out" ;;
+esac
+
+# The dry run names the synthetic base instead of an ancestor to copy.
+new_dst base-preview
+out=$(git copy -n --missing=include "$dep_update" "$root/base-preview")
+case $out in
+    *"before the base; would be added as of $dep_add_short"*) ;;
+    *) fail "base-preview did not describe the synthetic add: $out" ;;
+esac
+
+# The left side of a range is the base. An introduction before it becomes a
+# synthetic commit at that point, and only commits after it are replayed.
+printf 'snap v1\n' >"$src/snap"
+git -C "$src" add snap
+git -C "$src" commit -qm 'add snap long ago'
+snap_add=$(git -C "$src" rev-parse HEAD)
+printf 'snap v2\n' >"$src/snap"
+git -C "$src" commit -qam 'snap v2 at base'
+snap_base=$(git -C "$src" rev-parse HEAD)
+printf 'snap v3\n' >"$src/snap"
+git -C "$src" commit -qam 'snap v3 after base'
+printf 'snap v4\n' >"$src/snap"
+git -C "$src" commit -qam 'snap v4 after base'
+snap_head=$(git -C "$src" rev-parse HEAD)
+snap_base_short=$(git -C "$src" show -s --format=%h "$snap_base")
+new_dst range-base
+if ! out=$(git copy --missing=include "$snap_base..$snap_head" \
+    "$root/range-base" 2>&1); then
+    fail "range-base failed: $out"
+fi
+want="base
+git copy: add snap as of $snap_base_short
+snap v3 after base
+snap v4 after base"
+[ "$(subjects "$root/range-base")" = "$want" ] ||
+    fail "range-base subjects: $(subjects "$root/range-base")"
+[ "$(cat "$root/range-base/snap")" = 'snap v4' ] ||
+    fail 'range-base did not reach the final content'
+
+# --base pins the version used for the synthetic add.
+new_dst explicit-base
+if ! out=$(git copy --missing=include --base="$snap_base" \
+    "$snap_head" "$root/explicit-base" 2>&1); then
+    fail "explicit-base failed: $out"
+fi
+want="base
+git copy: add snap as of $snap_base_short
+snap v3 after base
+snap v4 after base"
+[ "$(subjects "$root/explicit-base")" = "$want" ] ||
+    fail "explicit-base subjects: $(subjects "$root/explicit-base")"
+[ "$(cat "$root/explicit-base/snap")" = 'snap v4' ] ||
+    fail 'explicit-base did not reach the final content'
 
 # --missing=skip leaves the commit out and says why.
 new_dst missing-skip
@@ -614,7 +686,7 @@ printf 'r2\n' >"$src/newr"
 git -C "$src" commit -qam 'update newr'
 rename_update=$(git -C "$src" rev-parse HEAD)
 new_dst missing-rename
-if ! out=$(git copy --missing=include "$rename_update" \
+if ! out=$(git copy --history=full --missing=include "$rename_update" \
     "$root/missing-rename" 2>&1); then
     fail "missing-rename failed: $out"
 fi
@@ -628,6 +700,25 @@ update newr'
     fail 'missing-rename did not update newr'
 [ -e "$root/missing-rename/oldr" ] &&
     fail 'missing-rename kept the rename source'
+
+# A path created by a rename before the base is added under its new name
+# without copying the old name or the rename itself.
+new_dst missing-rename-base
+rename_base=$(git -C "$src" rev-parse "$rename_update^")
+rename_base_short=$(git -C "$src" show -s --format=%h "$rename_base")
+if ! out=$(git copy --missing=include "$rename_update" \
+    "$root/missing-rename-base" 2>&1); then
+    fail "missing-rename-base failed: $out"
+fi
+want="base
+git copy: add newr as of $rename_base_short
+update newr"
+[ "$(subjects "$root/missing-rename-base")" = "$want" ] ||
+    fail "missing-rename-base subjects: $(subjects "$root/missing-rename-base")"
+[ "$(cat "$root/missing-rename-base/newr")" = 'r2' ] ||
+    fail 'missing-rename-base did not update newr'
+[ -e "$root/missing-rename-base/oldr" ] &&
+    fail 'missing-rename-base kept the rename source'
 
 # A destination file whose content matches an older source commit is caught up
 # by replaying the commits that touch it, instead of merging the final change
@@ -670,7 +761,8 @@ esac
 # A missing file with intermediate changes is caught up through them, not just
 # created at its first version.
 new_dst absent-chain
-check_status 0 git copy --missing=include "$catchup_v3" "$root/absent-chain"
+check_status 0 git copy --history=full --missing=include "$catchup_v3" \
+    "$root/absent-chain"
 want='base
 add catchup
 catchup v2
@@ -745,7 +837,8 @@ esac
 
 # Answering yes copies the provider and the waiting commit.
 new_dst missing-ask-yes
-if ! out=$(printf 'y\n' | git copy "$dep_update" "$root/missing-ask-yes" 2>&1); then
+if ! out=$(printf 'y\n' | git copy --history=full "$dep_update" \
+    "$root/missing-ask-yes" 2>&1); then
     fail "missing-ask-yes failed: $out"
 fi
 want='base
@@ -758,7 +851,7 @@ update dep'
 
 # An unrecognized answer to the missing-file question is asked again.
 new_dst missing-ask-invalid
-if ! out=$(printf 'maybe\ny\n' | git copy "$dep_update" \
+if ! out=$(printf 'maybe\ny\n' | git copy --history=full "$dep_update" \
     "$root/missing-ask-invalid" 2>&1); then
     fail "missing-ask-invalid failed: $out"
 fi
@@ -974,8 +1067,8 @@ git -C "$src" commit -qam 'consume z-needed'
 undo_dep_consumer=$(git -C "$src" rev-parse HEAD)
 
 new_dst_file new-ask-undo-dep shared 'shared v1'
-if ! out=$(printf 'y\nn\nu\ny\nn\n' | git copy --new=ask "$undo_dep_consumer" \
-    "$root/new-ask-undo-dep" 2>&1); then
+if ! out=$(printf 'y\nn\nu\ny\nn\n' | git copy --new=ask --history=full \
+    "$undo_dep_consumer" "$root/new-ask-undo-dep" 2>&1); then
     fail "new-ask-undo-dep failed: $out"
 fi
 [ "$(cat "$root/new-ask-undo-dep/z-needed")" = 'needed v2' ] ||
@@ -1001,7 +1094,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 # Accepting a change to a path the destination lacks also pulls in the commit
 # that adds it, without a second --missing prompt.
 new_dst new-ask-missing
-if ! out=$(printf 'y\n' | git copy --new=ask "$dep_update" \
+if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$dep_update" \
     "$root/new-ask-missing" 2>&1); then
     fail "new-ask-missing failed: $out"
 fi
@@ -1057,7 +1150,7 @@ fi
 # A rename whose source the destination never had pulls in the commit that
 # adds the source, without a separate --missing question.
 new_dst new-ask-rename-fresh
-if ! out=$(printf 'y\n' | git copy --new=ask "$renamed" \
+if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$renamed" \
     "$root/new-ask-rename-fresh" 2>&1); then
     fail "new-ask-rename-fresh failed: $out"
 fi
@@ -1070,6 +1163,24 @@ add old
 rename old'
 [ "$(subjects "$root/new-ask-rename-fresh")" = "$want" ] ||
     fail "new-ask-rename-fresh subjects: $(subjects "$root/new-ask-rename-fresh")"
+
+# In base mode the source a rename predates the copy is synthesized under its
+# old name at the base, and only the rename itself is replayed.
+new_dst new-ask-rename-base
+old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
+if ! out=$(printf 'y\n' | git copy --new=ask "$renamed" \
+    "$root/new-ask-rename-base" 2>&1); then
+    fail "new-ask-rename-base failed: $out"
+fi
+want="base
+git copy: add old.txt as of $old_add_short
+rename old"
+[ "$(subjects "$root/new-ask-rename-base")" = "$want" ] ||
+    fail "new-ask-rename-base subjects: $(subjects "$root/new-ask-rename-base")"
+[ -e "$root/new-ask-rename-base/old.txt" ] &&
+    fail 'new-ask-rename-base kept the rename source'
+[ "$(cat "$root/new-ask-rename-base/new.txt")" = old ] ||
+    fail 'new-ask-rename-base did not create the target'
 
 # Pressing e shows the content the new path would get without answering. The
 # editor is a real command, and whatever it saves is thrown away.
@@ -1343,6 +1454,9 @@ check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
 check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
 check_status 2 git copy --missing=bogus -1 "$root/dry-run"
+check_status 2 git copy --history=bogus -1 "$root/dry-run"
+check_status 2 git copy --base=bogus -1 "$root/dry-run"
+check_status 2 git copy --history=full --base=HEAD -1 "$root/dry-run"
 check_status 2 git copy --new=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"

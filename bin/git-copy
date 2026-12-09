@@ -16,8 +16,9 @@
 # dropped unless --keep-empty is given. A commit outside the selected paths is
 # always dropped. With --existing-only, changes that add a file or rename one
 # are ignored, so the destination never gains a path it did not already have.
-# --new=ask asks once per such path whether to copy it; yes also copies the
-# commit that introduces it. Enter repeats the previous answer, which the
+# --new=ask asks once per such path whether to copy it; yes also adds its
+# history, or just its base version when that history is before the copy's
+# base (see --history below). Enter repeats the previous answer, which the
 # prompt shows in capitals, so the first question defaults to no. Answering u
 # goes back to the previous question; e opens the file the path would get in
 # the editor, only to look at it, and then asks again. Any unrecognized answer
@@ -51,16 +52,23 @@
 # commit that supplies a needed file but is not in the copy, and the full list
 # of paths.
 #
-# When a commit needs a file the destination has never had, the commit that
-# added it can be pulled in at run time. When the destination has a different
-# version of the file, git copy looks for that version in the source history
-# and offers to replay the commits between it and the source parent, so the
-# file catches up through the same changes instead of merging across them. The
-# prompt names the commits and the files each would copy. Filters still apply:
-# an addition dropped by --new or --diff-filter is never pulled in, and a
-# deletion of an absent path is treated as already done rather than adding the
-# file only to delete it again. --missing=include|skip answers the prompt
-# without a terminal; --missing=skip skips a commit whose file is behind.
+# When a commit needs a file the destination has never had, history is not
+# replayed from the commit that first added it by default. If that commit is
+# older than the base of the copy (the parents of the earliest copied commits,
+# the left side of a range, or --base=REV), the file is added in one synthetic
+# commit holding its content at that base. Commits from the base onward still
+# apply normally. --history=full instead reaches back to the introducing commit
+# and replays the changes between it and the copy, which preserves that history
+# but can pull in commits from long before the selected range. When the
+# destination has a different version of the file, git copy looks for that
+# version in the source history and offers to replay the commits between it and
+# the source parent, so the file catches up through the same changes instead of
+# merging across them. The prompt names the commits and the files each would
+# copy. Filters still apply: an addition dropped by --new or --diff-filter is
+# never pulled in, and a deletion of an absent path is treated as already done
+# rather than adding the file only to delete it again. --missing=include|skip
+# answers the prompt without a terminal; --missing=skip skips a commit whose
+# file is behind.
 
 from __future__ import annotations
 
@@ -100,8 +108,9 @@ Options:
       --new=ask|include|skip
                    what to do about paths the destination does not have yet:
                    ask once per path and copy only the accepted ones, copy
-                   them all (default), or copy none. Answering yes also copies
-                   the commit that introduces the path. An addition of a path
+                   them all (default), or copy none. Answering yes also adds
+                   the path's history, or its base version when that history is
+                   before the copy's base (see --history). An addition of a path
                    the destination already has is treated as already applied
                    and dropped, as with --existing-only. Enter repeats the
                    previous answer, which the prompt shows in capitals, so the
@@ -125,12 +134,20 @@ Options:
       --missing=ask|include|skip
                    when a commit needs a path the destination lacks or has an
                    older version of it: ask before copying the source commits
-                   that would catch it up (default), copy them, or skip the
-                   commit. Answering no to the prompt leaves the commit to
-                   the merge. The filters still apply. With --new=ask or
+                   that would catch it up or adding its base version (default),
+                   do it, or skip the commit. Answering no to the prompt leaves
+                   the commit to the merge. The filters still apply. With --new=ask or
                    --new=skip, --new decides whether a missing path may be
                    created; --missing still handles an existing file that is
                    behind the source
+      --history=base|full
+                   what to do when a needed path was introduced before the
+                   copy's base (default: base). base adds the path's content
+                   at the base in one synthetic commit and copies only the
+                   changes from the base onward; full reaches back to the
+                   commit that introduced it and replays its history
+      --base=REV     use REV as the copy's base instead of the parents of the
+                   earliest copied commits; implies --history=base
       --conflicts=auto|open|skip|stop
                    when a commit does not apply: open git conflicts and
                    continue after it is resolved; quitting the resolver
@@ -149,6 +166,8 @@ Examples:
   git copy --new=ask -3 ~/phone
   git copy --new=ask --forget bin/tool -3 ~/phone
   git copy --diff-filter=MD -3 ~/phone
+  git copy --history=full main~2..main ~/phone
+  git copy --base=main~20 main ~/phone
 """
 
 
@@ -170,6 +189,8 @@ class Options:
     keep_empty: bool = False
     new: str = "include"
     missing: str = "ask"
+    history: str = "base"
+    base: str = ""
     conflicts: str = "auto"
     diff_filter: str = ""
     revs: list[str] = field(default_factory=list)
@@ -279,6 +300,20 @@ def parse_args(argv: list[str]) -> Options:
                 die("--missing needs a value")
             opts.missing = argv[i + 1]
             i += 1
+        elif arg.startswith("--history="):
+            opts.history = arg[len("--history=") :]
+        elif arg == "--history":
+            if i + 1 >= len(argv):
+                die("--history needs a value")
+            opts.history = argv[i + 1]
+            i += 1
+        elif arg.startswith("--base="):
+            opts.base = arg[len("--base=") :]
+        elif arg == "--base":
+            if i + 1 >= len(argv):
+                die("--base needs a value")
+            opts.base = argv[i + 1]
+            i += 1
         elif arg in ("-h", "--help"):
             sys.stdout.write(USAGE)
             sys.exit(0)
@@ -301,6 +336,10 @@ def parse_args(argv: list[str]) -> Options:
         die(f"invalid --new: {opts.new} (want ask, include, or skip)")
     if opts.missing not in ("ask", "include", "skip"):
         die(f"invalid --missing: {opts.missing} (want ask, include, or skip)")
+    if opts.history not in ("base", "full"):
+        die(f"invalid --history: {opts.history} (want base or full)")
+    if opts.base and opts.history == "full":
+        die("--base cannot be combined with --history=full")
     if opts.conflicts not in ("auto", "open", "skip", "stop"):
         die(f"invalid --conflicts: {opts.conflicts} (want auto, open, skip, or stop)")
     opts.destination = opts.revs.pop()
@@ -353,6 +392,7 @@ class Copy:
         self.opts = opts
         self.commits = commits
         self.destination = opts.destination
+        self.bases = self.collect_bases()
 
         self.git_dir = git_out(
             "-C", self.destination, "rev-parse", "--absolute-git-dir"
@@ -388,6 +428,68 @@ class Copy:
 
         self.am_args = ["-3", "--empty=keep" if opts.keep_empty else "--empty=drop"]
 
+    def collect_bases(self) -> list[str]:
+        """The commits just before the copy, used as the synthetic base.
+
+        These are the parents of the copied commits that are not themselves
+        copied. For a range A..B that is A; for a sparse selection it is the
+        parent of the earliest selected commit in each connected history.
+        """
+        if self.opts.history != "base":
+            return []
+        if self.opts.base:
+            proc = git(
+                "rev-parse", "--verify", "--quiet", f"{self.opts.base}^{{commit}}"
+            )
+            if proc.returncode != 0:
+                die(f"cannot resolve --base '{self.opts.base}'")
+            return [(proc.stdout or "").rstrip("\n")]
+        if not self.commits:
+            return []
+        proc = git(
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            "--stdin",
+            input="\n".join(self.commits) + "\n",
+        )
+        if proc.returncode != 0:
+            die("cannot read the parents of the copied commits")
+        selected = set(self.commits)
+        bases: list[str] = []
+        for line in (proc.stdout or "").splitlines():
+            for parent in line.split()[1:]:
+                if parent not in selected and parent not in bases:
+                    bases.append(parent)
+        return bases
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        return (
+            git(
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                descendant,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
+    def base_for(self, consumer: str, provider: str) -> str | None:
+        """The copy's base on the consumer's line at or after the provider."""
+        best: str | None = None
+        best_distance = -1
+        for base in self.bases:
+            if not self.is_ancestor(provider, base):
+                continue
+            if not self.is_ancestor(base, consumer):
+                continue
+            distance = int(git_out("rev-list", "--count", f"{base}..{consumer}") or 0)
+            if distance > best_distance:
+                best = base
+                best_distance = distance
+        return best
+
     # -- partial-copy bookkeeping -----------------------------------------
 
     def compute_state_sig(self) -> str:
@@ -403,6 +505,10 @@ class Copy:
             + self.opts.new.encode()
             + b"\0"
             + self.opts.missing.encode()
+            + b"\0"
+            + self.opts.history.encode()
+            + b"\0"
+            + self.opts.base.encode()
             + b"\0"
             + (b"1" if self.opts.keep_empty else b"0")
             + b"\0"
@@ -645,6 +751,17 @@ class Copy:
             )
         self.changes[sha] = records
 
+    def filter_allows(self, kind: str) -> bool:
+        """Whether --diff-filter would keep a change of this kind."""
+        selected = self.opts.diff_filter
+        if not selected:
+            return True
+        if kind.lower() in selected:
+            return False
+        if not any(letter.isupper() for letter in selected):
+            return True
+        return kind.upper() in selected or "*" in selected
+
     def decline_path(self, path: str) -> None:
         if path in self.declined_seen:
             return
@@ -663,11 +780,14 @@ class Copy:
             return None
         return line.removesuffix("\n")
 
-    def decide_new_path(self, path: str, sha: str, kind: str, src: str) -> bool:
+    def decide_new_path(
+        self, path: str, sha: str, kind: str, src: str, *, as_of: bool = False
+    ) -> bool:
         """Ask once whether the copy may create a path; cache the answer.
 
         Returns True when the path should be copied. An undo raises Undo so
-        the caller can ask its questions from the start again.
+        the caller can ask its questions from the start again. With as_of, sha
+        names the base whose version of the path is shown and described.
         """
         if path in self.new_decision:
             if self.new_decision[path] == 1:
@@ -699,10 +819,23 @@ class Copy:
 
         desc = git_out("show", "-s", "--format=%h (%s)", sha)
         note(f"\n{self.destination} does not have '{path}'.")
-        if kind in ("A", "R", "C"):
+        if as_of:
+            note(
+                f"It would be added as of {desc}, the base of this copy, "
+                "instead of copying its earlier history."
+            )
+        elif kind in ("A", "R", "C"):
             note(f"It {detail} {desc}.")
         else:
-            note(f"It {detail} {desc}; the commit that adds it is copied too.")
+            provider = self.provider_for(sha, path)
+            base = self.base_for(sha, provider) if provider else None
+            if base is not None:
+                note(
+                    f"It {detail} {desc}; its history before the copy's "
+                    f"base ({short_sha(base)}) is not copied."
+                )
+            else:
+                note(f"It {detail} {desc}; the commit that adds it is copied too.")
 
         while True:
             default_yes = self.new_default_yes()
@@ -1081,6 +1214,14 @@ class Copy:
                 if provider is None:
                     say("    no ancestor of this commit introduces it")
                     continue
+                base = self.base_for(sha, provider)
+                if base is not None:
+                    say(
+                        f"    introduced by "
+                        f"{git_out('show', '-s', '--format=%h (%s)', provider)}, "
+                        f"before the base; would be added as of {short_sha(base)}"
+                    )
+                    continue
                 consumer_index = commit_index[sha]
                 provider_desc = git_out("show", "-s", "--format=%h (%s)", provider)
                 if provider in commit_index:
@@ -1134,6 +1275,22 @@ class Copy:
             note("\ngit copy: interrupted")
         sys.exit(status)
 
+    def import_blobs(self, blobs: list[str]) -> None:
+        """Copy objects from the source repository into the destination."""
+        if not blobs:
+            return
+        packed = subprocess.run(
+            ["git", "pack-objects", "--stdout", "-q"],
+            input=("\n".join(blobs) + "\n").encode(),
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout
+        subprocess.run(
+            ["git", "-C", self.destination, "unpack-objects", "-q"],
+            input=packed,
+            check=True,
+        )
+
     def import_preimage_blobs(self, patches: list[str]) -> None:
         """Copy the source pre-image blobs into the destination.
 
@@ -1157,19 +1314,116 @@ class Copy:
                         continue
                     imported.add(blob)
                     blobs.append(blob)
-        if not blobs:
-            return
-        packed = subprocess.run(
-            ["git", "pack-objects", "--stdout", "-q"],
-            input=("\n".join(blobs) + "\n").encode(),
-            stdout=subprocess.PIPE,
-            check=True,
-        ).stdout
-        subprocess.run(
-            ["git", "-C", self.destination, "unpack-objects", "-q"],
-            input=packed,
-            check=True,
+        self.import_blobs(blobs)
+
+    def make_synthetic_patch(self, base: str, path: str, out_path: str) -> bool:
+        """Write a patch that adds path at its version in base.
+
+        The patch comes from a temporary root commit in the destination, so
+        modes, symlinks, and binary content are handled by git itself without
+        writing objects into the source repository.
+        """
+        out = git_out("ls-tree", "-z", base, "--", path)
+        records = [record for record in out.split("\0") if record]
+        if not records:
+            return False
+        fields, _, entry_path = records[0].partition("\t")
+        if entry_path != path:
+            return False
+        mode, obj_type, obj = fields.split()
+        if obj_type == "blob":
+            self.import_blobs([obj])
+        tree_proc = git(
+            "-C",
+            self.destination,
+            "mktree",
+            "-z",
+            input=f"{mode} {obj_type} {obj}\t{path}\0",
         )
+        if tree_proc.returncode != 0:
+            return False
+        tree = (tree_proc.stdout or "").rstrip("\n")
+        subject = f"git copy: add {path} as of {short_sha(base)}"
+        commit_proc = git(
+            "-C", self.destination, "commit-tree", tree, "-m", subject
+        )
+        if commit_proc.returncode != 0:
+            return False
+        commit = (commit_proc.stdout or "").rstrip("\n")
+        with open(out_path, "wb") as patch:
+            if (
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        self.destination,
+                        "format-patch",
+                        "--stdout",
+                        "--root",
+                        commit,
+                    ],
+                    stdout=patch,
+                    check=False,
+                ).returncode
+                != 0
+            ):
+                return False
+        return True
+
+    def add_synthetic_path(self, consumer: str, path: str, base: str) -> bool:
+        """Add path at the copy's base, short of copying its introduction."""
+        if not self.filter_allows("A"):
+            note(
+                "git copy: --diff-filter excludes the change that would "
+                f"supply {path}."
+            )
+            return False
+
+        if path not in self.new_source and self.opts.new != "include":
+            if not self.decide_new_path(path, base, "A", "", as_of=True):
+                return False
+
+        if self.opts.new == "include":
+            note(
+                f"\n{short_desc(consumer)} needs {path}, "
+                "which the destination does not have."
+            )
+            note(
+                f"It would be added as of {short_desc(base)}, "
+                "without copying the history before it."
+            )
+            if self.opts.missing == "skip":
+                return False
+            if self.opts.missing != "include" and not self.confirm_include():
+                return False
+
+        fd, patch = tempfile.mkstemp(dir=self.patch_dir, prefix="synthetic.")
+        os.close(fd)
+        if not self.make_synthetic_patch(base, path, patch):
+            note(
+                f"git copy: cannot read {path} at {short_sha(base)} "
+                "to add it synthetically"
+            )
+            return False
+        with open(patch, "rb") as patch_file:
+            applied = subprocess.run(
+                ["git", "-C", self.destination, "am", *self.am_args],
+                stdin=patch_file,
+                check=False,
+            )
+        if applied.returncode == 0:
+            note(f"git copy: added {path} as of {short_sha(base)}")
+            return True
+        git(
+            "-C",
+            self.destination,
+            "am",
+            "--abort",
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        note(f"git copy: could not add {path} as of {short_sha(base)}")
+        return False
 
     def dest_has(self, path: str) -> bool:
         return (
@@ -1575,6 +1829,9 @@ class Copy:
                     "but no ancestor introduces it"
                 )
                 return False
+            base = self.base_for(consumer, provider)
+            if base is not None:
+                return self.add_synthetic_path(consumer, path, base)
             short = short_desc(provider)
 
             if provider in self.attempted:
