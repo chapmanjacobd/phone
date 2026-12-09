@@ -14,6 +14,10 @@ approved run, so an unapproved commit is never carried along unseen.
 the front in their original chronological order. If the rewritten history does
 not apply cleanly, the rebase is aborted and the previous history is restored.
 
+Approvals are kept in the repository's git directory, so quitting with q or
+Ctrl-C saves the queue and the next review resumes at the first commit that is
+still unapproved. --dry-run saves nothing.
+
 Keys:
     y / a   approve the displayed commit and move to the next; on the
             last commit, quit and print the push command
@@ -44,6 +48,8 @@ from pathlib import Path
 
 PROG = "git review"
 PENDING_REF = "refs/git-review/pending-assistant"
+APPROVALS_DIR = "git-review"
+APPROVALS_FILE = "approvals.json"
 HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
 LINE_MARGIN = 4
 
@@ -375,6 +381,55 @@ def hold_pending(root, sha):
 def clear_pending(root):
     """Drop the collected assistant commit reference."""
     git(root, ["update-ref", "-d", PENDING_REF])
+
+
+def approvals_path(root):
+    """Return the file that keeps approvals between review sessions."""
+    result = git(root, ["rev-parse", "--absolute-git-dir"])
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / APPROVALS_DIR / APPROVALS_FILE
+
+
+def load_approvals(root):
+    """Return the commit IDs approved by an earlier review session."""
+    path = approvals_path(root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
+        return set()
+    approved = data.get("approved") if isinstance(data, dict) else None
+    if not isinstance(approved, list):
+        print(f"{PROG}: ignoring {path}: no approved list", file=sys.stderr)
+        return set()
+    return {sha for sha in approved if isinstance(sha, str)}
+
+
+def save_approvals(root, approved):
+    """Atomically replace the saved approvals, removing them when empty."""
+    path = approvals_path(root)
+    if not approved:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"version": 1, "approved": sorted(approved)}) + "\n"
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".approvals-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def rewrite_commit(root, target, amended):
@@ -803,7 +858,7 @@ class Reviewer:
         self.commits = unpushed_commits(root, self.review_base)
         self.index = 0
         self.pushed = 0
-        self.approved = set()
+        self.approved = load_approvals(root) & set(self.commits)
         self.pending_start = None
         self.pending_edit = None
         self._subjects = {}
@@ -829,6 +884,15 @@ class Reviewer:
 
     def notice(self, text):
         print(self.style.dim(text))
+
+    def persist_approvals(self):
+        """Save the current queue for the next review, unless it is a dry run."""
+        if self.dry_run:
+            return
+        try:
+            save_approvals(self.root, self.approved & set(self.commits))
+        except (OSError, ReviewError) as exc:
+            self.notice(f"could not save approvals: {exc}")
 
     def draw(self):
         sha = self.current
@@ -979,6 +1043,7 @@ class Reviewer:
         else:
             self.index = 0
         self.pushed += count
+        self.persist_approvals()
         return True
 
     def approve_current(self):
@@ -988,6 +1053,7 @@ class Reviewer:
             self.notice(f"already approved: {self.subject(sha)}")
         else:
             self.approved.add(sha)
+            self.persist_approvals()
             self.notice(f"approved {short_sha(sha)}: {self.subject(sha)}")
         if self.index + 1 < len(self.commits):
             self.index += 1
@@ -1019,6 +1085,7 @@ class Reviewer:
         sha = self.current
         if sha in self.approved:
             self.approved.remove(sha)
+            self.persist_approvals()
             self.notice(f"unapproved {short_sha(sha)}: {self.subject(sha)}")
         else:
             self.notice("this commit is not approved")
@@ -1192,6 +1259,7 @@ class Reviewer:
         """Reattach approvals to the rewritten commits that kept their subject."""
         wanted = set(subjects)
         self.approved = {sha for sha in self.commits if self.subject(sha) in wanted}
+        self.persist_approvals()
 
     def refresh(self):
         """Re-read the commit list after history was rewritten."""
@@ -1201,6 +1269,24 @@ class Reviewer:
             self.index = max(len(self.commits) - 1, 0)
 
     def run(self):
+        """Resume a saved queue, then review and push."""
+        if self.approved:
+            self.notice(
+                f"resumed with {len(self.approved)} approved commit(s) "
+                "from an earlier review"
+            )
+            if len(self.approved) == len(self.commits):
+                self.print_push_instruction()
+                return 0
+            self.index = next(
+                i for i, sha in enumerate(self.commits) if sha not in self.approved
+            )
+        try:
+            return self.loop()
+        finally:
+            self.persist_approvals()
+
+    def loop(self):
         redraw = True
         while self.index < len(self.commits):
             if redraw:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import sys
 from collections.abc import Callable
@@ -751,3 +752,134 @@ def test_review_requires_an_upstream_or_explicit_base(
 
     assert review(gr, monkeypatch, "") != 0
     assert "upstream" in capsys.readouterr().err
+
+
+def test_approvals_live_in_the_git_directory(gr, git_repo: GitRepo) -> None:
+    """Review state stays inside .git so it does not show up as a worktree file."""
+    path = gr.approvals_path(git_repo.path)
+
+    assert path.is_relative_to(git_repo.git_dir())
+
+
+def test_q_keeps_approvals_and_the_next_review_resumes_past_them(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approval made before quitting is not asked for again."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.commit_file("c.txt", "c\n", "C")
+
+    # Approve A, then quit before looking at B and C.
+    assert review(gr, monkeypatch, "y\nq\n") == 0
+    # The next run starts at B; approving it and pushing sends A and B.
+    assert review(gr, monkeypatch, "y\np\nq\n") == 0
+
+    assert remote_subjects(remote, base) == ["A", "B"]
+    assert git_repo.output("log", "-1", "--format=%s") == "C"
+
+
+def test_resuming_reports_the_saved_approvals(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The restored queue is announced so the resumed position is unsurprising."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "y\nq\n") == 0
+    capsys.readouterr()
+
+    assert review(gr, monkeypatch, "q\n") == 0
+    assert "resumed with 1 approved commit(s)" in capsys.readouterr().out
+
+
+def test_an_entirely_approved_queue_is_ready_when_resumed(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When the saved queue covers every commit, the push command is printed."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n") == 0
+    capsys.readouterr()
+
+    assert review(gr, monkeypatch, "") == 0
+    assert "git push" in capsys.readouterr().out
+    assert remote_head(remote) == base
+
+
+def test_pushing_forgets_the_saved_approvals(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pushed commits are dropped from the saved queue instead of piling up."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "y\np\nq\n") == 0
+
+    assert remote_subjects(remote, base) == ["A"]
+    assert not gr.approvals_path(git_repo.path).exists()
+
+
+def test_dry_run_keeps_no_approvals(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run must not leave a queue that changes a later real run."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\np\nq\n", "--dry-run") == 0
+    assert not gr.approvals_path(git_repo.path).exists()
+
+    assert review(gr, monkeypatch, "p\nq\n") == 0
+    assert remote_head(remote) == base
+
+
+def test_approvals_for_commits_outside_the_review_do_not_count(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale approval must not approve a different unpushed commit."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    path = gr.approvals_path(git_repo.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "approved": ["f" * 40]}))
+
+    assert review(gr, monkeypatch, "p\nq\n") == 0
+
+    assert remote_head(remote) == base
+
+
+def test_ctrl_c_keeps_the_approvals_made_so_far(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt after approving must still leave a resumable queue."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    original = gr.read_key
+    keys = iter(["y"])
+
+    def interrupt_after_the_first_key(prompt):
+        key = next(keys, None)
+        if key is None:
+            raise KeyboardInterrupt
+        return key
+
+    monkeypatch.setattr(gr, "read_key", interrupt_after_the_first_key)
+    with pytest.raises(KeyboardInterrupt):
+        gr.main([])
+    monkeypatch.setattr(gr, "read_key", original)
+
+    assert review(gr, monkeypatch, "p\nq\n") == 0
+    assert remote_subjects(remote, base) == ["A"]
