@@ -16,7 +16,8 @@ endpoint's tree:
 
 With SOURCE newer than TARGET, this is the ``git commit --amend --no-edit``
 direction: TARGET's message and author are kept and SOURCE's tree is amended
-into it. ``git amend`` is a shortcut for folding a commit into its parent.
+into it. ``git amend`` runs this engine with the positionals swapped and the
+source defaulting to HEAD, so its target comes first.
 
 ``git absorb BASE..TIP`` squashes the git range after BASE through TIP into a
 single commit on top of BASE, keeping TIP's message, author, and tree. BASE is
@@ -125,6 +126,32 @@ class RewritePlan:
     collapse: Collapse
     later: tuple[Commit, ...]
     backup: str
+
+
+@dataclass(frozen=True)
+class Frontend:
+    """Command-specific names and defaults for the shared rewrite engine."""
+
+    prog: str
+    verb: str
+    backup_prefix: str
+    reflog_prefix: str
+    amend: bool = False
+
+
+ABSORB = Frontend(
+    prog=PROG,
+    verb="Absorb",
+    backup_prefix=BACKUP_PREFIX,
+    reflog_prefix=PROG,
+)
+AMEND = Frontend(
+    prog="git amend",
+    verb="Amend",
+    backup_prefix="backup/amend",
+    reflog_prefix="commit (amend)",
+    amend=True,
+)
 
 
 def parse_identity(line: str, role: str) -> tuple[str, str, str]:
@@ -359,14 +386,35 @@ def ensure_clean() -> None:
         "rebase-apply",
     ):
         if (git_dir / marker).exists():
-            raise AbsorbError(f"{marker} is in progress; finish it before absorbing")
+            raise AbsorbError(
+                f"{marker} is in progress; finish it before rewriting history"
+            )
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(frontend: Frontend = ABSORB) -> argparse.ArgumentParser:
     """Build the command-line parser."""
+    if frontend.amend:
+        first_metavar, second_metavar = "TARGET", "SOURCE"
+        first_help = "commit to fold the newer commits into (default: HEAD^)"
+        second_help = "newest commit to fold from (default: HEAD)"
+        description = (
+            "Fold a first-parent commit range into an older commit, keeping "
+            "the older commit's message and author."
+        )
+    else:
+        first_metavar, second_metavar = "SOURCE", "TARGET"
+        first_help = (
+            "one endpoint, or a BASE..TIP range; in the range form BASE is "
+            "kept and TIP is excluded (default: HEAD^)"
+        )
+        second_help = (
+            "second endpoint; its message and author are kept, and it must be "
+            "on HEAD's first-parent history (default: HEAD)"
+        )
+        description = HELP_DESCRIPTION
     parser = argparse.ArgumentParser(
-        prog=PROG,
-        description=HELP_DESCRIPTION,
+        prog=frontend.prog,
+        description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "A backup branch is created unless --no-backup. Undo with:\n"
@@ -374,22 +422,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "source",
+        "first",
+        metavar=first_metavar,
         nargs="?",
         default=None,
-        help=(
-            "one endpoint, or a BASE..TIP range; in the range form BASE is "
-            "kept and TIP is excluded (default: HEAD^)"
-        ),
+        help=first_help,
     )
     parser.add_argument(
-        "target",
+        "second",
+        metavar=second_metavar,
         nargs="?",
         default=None,
-        help=(
-            "second endpoint; its message and author are kept, and it must be "
-            "on HEAD's first-parent history (default: HEAD)"
-        ),
+        help=second_help,
     )
     parser.add_argument(
         "--dry-run",
@@ -426,17 +470,17 @@ def configure_logging(verbose: bool) -> None:
     )
 
 
-def print_plan(plan: RewritePlan) -> None:
+def print_plan(plan: RewritePlan, frontend: Frontend = ABSORB) -> None:
     """Print what will be rewritten."""
     collapse = plan.collapse
     if collapse.range_label is None:
         absorbed, onto = collapse.absorbed, collapse.onto
-        print(f"Absorb {absorbed.short} {absorbed.subject}")
+        print(f"{frontend.verb} {absorbed.short} {absorbed.subject}")
         for commit in collapse.between:
             print(f"       {commit.short} {commit.subject}")
         print(f"  into {onto.short} {onto.subject}")
     else:
-        print(f"Absorb range {collapse.range_label}")
+        print(f"{frontend.verb} range {collapse.range_label}")
         for commit in [*collapse.between, collapse.absorbed]:
             print(f"       {commit.short} {commit.subject}")
         onto = collapse.onto
@@ -581,14 +625,66 @@ def apply_plan(plan: RewritePlan, *, reflog_prefix: str = PROG) -> str:
 
 @dataclass(frozen=True)
 class Endpoints:
-    """The revisions named on the command line."""
+    """The revisions named on the command line.
+
+    A ``None`` target means the source's first parent, which is how ``git
+    amend`` defaults the commit it folds into.
+    """
 
     source: str
-    target: str
+    target: str | None
     is_range: bool
 
 
-def parse_endpoints(source: str | None, target: str | None) -> Endpoints:
+def parse_amend_endpoints(target: str | None, source: str | None) -> Endpoints:
+    """Interpret ``git amend``'s positionals: target first, source second.
+
+    Parameters
+    ----------
+    target
+        The commit to fold into, or ``None`` to use the source's parent.
+    source
+        The newest commit to fold, or ``None`` for ``HEAD``.
+
+    Returns
+    -------
+    Endpoints
+        The revisions, with a ``None`` target meaning the source's parent.
+
+    Examples
+    --------
+    >>> parse_amend_endpoints(None, None)
+    Endpoints(source='HEAD', target=None, is_range=False)
+    >>> parse_amend_endpoints("HEAD^^", None)
+    Endpoints(source='HEAD', target='HEAD^^', is_range=False)
+    >>> parse_amend_endpoints("HEAD^^", "HEAD")
+    Endpoints(source='HEAD', target='HEAD^^', is_range=False)
+    >>> parse_amend_endpoints("HEAD^^..HEAD", None)
+    Endpoints(source='HEAD', target='HEAD^^', is_range=False)
+    """
+    if target is None:
+        if source is not None:
+            raise AbsorbError("SOURCE requires TARGET")
+        return Endpoints("HEAD", None, False)
+    if "..." in target:
+        raise AbsorbError(f"symmetric range {target!r} is not supported; use BASE..TIP")
+    if ".." in target:
+        if source is not None:
+            raise AbsorbError(
+                "pass either a single BASE..TIP range or two separate commits"
+            )
+        base, _, tip = target.partition("..")
+        if not base or not tip:
+            raise AbsorbError(f"invalid range: {target}")
+        return Endpoints(tip, base, False)
+    return Endpoints(source or "HEAD", target, False)
+
+
+def parse_endpoints(
+    source: str | None,
+    target: str | None,
+    frontend: Frontend = ABSORB,
+) -> Endpoints:
     """Interpret the positional arguments as one or two endpoints.
 
     Parameters
@@ -597,6 +693,9 @@ def parse_endpoints(source: str | None, target: str | None) -> Endpoints:
         The first positional argument, or ``None`` if it was omitted.
     target
         The second positional argument, or ``None`` if it was omitted.
+    frontend
+        The command whose conventions apply. ``git amend`` reads the first
+        positional as the target and defaults the source to ``HEAD``.
 
     Returns
     -------
@@ -618,7 +717,11 @@ def parse_endpoints(source: str | None, target: str | None) -> Endpoints:
     Endpoints(source='a', target='b', is_range=True)
     >>> parse_endpoints("a", "b")
     Endpoints(source='a', target='b', is_range=False)
+    >>> parse_endpoints(None, None, AMEND)
+    Endpoints(source='HEAD', target=None, is_range=False)
     """
+    if frontend.amend:
+        return parse_amend_endpoints(source, target)
     if source is None:
         if target is not None:
             raise AbsorbError("TARGET requires SOURCE")
@@ -753,16 +856,24 @@ def plan_later(newer: Commit, head: str) -> tuple[Commit, ...]:
 
 
 def build_plan(
-    source_arg: str | None,
-    target_arg: str | None,
+    first: str | None,
+    second: str | None,
     *,
     no_backup: bool,
+    frontend: Frontend = ABSORB,
 ) -> RewritePlan:
     """Gather and validate the commits needed for the rewrite."""
     ensure_repo()
-    endpoints = parse_endpoints(source_arg, target_arg)
+    endpoints = parse_endpoints(first, second, frontend)
     source = commit_metadata(endpoints.source)
-    target = commit_metadata(endpoints.target)
+    if endpoints.target is None:
+        if not source.parents:
+            raise AbsorbError(
+                f"{source.short} is a root commit and has no parent to amend into"
+            )
+        target = commit_metadata(source.parents[0])
+    else:
+        target = commit_metadata(endpoints.target)
 
     if source.sha == target.sha:
         raise AbsorbError(f"source and target are the same commit: {source.short}")
@@ -770,7 +881,11 @@ def build_plan(
     head = resolve("HEAD")
     collapse = plan_collapse(source, target, is_range=endpoints.is_range, head=head)
     later = plan_later(collapse.newer, head)
-    backup = "" if no_backup else backup_branch_name(collapse.newer.sha)
+    backup = (
+        ""
+        if no_backup
+        else backup_branch_name(collapse.newer.sha, prefix=frontend.backup_prefix)
+    )
     return RewritePlan(
         head=head,
         head_tree=tree_of(head),
@@ -780,19 +895,20 @@ def build_plan(
     )
 
 
-def absorb(
+def rewrite(
     *,
-    source: str | None,
-    target: str | None,
+    first: str | None,
+    second: str | None,
     dry_run: bool,
     yes: bool,
     no_backup: bool,
+    frontend: Frontend = ABSORB,
 ) -> int:
     """Perform the requested rewrite."""
-    plan = build_plan(source, target, no_backup=no_backup)
+    plan = build_plan(first, second, no_backup=no_backup, frontend=frontend)
     if not dry_run:
         ensure_clean()
-    print_plan(plan)
+    print_plan(plan, frontend)
 
     if dry_run:
         print("Dry run; no changes made.")
@@ -802,7 +918,7 @@ def absorb(
         print("Aborted; nothing changed.")
         return 0
 
-    new_sha = apply_plan(plan)
+    new_sha = apply_plan(plan, reflog_prefix=frontend.reflog_prefix)
     print(f"Created {abbrev(new_sha)} {plan.collapse.metadata.subject}")
     if plan.backup:
         print(f"Backup: {plan.backup}")
@@ -812,21 +928,25 @@ def absorb(
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    frontend: Frontend = ABSORB,
+) -> int:
     """Run the command-line interface."""
-    args = build_parser().parse_args(argv)
+    args = build_parser(frontend).parse_args(argv)
     configure_logging(args.verbose)
     try:
-        return absorb(
-            source=args.source,
-            target=args.target,
+        return rewrite(
+            first=args.first,
+            second=args.second,
             dry_run=args.dry_run,
             yes=args.yes,
             no_backup=args.no_backup,
+            frontend=frontend,
         )
     except (AbsorbError, OSError) as exc:
         sys.stdout.flush()
-        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        print(f"{frontend.prog}: error: {exc}", file=sys.stderr)
         return 1
 
 

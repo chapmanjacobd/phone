@@ -1,32 +1,27 @@
 #!/usr/bin/env python3
 # 0BSD (BSD Zero Clause)
 
-"""Fold a commit into its first parent, keeping the parent's message.
+"""Fold newer commits into an older commit, keeping the older commit's message.
 
-``git amend`` is the reverse of ``git absorb``. Absorb folds an older commit
-into a newer one; amend folds a newer commit into its parent. With no argument
-it rewrites HEAD, which is what ``uncommit`` followed by ``git commit --amend
---no-edit`` does:
+``git amend TARGET [SOURCE]`` collapses the first-parent range from SOURCE
+down through TARGET into TARGET. TARGET supplies the message, author name,
+author email, and author date; SOURCE supplies the tree. SOURCE defaults to
+``HEAD`` and TARGET defaults to SOURCE's first parent, so ``git amend`` folds
+HEAD into its parent and ``git amend HEAD^^`` folds HEAD and HEAD^ into
+HEAD^^ at once.
 
-    git reset --soft HEAD^
-    git commit --amend --no-edit
+Commits after SOURCE up to HEAD are replayed with their trees, authors, and
+committers unchanged, so the working tree is never changed. ``git amend
+BASE..TIP`` is shorthand for ``git amend BASE TIP``. A backup branch is
+created unless ``--no-backup``.
 
-The folded commit's tree is kept, so the parent's commit receives all of the
-folded commit's changes. The parent's message, author name, author email, and
-author date are kept. Commits after the folded commit up to HEAD are replayed
-with their trees, authors, and committers unchanged, so the working tree is
-never changed. A backup branch is created unless --no-backup.
-
-Root commits and merge commits are refused. The rewritten tip's tree is
-verified against the original HEAD tree after the branch moves, and the move
-is rolled back if they differ. Undo with ``git amend-undo`` or the printed
+This is the same engine as ``git absorb``, with the positionals swapped and
+the source defaulting to HEAD. Undo with ``git amend-undo`` or the printed
 backup branch.
 """
 
 from __future__ import annotations
 
-import argparse
-import dataclasses
 import importlib.machinery
 import importlib.util
 import sys
@@ -35,13 +30,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
-PROG = "git amend"
-AMEND_BACKUP_PREFIX = "backup/amend"
 ABSORB_PATH = Path(__file__).resolve().with_name("git-absorb")
-
-
-class AmendError(RuntimeError):
-    """Raised when a safe amend cannot be completed."""
 
 
 def load_absorb() -> ModuleType:
@@ -51,7 +40,7 @@ def load_absorb() -> ModuleType:
     )
     spec = importlib.util.spec_from_loader(loader.name, cast(Any, loader))
     if spec is None:
-        raise AmendError(f"cannot load {ABSORB_PATH}")
+        raise RuntimeError(f"cannot load {ABSORB_PATH}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[loader.name] = module
     loader.exec_module(module)
@@ -61,132 +50,15 @@ def load_absorb() -> ModuleType:
 absorb = load_absorb()
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the command-line parser."""
-    parser = argparse.ArgumentParser(
-        prog=PROG,
-        description=(
-            "Fold a commit into its first parent, keeping the parent's "
-            "message and author."
-        ),
-        epilog=(
-            "A backup branch is created unless --no-backup. Undo with:\n"
-            "  git reset --soft <backup-branch>"
-        ),
-    )
-    parser.add_argument(
-        "commit",
-        nargs="?",
-        default="HEAD",
-        help="commit to fold into its parent (default: HEAD)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        "-n",
-        action="store_true",
-        help="print the plan without changing history",
-    )
-    parser.add_argument(
-        "--yes",
-        "-y",
-        action="store_true",
-        help="do not prompt for confirmation",
-    )
-    parser.add_argument(
-        "--no-backup",
-        action="store_true",
-        help="do not create a backup branch",
-    )
-    parser.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="log every git command",
-    )
-    return parser
-
-
-def build_plan(commit_arg: str, *, no_backup: bool) -> absorb.RewritePlan:
-    """Gather and validate the commits needed to fold *commit_arg* into its parent."""
-    absorb.ensure_repo()
-    commit = absorb.commit_metadata(commit_arg)
-    if not commit.parents:
-        raise AmendError(
-            f"{commit.short} is a root commit and has no parent to amend into"
-        )
-    if len(commit.parents) > 1:
-        raise AmendError(f"{commit.short} is a merge commit; refusing to amend it")
-
-    plan = absorb.build_plan(commit.sha, commit.parents[0], no_backup=True)
-    backup = (
-        ""
-        if no_backup
-        else absorb.backup_branch_name(commit.sha, prefix=AMEND_BACKUP_PREFIX)
-    )
-    return dataclasses.replace(plan, backup=backup)
-
-
-def print_plan(plan: absorb.RewritePlan) -> None:
-    """Print what will be rewritten."""
-    collapse = plan.collapse
-    print(f"Amend {collapse.absorbed.short} {collapse.absorbed.subject}")
-    print(f"  into {collapse.onto.short} {collapse.onto.subject}")
-    print()
-    if plan.later:
-        plural = "" if len(plan.later) == 1 else "s"
-        print(f"Will replay {len(plan.later)} later commit{plural}")
-    if plan.backup:
-        print(f"Backup branch: {plan.backup}")
-    else:
-        print("Backup branch: none (--no-backup)")
-
-
-def amend(
-    *,
-    commit: str,
-    dry_run: bool,
-    yes: bool,
-    no_backup: bool,
-) -> int:
-    """Perform the requested rewrite."""
-    plan = build_plan(commit, no_backup=no_backup)
-    if not dry_run:
-        absorb.ensure_clean()
-    print_plan(plan)
-
-    if dry_run:
-        print("Dry run; no changes made.")
-        return 0
-
-    if not yes and not absorb.confirm():
-        print("Aborted; nothing changed.")
-        return 0
-
-    new_sha = absorb.apply_plan(plan, reflog_prefix="commit (amend)")
-    print(f"Created {absorb.abbrev(new_sha)} {plan.collapse.metadata.subject}")
-    if plan.backup:
-        print(f"Backup: {plan.backup}")
-        print(f"Undo: git reset --soft {plan.backup}")
-    else:
-        print(f"Undo: git reset --soft {plan.head}")
-    return 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface."""
-    args = build_parser().parse_args(argv)
-    absorb.configure_logging(args.verbose)
-    try:
-        return amend(
-            commit=args.commit,
-            dry_run=args.dry_run,
-            yes=args.yes,
-            no_backup=args.no_backup,
-        )
-    except (AmendError, absorb.AbsorbError, OSError) as exc:
-        sys.stdout.flush()
-        print(f"{PROG}: error: {exc}", file=sys.stderr)
-        return 1
+    return cast(
+        int,
+        absorb.main(
+            sys.argv[1:] if argv is None else argv,
+            frontend=absorb.AMEND,
+        ),
+    )
 
 
 if __name__ == "__main__":

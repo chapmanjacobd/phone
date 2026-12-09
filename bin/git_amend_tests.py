@@ -54,9 +54,7 @@ def amend(load_script):
 
 
 @pytest.mark.parametrize("later_count", [0, 1, 2])
-def test_amends_commit_into_parent_keeping_parent_metadata(
-    amend, git_repo, later_count: int
-) -> None:
+def test_amends_a_commit_into_its_parent(amend, git_repo, later_count: int) -> None:
     """The folded commit's tree lands under its parent's message and author."""
     base = git_repo.commit_file("a.txt", "a\n", "base")
     parent = git_repo.commit_file("b.txt", "b\n", "parent")
@@ -66,7 +64,7 @@ def test_amends_commit_into_parent_keeping_parent_metadata(
     old_head = git_repo.rev_parse()
     expected = metadata(git_repo, parent)
 
-    assert amend.main([child, "--yes"]) == 0
+    assert amend.main([parent, child, "--yes"]) == 0
 
     assert subjects(git_repo, base) == ["parent"] + [
         f"later {index}" for index in range(later_count)
@@ -77,21 +75,83 @@ def test_amends_commit_into_parent_keeping_parent_metadata(
     assert metadata(git_repo, amended) == expected
 
 
-def test_explicit_commit_replays_later_commits(amend, git_repo) -> None:
-    """Amending an older commit leaves the commits after it on top."""
+def test_default_folds_head_into_its_parent(amend, git_repo) -> None:
+    """With no arguments HEAD is folded into its first parent."""
     base = git_repo.commit_file("a.txt", "a\n", "base")
-    git_repo.commit_file("b.txt", "b\n", "A")
-    folded = git_repo.commit_file("c.txt", "c\n", "B")
-    old_head = git_repo.commit_file("d.txt", "d\n", "C")
-    expected_head = metadata(git_repo, old_head)
+    parent = git_repo.commit_file("b.txt", "b\n", "parent")
+    child = git_repo.commit_file("c.txt", "c\n", "child")
+    expected = metadata(git_repo, parent)
 
-    assert amend.main([folded, "--yes"]) == 0
+    assert amend.main(["--yes"]) == 0
+
+    assert subjects(git_repo, base) == ["parent"]
+    assert git_repo.output("diff", "--stat", child, "HEAD") == ""
+    assert metadata(git_repo, "HEAD") == expected
+
+
+def test_single_positional_names_the_target(amend, git_repo) -> None:
+    """A lone argument is the commit to fold into, not the commit to fold."""
+    base = git_repo.commit_file("a.txt", "a\n", "base")
+    target = git_repo.commit_file("b.txt", "b\n", "target")
+    source = git_repo.commit_file("c.txt", "c\n", "source")
+    expected = metadata(git_repo, target)
+
+    assert amend.main([target, "--yes"]) == 0
+
+    assert subjects(git_repo, base) == ["target"]
+    assert git_repo.output("diff", "--stat", source, "HEAD") == ""
+    assert metadata(git_repo, "HEAD") == expected
+
+
+def test_amends_two_commits_at_once(amend, git_repo) -> None:
+    """TARGET SOURCE folds every commit between them into TARGET."""
+    base = git_repo.commit_file("a.txt", "a\n", "base")
+    target = git_repo.commit_file("b.txt", "b\n", "target")
+    git_repo.commit_file("c.txt", "c\n", "middle")
+    source = git_repo.commit_file("d.txt", "d\n", "source")
+    git_repo.commit_file("e.txt", "e\n", "later")
+    old_head = git_repo.rev_parse()
+    expected = metadata(git_repo, target)
+
+    assert amend.main([target, source, "--yes"]) == 0
+
+    assert subjects(git_repo, base) == ["target", "later"]
+    assert git_repo.output("diff", "--stat", source, "HEAD^") == ""
+    assert git_repo.output("diff", "--stat", old_head, "HEAD") == ""
+    assert metadata(git_repo, "HEAD^") == expected
+    assert git_repo.rev_parse(backup_refs(git_repo)[0]) == old_head
+
+
+def test_range_syntax_amends_onto_its_base(amend, git_repo) -> None:
+    """BASE..TIP is shorthand for folding TIP into BASE."""
+    base = git_repo.commit_file("a.txt", "a\n", "base")
+    target = git_repo.commit_file("b.txt", "b\n", "target")
+    git_repo.commit_file("c.txt", "c\n", "middle")
+    source = git_repo.commit_file("d.txt", "d\n", "source")
+    expected = metadata(git_repo, target)
+
+    assert amend.main([f"{target}..{source}", "--yes"]) == 0
+
+    assert subjects(git_repo, base) == ["target"]
+    assert git_repo.output("diff", "--stat", source, "HEAD") == ""
+    assert metadata(git_repo, "HEAD") == expected
+
+
+def test_explicit_source_replays_later_commits(amend, git_repo) -> None:
+    """Amending an older target leaves the commits after the source on top."""
+    base = git_repo.commit_file("a.txt", "a\n", "base")
+    target = git_repo.commit_file("b.txt", "b\n", "A")
+    source = git_repo.commit_file("c.txt", "c\n", "B")
+    later = git_repo.commit_file("d.txt", "d\n", "C")
+    expected_head = metadata(git_repo, later)
+
+    assert amend.main([target, source, "--yes"]) == 0
 
     assert subjects(git_repo, base) == ["A", "C"]
-    assert git_repo.output("diff", "--stat", folded, "HEAD^") == ""
-    assert git_repo.output("diff", "--stat", old_head, "HEAD") == ""
+    assert git_repo.output("diff", "--stat", source, "HEAD^") == ""
+    assert git_repo.output("diff", "--stat", later, "HEAD") == ""
     assert metadata(git_repo, "HEAD") == expected_head
-    assert git_repo.rev_parse(backup_refs(git_repo)[0]) == old_head
+    assert git_repo.rev_parse(backup_refs(git_repo)[0]) == later
 
 
 def test_amending_older_commit_keeps_parent_multiline_message(amend, git_repo) -> None:
@@ -138,12 +198,14 @@ def test_merge_commit_is_refused(amend, git_repo, capsys) -> None:
 
 
 def test_commit_outside_first_parent_is_refused(amend, git_repo, capsys) -> None:
-    """A commit on a side branch is not on HEAD's first-parent history."""
+    """A commit merged from a side branch is not on HEAD's first-parent history."""
     git_repo.commit_file("a.txt", "a\n", "base")
+    git_repo.commit_file("main.txt", "main\n", "main")
     git_repo.run_git("checkout", "-q", "-b", "side")
     side = git_repo.commit_file("side.txt", "side\n", "side")
     git_repo.run_git("checkout", "-q", "main")
-    git_repo.commit_file("main.txt", "main\n", "main")
+    git_repo.run_git("merge", "--no-ff", "-m", "merge side", "side")
+    git_repo.commit_file("after.txt", "after\n", "after merge")
     old_head = git_repo.rev_parse()
 
     assert amend.main([side, "--yes"]) == 1
