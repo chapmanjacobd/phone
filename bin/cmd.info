@@ -92,6 +92,13 @@ def clean_text(text: str) -> str:
     return _CONTROL_CHAR.sub("", _ESCAPE_SEQUENCE.sub("", text))
 
 
+class CleanFormatter(logging.Formatter):
+    """Format log records with terminal escape sequences removed."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return clean_text(super().format(record))
+
+
 def human_size(size: int) -> str:
     """Format a byte count for humans.
 
@@ -1121,9 +1128,11 @@ def main(
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    handler = logging.StreamHandler()
+    handler.setFormatter(CleanFormatter("%(levelname)s: %(message)s"))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
-        format="%(levelname)s: %(message)s",
+        handlers=[handler],
     )
 
     out = out or sys.stdout
