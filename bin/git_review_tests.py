@@ -148,7 +148,7 @@ def test_p_does_not_push_past_an_unapproved_commit(
     assert remote_head(remote) == base
 
 
-def test_p_pushes_every_approved_commit_at_the_front(
+def test_p_pushes_every_approved_commit_from_the_oldest(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """p sends the whole oldest approved run in one push."""

@@ -534,9 +534,9 @@ class Reviewer:
         approved = "approved" if self.current in self.approved else "not approved"
         prefix = self.approved_prefix()
         if prefix:
-            queue = f"{prefix} approved at the front"
+            queue = f"push ready: {prefix} approved"
         elif self.approved:
-            queue = "oldest commit is not approved"
+            queue = "push blocked: oldest commit not approved"
         else:
             queue = "nothing approved"
         parts = [
