@@ -64,11 +64,12 @@
 # version in the source history and offers to replay the commits between it and
 # the source parent, so the file catches up through the same changes instead of
 # merging across them. The prompt names the commits and the files each would
-# copy. Filters still apply: an addition dropped by --new or --diff-filter is
-# never pulled in, and a deletion of an absent path is treated as already done
-# rather than adding the file only to delete it again. --missing=include|skip
-# answers the prompt without a terminal; --missing=skip skips a commit whose
-# file is behind.
+# copy; a commit replayed only to catch a file up contributes that file alone,
+# not the other paths it changes. Filters still apply: an addition dropped by
+# --new or --diff-filter is never pulled in, and a deletion of an absent path is
+# treated as already done rather than adding the file only to delete it again.
+# --missing=include|skip answers the prompt without a terminal; --missing=skip
+# skips a commit whose file is behind.
 
 from __future__ import annotations
 
@@ -136,10 +137,11 @@ Options:
                    older version of it: ask before copying the source commits
                    that would catch it up or adding its base version (default),
                    do it, or skip the commit. Answering no to the prompt leaves
-                   the commit to the merge. The filters still apply. With --new=ask or
-                   --new=skip, --new decides whether a missing path may be
-                   created; --missing still handles an existing file that is
-                   behind the source
+                   the commit to the merge. The filters still apply, and a
+                   commit replayed to catch an existing path up only contributes
+                   that path. With --new=ask or --new=skip, --new decides whether
+                   a missing path may be created; --missing still handles an
+                   existing file that is behind the source
       --history=base|full
                    what to do when a needed path was introduced before the
                    copy's base (default: base). base adds the path's content
@@ -1684,6 +1686,7 @@ class Copy:
             if not candidate:
                 continue
             self.collect_changes(candidate)
+            self.only_path_changes(candidate, path)
             if self.opts.new == "skip":
                 kept: list[Change] = []
                 for change in self.changes[candidate]:
@@ -1713,6 +1716,29 @@ class Copy:
         if removed:
             self.changes[sha] = kept
         return removed
+
+    def only_path_changes(self, sha: str, path: str) -> None:
+        """Keep just the changes a catch-up replay needs for one path.
+
+        A commit replayed to catch a path up may also add, rename, or delete
+        other paths. Copying those would create files without a --new
+        question, so the replay contributes only the change to the path it was
+        selected for. A rename away becomes a deletion and a rename in becomes
+        an addition, so neither side drags the other path along.
+        """
+        kept: list[Change] = []
+        for change in self.changes[sha]:
+            if change.kind == "R":
+                if change.src == path:
+                    kept.append(Change("D", path))
+                elif change.dst == path:
+                    kept.append(Change("A", path))
+            elif change.kind == "C":
+                if change.dst == path:
+                    kept.append(Change("A", path))
+            elif change.src == path:
+                kept.append(change)
+        self.changes[sha] = kept
 
     def apply_with_deps(self, sha: str, depth: int) -> int:
         """Apply one commit, pulling in any commits its pre-images need."""
@@ -2002,6 +2028,16 @@ class Copy:
                     f"so {path} cannot catch up"
                 )
                 return True
+            # The preview filtered an earlier copy of this list; refresh it so
+            # a nested catch-up cannot leave the wrong path's changes here.
+            self.collect_changes(candidate)
+            self.only_path_changes(candidate, path)
+            if self.opts.new == "skip":
+                self.changes[candidate] = [
+                    change
+                    for change in self.changes[candidate]
+                    if change.kind not in ("A", "R", "C")
+                ]
             self.attempted.add(candidate)
             status = self.apply_with_deps(candidate, depth + 1)
             if status == 1:

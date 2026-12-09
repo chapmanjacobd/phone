@@ -758,6 +758,37 @@ case $out in
     *) fail "catchup-include did not print the catch-up diff: $out" ;;
 esac
 
+# A commit replayed only to catch a file up contributes just that file. Its
+# other paths must not arrive without a --new question.
+printf 'n1\n' >"$src/narrow"
+git -C "$src" add narrow
+git -C "$src" commit -qm 'add narrow'
+printf 'n2\n' >"$src/narrow"
+printf 'stray\n' >"$src/stray"
+git -C "$src" add narrow stray
+git -C "$src" commit -qm 'narrow v2 with stray'
+printf 'n3\n' >"$src/narrow"
+git -C "$src" commit -qam 'narrow v3'
+narrow_v3=$(git -C "$src" rev-parse HEAD)
+new_dst_file narrow-replay narrow n1
+if ! out=$(printf 'y\n' | git copy --new=ask "$narrow_v3" \
+    "$root/narrow-replay" 2>&1); then
+    fail "narrow-replay failed: $out"
+fi
+[ ! -e "$root/narrow-replay/stray" ] ||
+    fail 'narrow-replay copied a path only the replayed commit touched'
+[ "$(cat "$root/narrow-replay/narrow")" = n3 ] ||
+    fail 'narrow-replay did not catch narrow up'
+want='base
+add narrow
+narrow v2 with stray
+narrow v3'
+[ "$(subjects "$root/narrow-replay")" = "$want" ] ||
+    fail "narrow-replay subjects: $(subjects "$root/narrow-replay")"
+case $out in
+    *'A stray'*) fail 'narrow-replay previewed the unrelated path' ;;
+esac
+
 # A missing file with intermediate changes is caught up through them, not just
 # created at its first version.
 new_dst absent-chain
