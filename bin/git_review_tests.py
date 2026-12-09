@@ -6,9 +6,11 @@ from __future__ import annotations
 import io
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 
@@ -65,6 +67,60 @@ def pushed_base(repo: GitRepo, tmp_path: Path) -> tuple[Path, str]:
     return remote, base
 
 
+def lines_text(count: int = 20) -> str:
+    """Return numbered lines for line-overlap tests."""
+    return "".join(f"line{number:02d}\n" for number in range(1, count + 1))
+
+
+def replace_line(path: Path, number: int, text: str) -> None:
+    """Replace 1-based line *number* in *path* with *text*."""
+    lines = path.read_text().splitlines(keepends=True)
+    lines[number - 1] = text + "\n"
+    path.write_text("".join(lines))
+
+
+def lines_base(git_repo: GitRepo, tmp_path: Path) -> None:
+    """Push a base commit that already contains the numbered lines."""
+    git_repo.commit_file("lines.txt", lines_text(), "base lines")
+    make_remote(git_repo, tmp_path)
+    git_repo.run_git("push", "-q", "-u", "origin", "main")
+
+
+def lines_repo(
+    git_repo: GitRepo, tmp_path: Path, target_line: int, later_line: int
+) -> None:
+    """Commit a target line change followed by a later line change."""
+    lines_base(git_repo, tmp_path)
+    replace_line(
+        git_repo.file("lines.txt"), target_line, f"line{target_line:02d} target"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
+    replace_line(
+        git_repo.file("lines.txt"), later_line, f"line{later_line:02d} changed"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "later")
+
+
+def assistant_editing_line(
+    number: int, calls: list[str]
+) -> Callable[[str, str, str], int]:
+    """Make the fake assistant replace a numbered line in lines.txt."""
+
+    def fake_assistant(root: str, name: str, prompt: str) -> int:
+        calls.append(name)
+        replace_line(Path(root, "lines.txt"), number, f"line{number:02d} edited")
+        return 0
+
+    return fake_assistant
+
+
+def pending_ref(repo: GitRepo) -> str:
+    """Return any pending assistant refs, for asserting cleanup."""
+    return repo.output("for-each-ref", "--format=%(refname)", "refs/git-review/")
+
+
 def test_unpushed_commits_are_oldest_first(gr, git_repo: GitRepo) -> None:
     """The review order follows the order the commits will be pushed."""
     base = git_repo.commit_file("base.txt", "base\n", "base")
@@ -72,21 +128,6 @@ def test_unpushed_commits_are_oldest_first(gr, git_repo: GitRepo) -> None:
     second = git_repo.commit_file("second.txt", "second\n", "second")
 
     assert gr.unpushed_commits(git_repo.path, base) == [first, second]
-
-
-def test_changed_files_names_every_path_in_a_commit(gr, git_repo: GitRepo) -> None:
-    """A commit's file list covers added and modified paths."""
-    git_repo.commit_file("modified.txt", "one\n", "base")
-    git_repo.file("added.txt").write_text("new\n")
-    git_repo.file("modified.txt").write_text("two\n")
-    git_repo.run_git("add", "--", "added.txt", "modified.txt")
-    git_repo.run_git("commit", "-m", "both")
-    sha = git_repo.rev_parse()
-
-    assert set(gr.changed_files(git_repo.path, sha)) == {
-        "added.txt",
-        "modified.txt",
-    }
 
 
 def test_push_argv_leases_the_observed_remote_tip(gr) -> None:
@@ -278,23 +319,23 @@ def test_i_autosquashes_fixups(
     assert git_repo.output("log", "-1", "--format=%s") == "change the file"
 
 
-def test_edit_targets_the_file_on_screen(
+def test_e_edits_the_whole_commit(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """e passes the displayed path to git edit."""
+    """e edits the displayed commit with git edit."""
     pushed_base(git_repo, tmp_path)
     sha = git_repo.commit_file("file.txt", "one\n", "change the file")
-    calls: list[tuple[str, str | None]] = []
+    calls: list[str] = []
 
-    def fake_edit(root, commit, path=None):
-        calls.append((commit, path))
+    def fake_edit(root, commit):
+        calls.append(commit)
         return 0
 
     monkeypatch.setattr(gr, "edit_commit", fake_edit)
 
-    assert review(gr, monkeypatch, "n\ne\nq\n") == 0
+    assert review(gr, monkeypatch, "e\nq\n") == 0
 
-    assert calls == [(sha, "file.txt")]
+    assert calls == [sha]
 
 
 @pytest.mark.parametrize(
@@ -304,7 +345,7 @@ def test_edit_targets_the_file_on_screen(
         ("c", "copilot"),
     ],
 )
-def test_ai_assistant_receives_the_displayed_commit_context(
+def test_ai_assistant_receives_the_commit_context(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
@@ -312,7 +353,7 @@ def test_ai_assistant_receives_the_displayed_commit_context(
     key: str,
     assistant: str,
 ) -> None:
-    """AI actions identify the displayed commit and selected file."""
+    """AI actions identify the displayed commit and its whole diff."""
     pushed_base(git_repo, tmp_path)
     sha = git_repo.commit_file("file.txt", "one\n", "change the file")
     calls: list[tuple[str, str]] = []
@@ -323,14 +364,14 @@ def test_ai_assistant_receives_the_displayed_commit_context(
 
     monkeypatch.setattr(gr, "run_assistant", fake_assistant)
 
-    assert review(gr, monkeypatch, f"n\n{key}\nq\n") == 0
+    assert review(gr, monkeypatch, f"{key}\nq\n") == 0
 
     assert len(calls) == 1
     name, prompt = calls[0]
     assert name == assistant
     assert sha in prompt
     assert "change the file" in prompt
-    assert "file.txt" in prompt
+    assert "whole commit" in prompt
     assert "Wait for the user" in prompt
     assert "Do not inspect" in prompt
     assert "Leave" in prompt
@@ -526,6 +567,156 @@ def test_A_preserves_unrelated_worktree_changes(
 
     assert git_repo.file("unrelated.txt").read_text() == "keep\n"
     assert "?? unrelated.txt" in git_repo.output("status", "--short")
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_warns_before_starting_when_later_commits_touch_this_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A risky target commit asks before launching the assistant."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert "press o again to start the assistant" in out
+    assert "assistant start cancelled" in out
+    assert calls == []
+    content = git_repo.file("lines.txt").read_text()
+    assert "line02 target" in content
+    assert "line06 changed" in content
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+@pytest.mark.parametrize("key", ["o", "c"])
+def test_ai_assistant_checks_both_times_and_applies_on_yes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+) -> None:
+    """The second key starts the assistant; y then applies its risky edit."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, f"{key}\n{key}\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert f"press {key} again to start the assistant" in out
+    assert "apply the assistant edit anyway? [y/N]" in out
+    content = git_repo.file("lines.txt").read_text()
+    assert "line02 edited" in content
+    assert "line06 changed" in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_discards_the_edit_on_no(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A risky assistant edit is discarded when the user answers no."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\nn\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "apply the assistant edit anyway? [y/N]" in out
+    assert "assistant edit discarded" in out
+    content = git_repo.file("lines.txt").read_text()
+    assert "line15 target" in content
+    assert "line06 changed" in content
+    assert "line02 edited" not in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_applies_the_edit_on_yes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A risky assistant edit is applied when the user answers yes."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\ny\nq\n") == 0
+
+    content = git_repo.file("lines.txt").read_text()
+    assert "line15 target" in content
+    assert "line02 edited" in content
+    assert "line06 changed" in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_confirmed_conflict_restores_the_history(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Confirming a doomed rewrite still restores the original history."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=2)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\no\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "history rewrite conflicted" in out
+    content = git_repo.file("lines.txt").read_text()
+    assert "line02 edited" not in content
+    assert "line02 changed" in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_applies_without_asking_when_lines_are_far_apart(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Distant edits need no confirmation before or after the assistant."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(15, calls))
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" not in out
+    assert "apply the assistant edit anyway" not in out
+    content = git_repo.file("lines.txt").read_text()
+    assert "line15 edited" in content
+    assert "line06 changed" in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
     git_repo.assert_no_transient_state()
 
 

@@ -108,9 +108,12 @@ class GitRepo:
         return self.output("stash", "list").splitlines()
 
     def assert_no_transient_state(self) -> None:
-        """Assert no rebase, stash, or temporary index was left behind."""
+        """Assert no rebase, stash, pending edit, or temporary index was left."""
         assert not self.has_rebase_state()
         assert self.stash_entries() == []
+        assert (
+            self.output("for-each-ref", "--format=%(refname)", "refs/git-review/") == ""
+        )
         assert not (self.git_dir() / "index.lock").exists()
 
 

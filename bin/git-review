@@ -18,11 +18,8 @@ Keys:
     y / a   approve the displayed commit and move to the next
     u       unapprove the displayed commit
     p       push the oldest run of approved commits
-    n       next file diff          N  previous file diff
     ]       next commit             [  previous commit
-    d       whole-commit diff
-    e       edit the displayed file with git edit (whole commit if none shown)
-    E       edit the whole commit with git edit
+    e       edit the displayed commit with git edit
     A       amend the displayed commit into its parent, keeping its message
     o       edit the displayed commit with OpenCode
     c       edit the displayed commit with Copilot
@@ -35,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -44,16 +42,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROG = "git review"
+PENDING_REF = "refs/git-review/pending-assistant"
+HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
+LINE_MARGIN = 4
 
 KEYS = """\
 y / a   approve the displayed commit and move to the next one
 u       unapprove the displayed commit
 p       push the oldest run of approved commits
-n       next file diff             N  previous file diff
 ]       next commit                [  previous commit
-d       whole-commit diff
-e       edit the displayed file with git edit (whole commit when none shown)
-E       edit the whole commit with git edit
+e       edit the displayed commit with git edit
 A       amend the displayed commit into its parent, keeping its message
 o       edit the displayed commit with OpenCode
 c       edit the displayed commit with Copilot
@@ -115,19 +113,65 @@ def is_merge(root, sha):
     return git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^2"]).returncode == 0
 
 
-def changed_files(root, sha):
-    """Return the paths a commit changed, against its first parent for merges."""
-    result = git(
-        root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha]
+def diff_line_ranges(root, old, new):
+    """Return the old-side line ranges each file's hunks touch in *old*..*new*."""
+    result = git(root, ["diff", "--unified=0", "--no-color", "--no-ext-diff", old, new])
+    if result.returncode != 0:
+        return {}
+
+    ranges = {}
+    path = None
+    headers = False
+    for line in result.stdout.splitlines():
+        if line.startswith("diff --git "):
+            headers = True
+            path = None
+        elif headers and line.startswith("--- "):
+            old_path = line[4:]
+            path = None if old_path == "/dev/null" else old_path.removeprefix("a/")
+        elif headers and line.startswith("+++ "):
+            headers = False
+            new_path = line[4:]
+            if path is None and new_path != "/dev/null":
+                path = new_path.removeprefix("b/")
+        elif line.startswith("@@ ") and path is not None:
+            match = HUNK_HEADER.match(line)
+            if not match:
+                continue
+            start = int(match.group(1))
+            count = int(match.group(2)) if match.group(2) is not None else 1
+            ranges.setdefault(path, []).append((start, start + max(count - 1, 0)))
+    return ranges
+
+
+def ranges_overlap(left, right):
+    """Return whether any two line ranges come within the context margin."""
+    return any(
+        left_start - LINE_MARGIN <= right_end and right_start - LINE_MARGIN <= left_end
+        for left_start, left_end in left
+        for right_start, right_end in right
     )
-    files = [path for path in result.stdout.split("\0") if path]
-    if files:
-        return files
-    parent = git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^1"])
-    if parent.returncode != 0:
+
+
+def touching_commits(root, target, changed_from, changed_to):
+    """List commits after *target* touching lines *changed_from*..*changed_to*."""
+    edited = diff_line_ranges(root, changed_from, changed_to)
+    if not edited:
         return []
-    result = git(root, ["diff", "--name-only", "-z", parent.stdout.strip(), sha])
-    return [path for path in result.stdout.split("\0") if path]
+
+    commits = git(root, ["rev-list", "--reverse", f"{target}..HEAD"])
+    touching = []
+    for sha in commits.stdout.split():
+        parent = first_parent(root, sha)
+        if parent is None:
+            continue
+        touched = diff_line_ranges(root, parent, sha)
+        if any(
+            ranges_overlap(edited.get(path, []), ranges)
+            for path, ranges in touched.items()
+        ):
+            touching.append(sha)
+    return touching
 
 
 def commit_subject(root, sha):
@@ -192,29 +236,25 @@ def sequence_editor(root):
     return "vi"
 
 
-def edit_commit(root, sha, path=None):
-    """Run git edit for *sha*, limited to *path* when it is given."""
-    command = ["git", "edit", sha]
-    if path:
-        command.extend(["--", path])
-    return subprocess.call(command, cwd=root)
+def edit_commit(root, sha):
+    """Run git edit for *sha*."""
+    return subprocess.call(["git", "edit", sha], cwd=root)
 
 
-def assistant_prompt(sha, subject, path=None):
+def assistant_prompt(sha, subject):
     """Build the short context and history-editing instructions for an agent."""
-    scope = f"the file {path}" if path else "the whole commit"
     return (
         "You are assisting with an interactive edit in the current Git "
         "repository.\n"
         f"Target commit: {sha} ({subject})\n"
-        f"Scope: {scope}\n\n"
+        "Scope: the whole commit\n\n"
         "This is context for the user's next message. Do not inspect, "
         "modify, commit, rebase, or push anything yet. Wait for the user to "
         "describe the edit they want.\n\n"
-        "After the user gives edit instructions, apply them directly within "
-        f"{scope}. Leave all edits unstaged and uncommitted. Do not commit, "
-        "amend, rebase, or push; git-review will apply the edits to the "
-        "target commit and preserve unrelated changes."
+        "After the user gives edit instructions, apply them directly to the "
+        "whole commit. Leave all edits unstaged and uncommitted. Do not "
+        "commit, amend, rebase, or push; git-review will apply the edits to "
+        "the target commit and preserve unrelated changes."
     )
 
 
@@ -321,13 +361,37 @@ def replace_target(root, target, amended):
     raise ReviewError("history rewrite conflicted; the original history was restored")
 
 
-def apply_assistant_edit(root, assistant, target, path, prompt):
-    """Apply an assistant's uncommitted edits to *target*."""
+def hold_pending(root, sha):
+    """Keep a collected assistant commit reachable until the user decides."""
+    result = git(root, ["update-ref", PENDING_REF, sha])
+    if result.returncode != 0:
+        raise ReviewError(
+            result.stderr.strip() or "could not hold the assistant commit"
+        )
+
+
+def clear_pending(root):
+    """Drop the collected assistant commit reference."""
+    git(root, ["update-ref", "-d", PENDING_REF])
+
+
+def rewrite_commit(root, target, amended):
+    """Replace *target* with *amended*, preserving uncommitted worktree changes."""
+    stash_sha = None
+    try:
+        stash_sha = stash_worktree(root)
+        replace_target(root, target, amended)
+    finally:
+        if stash_sha:
+            restore_stash(root, stash_sha)
+
+
+def collect_assistant_edit(root, assistant, target, prompt):
+    """Build an amended commit from an assistant's uncommitted edits."""
     stash_sha = None
     worktree = None
     worktree_added = False
     assistant_result = 0
-    amended = None
     try:
         stash_sha = stash_worktree(root)
         worktree = tempfile.mkdtemp(prefix="git-review-assistant-")
@@ -351,10 +415,7 @@ def apply_assistant_edit(root, assistant, target, path, prompt):
                     result.stderr.strip() or "could not normalize assistant changes"
                 )
 
-            add_args = ["add", "--all"]
-            if path:
-                add_args.extend(["--", path])
-            result = git(worktree, add_args)
+            result = git(worktree, ["add", "--all"])
             if result.returncode != 0:
                 raise ReviewError(
                     result.stderr.strip() or "could not stage assistant changes"
@@ -362,7 +423,7 @@ def apply_assistant_edit(root, assistant, target, path, prompt):
 
             result = git(worktree, ["diff", "--cached", "--quiet", target])
             if result.returncode == 0:
-                return assistant_result, False
+                return assistant_result, None, False
             if result.returncode > 1:
                 raise ReviewError("could not inspect assistant changes")
 
@@ -374,14 +435,14 @@ def apply_assistant_edit(root, assistant, target, path, prompt):
             amended = resolve_commit(worktree, "HEAD")
             if not amended:
                 raise ReviewError("could not resolve the amended target commit")
+            hold_pending(root, amended)
         finally:
             cleanup_worktree = worktree
             worktree = None
             if worktree_added:
                 remove_worktree(root, cleanup_worktree)
 
-        replace_target(root, target, amended)
-        return assistant_result, True
+        return assistant_result, amended, True
     finally:
         if worktree and worktree_added:
             remove_worktree(root, worktree)
@@ -708,6 +769,25 @@ def resolve_target(root, base_arg, remote_arg, branch_arg, force):
     return Target(base, remote, branch, remote_sha, force)
 
 
+@dataclass
+class PendingStart:
+    """An assistant start waiting for confirmation of risky later commits."""
+
+    key: str
+    assistant: str
+    touching: list[str]
+
+
+@dataclass
+class PendingEdit:
+    """A collected assistant edit waiting for a yes/no rewrite confirmation."""
+
+    target: str
+    amended: str
+    approved_subjects: set[str]
+    touching: list[str]
+
+
 class Reviewer:
     """The keys and state of one review session."""
 
@@ -720,21 +800,15 @@ class Reviewer:
         self.review_base = target.base
         self.commits = unpushed_commits(root, self.review_base)
         self.index = 0
-        self.file_index = None
-        self.files = []
         self.pushed = 0
         self.approved = set()
+        self.pending_start = None
+        self.pending_edit = None
         self._subjects = {}
 
     @property
     def current(self):
         return self.commits[self.index]
-
-    @property
-    def display_path(self):
-        if self.file_index is None or not self.files:
-            return None
-        return self.files[self.file_index]
 
     def subject(self, sha):
         """Return a commit subject, cached for the current history."""
@@ -756,9 +830,6 @@ class Reviewer:
 
     def draw(self):
         sha = self.current
-        self.files = changed_files(self.root, sha)
-        if self.file_index is not None and self.file_index >= len(self.files):
-            self.file_index = None
         subject = self.subject(sha)
         approved = "  " + self.style.good("approved") if sha in self.approved else ""
 
@@ -768,30 +839,43 @@ class Reviewer:
             f"{self.style.bold(f'commit {self.pushed + self.index + 1}/{total}')}  "
             f"{short_sha(sha)}  {subject}{approved}"
         )
-        if self.file_index is not None and self.files:
-            path = self.files[self.file_index]
-            listing = f"file {self.file_index + 1}/{len(self.files)}: {path}"
-        elif self.files:
-            listing = f"files ({len(self.files)}): " + ", ".join(self.files)
-        else:
-            listing = "no files changed"
-        if len(listing) > terminal_width():
-            listing = listing[: terminal_width() - 1] + "…"
-        print(self.style.dim(listing))
-
-        args = ["show", "--stat", "--patch", "--find-renames", sha]
-        if self.display_path:
-            args.extend(["--", self.display_path])
-        show_diff(self.root, args, self.use_pager)
+        show_diff(
+            self.root,
+            ["show", "--stat", "--patch", "--find-renames", sha],
+            self.use_pager,
+        )
 
     def prompt(self):
-        if self.file_index is not None and self.files:
-            path = self.files[self.file_index]
-            scope = f"file {self.file_index + 1}/{len(self.files)}: {path}"
-        elif self.files:
-            scope = f"whole commit ({len(self.files)} file(s))"
-        else:
-            scope = "whole commit"
+        if self.pending_start is not None:
+            pending = self.pending_start
+            commits = ", ".join(
+                f"{short_sha(sha)} {self.subject(sha)}" for sha in pending.touching
+            )
+            return (
+                "\n"
+                + self.style.marker(
+                    f"later commits touch this commit's lines: {commits}"
+                )
+                + "\n"
+                + self.style.dim(
+                    f"press {pending.key} again to start the assistant anyway; "
+                    "any other key cancels"
+                )
+                + "\n > "
+            )
+        if self.pending_edit is not None:
+            pending = self.pending_edit
+            commits = ", ".join(
+                f"{short_sha(sha)} {self.subject(sha)}" for sha in pending.touching
+            )
+            return (
+                "\n"
+                + self.style.marker(f"later commits touch the same lines: {commits}")
+                + "\n"
+                + self.style.dim("apply the assistant edit anyway? [y/N]")
+                + "\n > "
+            )
+
         approved = "approved" if self.current in self.approved else "not approved"
         prefix = self.approved_prefix()
         if prefix:
@@ -800,47 +884,18 @@ class Reviewer:
             queue = "push blocked: oldest commit not approved"
         else:
             queue = "nothing approved"
-        parts = [
-            self.style.dim(scope),
-            self.style.marker(approved),
-            self.style.dim(queue),
-        ]
+        parts = [self.style.marker(approved), self.style.dim(queue)]
         return (
             "\n"
             + "  ·  ".join(parts)
             + "\n"
             + self.style.dim(
                 "y/a approve   u unapprove   p push approved   i rebase   "
-                "e edit   A amend   o OpenCode   c Copilot   n/N file   "
-                "[ ] commit   ? help   q quit"
+                "e edit   A amend   o OpenCode   c Copilot   [ ] commit   "
+                "? help   q quit"
             )
             + "\n > "
         )
-
-    def next_file(self):
-        if not self.files:
-            self.notice("this commit changes no files")
-            return False
-        if self.file_index is None:
-            self.file_index = 0
-        elif self.file_index + 1 < len(self.files):
-            self.file_index += 1
-        else:
-            self.notice("last file in this commit")
-            return False
-        return True
-
-    def previous_file(self):
-        if not self.files:
-            self.notice("this commit changes no files")
-            return False
-        if self.file_index is None:
-            self.file_index = len(self.files) - 1
-        elif self.file_index > 0:
-            self.file_index -= 1
-        else:
-            self.file_index = None
-        return True
 
     def push_commit(self, sha, count):
         """Push *sha*, which carries the oldest *count* approved commits."""
@@ -921,7 +976,6 @@ class Reviewer:
             self.index = min(max(old_index - count, 0), len(self.commits) - 1)
         else:
             self.index = 0
-        self.file_index = None
         self.pushed += count
         return True
 
@@ -935,7 +989,6 @@ class Reviewer:
             self.notice(f"approved {short_sha(sha)}: {self.subject(sha)}")
         if self.index + 1 < len(self.commits):
             self.index += 1
-            self.file_index = None
         else:
             self.notice("last commit; p pushes the approved run")
         return True
@@ -950,39 +1003,77 @@ class Reviewer:
             self.notice("this commit is not approved")
         return True
 
-    def edit_current(self, whole_commit):
+    def edit_current(self):
+        """Edit the displayed commit with git edit."""
         approved_subjects = {self.subject(sha) for sha in self.approved}
-        path = None if whole_commit else self.display_path
-        result = edit_commit(self.root, self.current, path)
+        result = edit_commit(self.root, self.current)
         if result != 0:
             self.notice(f"git edit exited with status {result}")
         self.refresh()
         self.reconcile_approvals(approved_subjects)
         return True
 
-    def assist_current(self, assistant):
-        """Ask an assistant for edits, then apply them to the displayed commit."""
+    def assist_current(self, assistant, key):
+        """Warn before starting when later commits touch the target's lines."""
+        sha = self.current
+        parent = first_parent(self.root, sha)
+        if parent is not None:
+            touching = touching_commits(self.root, sha, parent, sha)
+            if touching:
+                self.pending_start = PendingStart(key, assistant, touching)
+                return True
+        self.start_assistant(assistant)
+        return True
+
+    def start_assistant(self, assistant):
+        """Run the assistant, then apply or confirm its collected edit."""
         sha = self.current
         approved_subjects = {self.subject(commit) for commit in self.approved}
-        prompt = assistant_prompt(sha, self.subject(sha), self.display_path)
+        prompt = assistant_prompt(sha, self.subject(sha))
         try:
-            result, changed = apply_assistant_edit(
-                self.root,
-                assistant,
-                sha,
-                self.display_path,
-                prompt,
+            result, amended, changed = collect_assistant_edit(
+                self.root, assistant, sha, prompt
             )
         except (OSError, ReviewError) as exc:
+            clear_pending(self.root)
             self.notice(str(exc))
-        else:
-            if result != 0:
-                self.notice(f"{assistant} exited with status {result}")
-            if not changed:
-                self.notice("assistant made no changes")
-        self.refresh()
-        self.reconcile_approvals(approved_subjects)
+            return True
+
+        if result != 0:
+            self.notice(f"{assistant} exited with status {result}")
+        if not changed:
+            self.notice("assistant made no changes")
+            return True
+
+        touching = touching_commits(self.root, sha, sha, amended)
+        pending = PendingEdit(sha, amended, approved_subjects, touching)
+        if touching:
+            self.pending_edit = pending
+            return True
+
+        self.finish_assistant_edit(pending)
         return True
+
+    def finish_assistant_edit(self, pending):
+        """Rewrite the history after the user has seen any conflict warning."""
+        try:
+            rewrite_commit(self.root, pending.target, pending.amended)
+        except (OSError, ReviewError) as exc:
+            self.notice(str(exc))
+            return True
+        finally:
+            clear_pending(self.root)
+        self.refresh()
+        self.reconcile_approvals(pending.approved_subjects)
+        self.notice(
+            f"updated {short_sha(pending.amended)}: {self.subject(pending.amended)}"
+        )
+        return True
+
+    def cancel_pending(self):
+        """Drop a collected assistant edit without rewriting the history."""
+        self.pending_edit = None
+        clear_pending(self.root)
 
     def amend_current(self):
         """Fold the displayed commit into its parent, keeping the parent's message."""
@@ -1067,7 +1158,6 @@ class Reviewer:
             self.refresh()
             self.reconcile_approvals(set(state.get("result", [])))
             self.index = 0
-            self.file_index = None
             queued = sum(1 for sha in self.commits if sha in self.approved)
             self.notice(f"history rewritten; {queued} approved commit(s) queued")
             return True
@@ -1088,8 +1178,6 @@ class Reviewer:
         self.commits = unpushed_commits(self.root, self.review_base)
         if self.index >= len(self.commits):
             self.index = max(len(self.commits) - 1, 0)
-        self.file_index = None
-        self.files = []
 
     def run(self):
         redraw = True
@@ -1101,28 +1189,46 @@ class Reviewer:
                 prompt = "\n > "
             key = read_key(prompt)
 
+            if self.pending_start is not None:
+                pending = self.pending_start
+                if key == pending.key:
+                    self.pending_start = None
+                    self.start_assistant(pending.assistant)
+                    redraw = True
+                    continue
+                self.pending_start = None
+                self.notice("assistant start cancelled")
+
+            if self.pending_edit is not None:
+                pending = self.pending_edit
+                self.pending_edit = None
+                if key in ("y", "Y"):
+                    self.finish_assistant_edit(pending)
+                    redraw = True
+                    continue
+                clear_pending(self.root)
+                self.notice("assistant edit discarded")
+                if key is None or key == "q":
+                    break
+                redraw = True
+                continue
+
             if key is None or key == "q":
                 break
 
             redraw = True
 
-            if key in ("n", ""):
-                redraw = self.next_file()
-            elif key == "N":
-                redraw = self.previous_file()
-            elif key == "d":
-                self.file_index = None
+            if key == "":
+                pass
             elif key == "]":
                 if self.index + 1 < len(self.commits):
                     self.index += 1
-                    self.file_index = None
                 else:
                     self.notice("last commit")
                     redraw = False
             elif key == "[":
                 if self.index > 0:
                     self.index -= 1
-                    self.file_index = None
                 else:
                     self.notice("first commit in the remaining history")
                     redraw = False
@@ -1133,15 +1239,13 @@ class Reviewer:
             elif key == "p":
                 redraw = self.push_approved()
             elif key == "e":
-                redraw = self.edit_current(whole_commit=False)
-            elif key == "E":
-                redraw = self.edit_current(whole_commit=True)
+                redraw = self.edit_current()
             elif key == "A":
                 redraw = self.amend_current()
             elif key == "o":
-                redraw = self.assist_current("opencode")
+                redraw = self.assist_current("opencode", "o")
             elif key == "c":
-                redraw = self.assist_current("copilot")
+                redraw = self.assist_current("copilot", "c")
             elif key == "i":
                 if not self.interactive():
                     return 1
@@ -1152,6 +1256,10 @@ class Reviewer:
                 self.notice(f"unknown key: {key!r}")
                 redraw = False
 
+        if self.pending_start is not None:
+            self.pending_start = None
+        if self.pending_edit is not None:
+            self.cancel_pending()
         left = len(unpushed_commits(self.root, self.review_base))
         if self.pushed:
             verb = "would push" if self.dry_run else "pushed"
