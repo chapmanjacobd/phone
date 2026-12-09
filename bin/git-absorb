@@ -16,7 +16,7 @@ endpoint's tree:
 
 With SOURCE newer than TARGET, this is the ``git commit --amend --no-edit``
 direction: TARGET's message and author are kept and SOURCE's tree is amended
-into it.
+into it. ``git amend`` is a shortcut for folding a commit into its parent.
 
 ``git absorb BASE..TIP`` squashes the git range after BASE through TIP into a
 single commit on top of BASE, keeping TIP's message, author, and tree. BASE is
@@ -315,9 +315,14 @@ def ref_exists(ref: str) -> bool:
     return result.returncode == 0
 
 
-def backup_branch_name(source_sha: str, *, now: float | None = None) -> str:
+def backup_branch_name(
+    source_sha: str,
+    *,
+    prefix: str = BACKUP_PREFIX,
+    now: float | None = None,
+) -> str:
     """Return an unused backup branch name for *source_sha*."""
-    base = f"{BACKUP_PREFIX}-{abbrev(source_sha)}"
+    base = f"{prefix}-{abbrev(source_sha)}"
     if not ref_exists(f"refs/heads/{base}"):
         return base
 
@@ -541,7 +546,7 @@ def rollback_ref(old_head: str, new_head: str) -> None:
     git(["update-ref", "-m", ROLLBACK_MESSAGE, "HEAD", old_head, new_head])
 
 
-def apply_plan(plan: RewritePlan) -> str:
+def apply_plan(plan: RewritePlan, *, reflog_prefix: str = PROG) -> str:
     """Create the new commits, move HEAD, and return the new tip."""
     collapse = plan.collapse
     new_sha = create_collapsed_commit(
@@ -561,7 +566,7 @@ def apply_plan(plan: RewritePlan) -> str:
             [
                 "update-ref",
                 "-m",
-                f"git absorb: rewrite through {collapse.newer.short}",
+                f"{reflog_prefix}: rewrite through {collapse.newer.short}",
                 "HEAD",
                 new_head,
                 plan.head,
