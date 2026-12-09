@@ -312,16 +312,34 @@ def test_no_backup_skips_the_backup_branch(amend, git_repo, capsys) -> None:
     assert "none (--no-backup)" in capsys.readouterr().out
 
 
+def test_single_elided_commit_skips_confirmation(
+    amend, git_repo, monkeypatch, capsys
+) -> None:
+    """Folding one commit needs no prompt, even without a terminal."""
+    git_repo.commit_file("a.txt", "a\n", "parent")
+    git_repo.commit_file("b.txt", "b\n", "child")
+    old_head = git_repo.rev_parse()
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+
+    assert amend.main([]) == 0
+
+    assert git_repo.rev_parse() != old_head
+    out = capsys.readouterr().out
+    assert "Created" in out
+    assert "Undo: git reset --soft" in out
+
+
 def test_declining_confirmation_exits_zero(
     amend, git_repo, monkeypatch, capsys
 ) -> None:
     """Answering no leaves history alone and exits successfully."""
-    git_repo.commit_file("a.txt", "a\n", "parent")
-    git_repo.commit_file("b.txt", "b\n", "child")
+    git_repo.commit_file("a.txt", "a\n", "base")
+    git_repo.commit_file("b.txt", "b\n", "parent")
+    git_repo.commit_file("c.txt", "c\n", "child")
     old_head = git_repo.rev_parse()
     monkeypatch.setattr(sys, "stdin", _Terminal("n\n"))
 
-    assert amend.main([]) == 0
+    assert amend.main(["HEAD^^"]) == 0
 
     assert git_repo.rev_parse() == old_head
     assert "Aborted" in capsys.readouterr().out
@@ -330,13 +348,14 @@ def test_declining_confirmation_exits_zero(
 def test_confirmation_is_required_without_a_terminal(
     amend, git_repo, monkeypatch, capsys
 ) -> None:
-    """A non-interactive stdin cannot silently rewrite history."""
-    git_repo.commit_file("a.txt", "a\n", "parent")
-    git_repo.commit_file("b.txt", "b\n", "child")
+    """A non-interactive stdin cannot silently rewrite a multi-commit range."""
+    git_repo.commit_file("a.txt", "a\n", "base")
+    git_repo.commit_file("b.txt", "b\n", "parent")
+    git_repo.commit_file("c.txt", "c\n", "child")
     old_head = git_repo.rev_parse()
     monkeypatch.setattr(sys, "stdin", io.StringIO())
 
-    assert amend.main([]) == 1
+    assert amend.main(["HEAD^^"]) == 1
 
     assert git_repo.rev_parse() == old_head
     assert "terminal" in capsys.readouterr().err

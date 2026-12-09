@@ -558,12 +558,29 @@ def test_dry_run_is_allowed_on_a_dirty_worktree(
     assert backup_refs(repo) == []
 
 
+def test_single_elided_commit_skips_confirmation(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Folding one commit needs no prompt, even without a terminal."""
+    commit(repo, "base")
+    source = commit(repo, "middle")
+    target = commit(repo, "target")
+
+    assert ga.main([source, target]) == 0
+
+    assert rev_parse(repo, "HEAD") != target
+    out = capsys.readouterr().out
+    assert "Created" in out
+    assert "Undo: git reset --soft" in out
+
+
 def test_declining_confirmation_exits_zero(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Answering no is a no-op, not a failure."""
     commit(repo, "base")
     source = commit(repo, "middle")
+    commit(repo, "between")
     target = commit(repo, "target")
     monkeypatch.setattr(sys, "stdin", _Terminal("n\n"))
 
@@ -575,9 +592,10 @@ def test_declining_confirmation_exits_zero(
 def test_confirmation_required_without_a_terminal(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Without --yes and without a terminal the rewrite is refused."""
+    """Without --yes and without a terminal a multi-commit rewrite is refused."""
     commit(repo, "base")
     source = commit(repo, "middle")
+    commit(repo, "between")
     target = commit(repo, "target")
 
     assert ga.main([source, target]) == 1

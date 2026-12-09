@@ -116,6 +116,11 @@ class Collapse:
     between: tuple[Commit, ...]
     range_label: str | None
 
+    @property
+    def single_elided(self) -> bool:
+        """Return whether the rewrite folds away exactly one commit."""
+        return not self.between
+
 
 @dataclass(frozen=True)
 class RewritePlan:
@@ -914,7 +919,9 @@ def rewrite(
         print("Dry run; no changes made.")
         return 0
 
-    if not yes and not confirm():
+    # A lone folded commit is the common amend; show the result instead of
+    # asking, matching how uncommit reports its before and after.
+    if not yes and not plan.collapse.single_elided and not confirm():
         print("Aborted; nothing changed.")
         return 0
 
