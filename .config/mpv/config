@@ -31,7 +31,7 @@ ytdl-raw-options-append='abort-on-error='
 ytdl-raw-options-append='sub-lang=en,en.*,write-sub='
 
 #vo=gpu
-#hwdec=auto-copy
+hwdec=vaapi
 video-sync=display-resample
 hr-seek=absolute
 
