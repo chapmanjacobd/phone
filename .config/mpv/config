@@ -1,5 +1,17 @@
 script-opts=''
-script-opts-append=excerpt-no-pause-on-file-loaded=1
+script-opts-append=osc-title=${filename}
+script-opts-append=autocrop-auto=no
+script-opts-append=osc-windowcontrols=no
+script-opts-append=osc-scalewindowed=1.4
+script-opts-append=osc-scalefullscreen=1.4
+script-opts-append=osc-vidscale=no
+script-opts-append=osc-layout=bottombar
+script-opts-append=osc-seekbarstyle=bar
+
+ontop=yes
+keepaspect
+autofit=30%x24%
+cursor-autohide=550
 quiet=yes
 
 volume=100
@@ -64,6 +76,7 @@ sub-border-size=4
 replaygain=track
 af=scaletempo2
 audio-channels=2
+profile-restore=copy-equal
 
 [video finished]
 profile-cond=eof_reached
