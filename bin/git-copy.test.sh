@@ -579,6 +579,30 @@ case $out in
     *) fail "missing-base did not report the synthetic add: $out" ;;
 esac
 
+# A path in a subdirectory is added the same way, which takes a tree for each
+# directory above it.
+mkdir -p "$src/conf/nested"
+printf 'nested v1\n' >"$src/conf/nested/settings"
+git -C "$src" add conf
+git -C "$src" commit -qm 'add nested settings'
+nested_add=$(git -C "$src" rev-parse HEAD)
+printf 'nested v2\n' >"$src/conf/nested/settings"
+git -C "$src" commit -qam 'update nested settings'
+nested_update=$(git -C "$src" rev-parse HEAD)
+
+new_dst nested-base
+nested_add_short=$(git -C "$src" show -s --format=%h "$nested_add")
+if ! out=$(git copy --missing=include "$nested_update" "$root/nested-base" 2>&1); then
+    fail "nested-base failed: $out"
+fi
+want="base
+git copy: add conf/nested/settings as of $nested_add_short
+update nested settings"
+[ "$(subjects "$root/nested-base")" = "$want" ] ||
+    fail "nested-base subjects: $(subjects "$root/nested-base")"
+[ "$(cat "$root/nested-base/conf/nested/settings")" = 'nested v2' ] ||
+    fail 'nested-base did not update conf/nested/settings'
+
 # The dry run names the synthetic base instead of an ancestor to copy.
 new_dst base-preview
 out=$(git copy -n --missing=include "$dep_update" "$root/base-preview")

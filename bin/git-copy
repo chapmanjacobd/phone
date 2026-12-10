@@ -1318,6 +1318,36 @@ class Copy:
                     blobs.append(blob)
         self.import_blobs(blobs)
 
+    def tree_with_entry(self, mode: str, obj: str, path: str) -> str | None:
+        """Write a tree holding only path, creating the trees above it."""
+        with tempfile.TemporaryDirectory(dir=self.patch_dir) as tmp:
+            env = dict(
+                os.environ,
+                GIT_INDEX_FILE=os.path.abspath(os.path.join(tmp, "index")),
+            )
+            added = git(
+                "-C",
+                self.destination,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"{mode},{obj},{path}",
+                env=env,
+                stderr=subprocess.DEVNULL,
+            )
+            if added.returncode != 0:
+                return None
+            written = git(
+                "-C",
+                self.destination,
+                "write-tree",
+                env=env,
+                stderr=subprocess.DEVNULL,
+            )
+            if written.returncode != 0:
+                return None
+            return (written.stdout or "").rstrip("\n")
+
     def make_synthetic_patch(self, base: str, path: str, out_path: str) -> bool:
         """Write a patch that adds path at its version in base.
 
@@ -1335,16 +1365,9 @@ class Copy:
         mode, obj_type, obj = fields.split()
         if obj_type == "blob":
             self.import_blobs([obj])
-        tree_proc = git(
-            "-C",
-            self.destination,
-            "mktree",
-            "-z",
-            input=f"{mode} {obj_type} {obj}\t{path}\0",
-        )
-        if tree_proc.returncode != 0:
+        tree = self.tree_with_entry(mode, obj, path)
+        if tree is None:
             return False
-        tree = (tree_proc.stdout or "").rstrip("\n")
         subject = f"git copy: add {path} as of {short_sha(base)}"
         commit_proc = git(
             "-C", self.destination, "commit-tree", tree, "-m", subject
@@ -1403,8 +1426,8 @@ class Copy:
         os.close(fd)
         if not self.make_synthetic_patch(base, path, patch):
             note(
-                f"git copy: cannot read {path} at {short_sha(base)} "
-                "to add it synthetically"
+                f"git copy: cannot build a synthetic add of {path} "
+                f"at {short_sha(base)}"
             )
             return False
         with open(patch, "rb") as patch_file:
