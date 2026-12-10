@@ -335,6 +335,18 @@ case $out in
     *) fail "dry-run output: $out" ;;
 esac
 
+# A deletion of a path the destination never had needs no pre-image: the
+# apply drops the deletion, so the plan must not call the path missing.
+new_dst delete-preview
+out=$(git copy -n -v "$doomed_remove" "$root/delete-preview")
+case $out in
+    *'D doomed'*) ;;
+    *) fail "delete-preview lacks the deletion: $out" ;;
+esac
+case $out in
+    *'Missing from destination'*) fail "delete-preview calls the deletion missing: $out" ;;
+esac
+
 # The verbose preview lists the files each commit changes.
 new_dst preview
 out=$(git copy -n -v "$mixed" "$root/preview")

@@ -11,7 +11,8 @@
 # The last argument before -- is the destination; the arguments before it name
 # commits in the current repository, and the paths after -- limit what is
 # copied from them. Commits are replayed with git am, so they get new hashes
-# but keep their authors, messages, and dates. Merge commits are refused. A
+# but keep their authors, messages, and dates. A named merge commit is
+# refused, and a range copies only its non-merge commits. A
 # commit that would add nothing because it is already applied or empty is
 # dropped unless --keep-empty is given. A commit outside the selected paths is
 # always dropped. With --existing-only, changes that add a file or rename one
@@ -531,7 +532,11 @@ class Copy:
     # -- partial-copy bookkeeping -----------------------------------------
 
     def compute_state_sig(self) -> str:
-        """Identify the copy kind the saved answers belong to."""
+        """Identify the copy kind the saved answers belong to.
+
+        The selected commits are deliberately left out: a saved answer is
+        about a path, so a resumed copy may add commits without losing one.
+        """
         parts: list[bytes] = [b"v2\0"]
         parts.append(git_out("rev-parse", "--absolute-git-dir").encode() + b"\0")
         for path in self.opts.paths:
@@ -1213,7 +1218,8 @@ class Copy:
                     result = src
                     line = f"A {src}"
                 elif kind == "D":
-                    need = src
+                    # A deletion needs no pre-image: the apply drops it when
+                    # the destination no longer has the path.
                     line = f"D {src}"
                 else:
                     need = result = src
@@ -1228,7 +1234,7 @@ class Copy:
                 if result:
                     have.add(result)
                 if kind in ("D", "R"):
-                    have.discard(need)
+                    have.discard(src)
 
                 changed.append(line)
                 all_paths.append(src)
@@ -1312,20 +1318,37 @@ class Copy:
         sys.exit(status)
 
     def import_blobs(self, blobs: list[str]) -> None:
-        """Copy objects from the source repository into the destination."""
+        """Copy objects from the source repository into the destination.
+
+        The pack is streamed from one process into the other, so a large
+        binary file is never held in memory twice.
+        """
         if not blobs:
             return
-        packed = subprocess.run(
+        pack = subprocess.Popen(
             ["git", "pack-objects", "--stdout", "-q"],
-            input=("\n".join(blobs) + "\n").encode(),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            check=True,
-        ).stdout
-        subprocess.run(
-            ["git", "-C", self.destination, "unpack-objects", "-q"],
-            input=packed,
-            check=True,
         )
+        unpack = subprocess.Popen(
+            ["git", "-C", self.destination, "unpack-objects", "-q"],
+            stdin=pack.stdout,
+        )
+        if pack.stdout is not None:
+            pack.stdout.close()
+        if pack.stdin is not None:
+            try:
+                pack.stdin.write(("\n".join(blobs) + "\n").encode())
+            except BrokenPipeError:
+                pass
+            finally:
+                pack.stdin.close()
+        unpack_status = unpack.wait()
+        pack_status = pack.wait()
+        if pack_status != 0 or unpack_status != 0:
+            raise subprocess.CalledProcessError(
+                pack_status or unpack_status, "git copy: cannot copy objects"
+            )
 
     def import_preimage_blobs(self, patches: list[str]) -> None:
         """Copy the source pre-image blobs into the destination.
@@ -1404,7 +1427,13 @@ class Copy:
             return False
         subject = f"git copy: add {path} as of {short_sha(base)}"
         commit_proc = git(
-            "-C", self.destination, "commit-tree", tree, "-m", subject
+            "-C",
+            self.destination,
+            "commit-tree",
+            tree,
+            "-m",
+            subject,
+            "--no-gpg-sign",
         )
         if commit_proc.returncode != 0:
             return False
@@ -1516,7 +1545,7 @@ class Copy:
             == 0
         )
 
-    def drop_satisfied_deletions(self, sha: str) -> bool:
+    def drop_satisfied_deletions(self, sha: str) -> None:
         """Drop deletions of paths the destination already lacks."""
         kept: list[Change] = []
         removed = False
@@ -1527,7 +1556,6 @@ class Copy:
             kept.append(change)
         if removed:
             self.changes[sha] = kept
-        return removed
 
     def change_supplies(self, sha: str, path: str) -> bool:
         for change in self.changes[sha]:
