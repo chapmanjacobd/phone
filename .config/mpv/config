@@ -23,6 +23,14 @@ ytdl-raw-options-append='sub-lang=en,en.*,write-sub='
 video-sync=display-resample
 hr-seek=absolute
 
+# VAAPI decoding can blank out at speeds other than 1x. Decode in software
+# while the speed is off 1x, then restore VAAPI when back at normal speed.
+[speed-not-1x]
+profile-desc=Software decoding while playback speed is not 1x
+profile-cond=math.abs(speed - 1) > 0.001
+profile-restore=copy-equal
+hwdec=no
+
 osd-font="Noto Sans"
 osd-font-size=40
 osd-color="#ffffff"
