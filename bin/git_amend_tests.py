@@ -228,6 +228,54 @@ def test_dirty_worktree_is_refused(amend, git_repo, capsys) -> None:
     assert "worktree" in capsys.readouterr().err
 
 
+def test_staged_changes_are_amended_into_head(amend, git_repo) -> None:
+    """A bare amend folds staged changes into HEAD and keeps its message."""
+    git_repo.commit_file("a.txt", "a\n", "parent")
+    git_repo.commit_file("b.txt", "b\n", "child")
+    expected = metadata(git_repo, "HEAD")
+    git_repo.file("b.txt").write_text("staged\n")
+    git_repo.run_git("add", "b.txt")
+
+    assert amend.main([]) == 0
+
+    assert subjects(git_repo) == ["parent", "child"]
+    assert git_repo.file("b.txt").read_text() == "staged\n"
+    assert metadata(git_repo, "HEAD") == expected
+    assert git_repo.output("status", "--short") == ""
+
+
+def test_staged_amend_leaves_unstaged_changes_alone(amend, git_repo) -> None:
+    """Only the index joins HEAD; a dirty file stays in the worktree."""
+    git_repo.commit_file("a.txt", "a\n", "parent")
+    git_repo.commit_file("b.txt", "b\n", "child")
+    git_repo.file("b.txt").write_text("staged\n")
+    git_repo.run_git("add", "b.txt")
+    git_repo.file("b.txt").write_text("unstaged\n")
+
+    assert amend.main([]) == 0
+
+    assert git_repo.output("show", "HEAD:b.txt") == "staged"
+    assert git_repo.file("b.txt").read_text() == "unstaged\n"
+    assert git_repo.output("diff", "--cached", "--name-only") == ""
+    assert git_repo.output("diff", "--name-only") == "b.txt"
+
+
+def test_staged_changes_with_an_explicit_target_are_refused(
+    amend, git_repo, capsys
+) -> None:
+    """The staged shortcut applies only to the default HEAD into HEAD^ amend."""
+    parent = git_repo.commit_file("a.txt", "a\n", "parent")
+    git_repo.commit_file("b.txt", "b\n", "child")
+    old_head = git_repo.rev_parse()
+    git_repo.file("b.txt").write_text("staged\n")
+    git_repo.run_git("add", "b.txt")
+
+    assert amend.main([parent, "--yes"]) == 1
+
+    assert git_repo.rev_parse() == old_head
+    assert "worktree" in capsys.readouterr().err
+
+
 def test_untracked_files_do_not_block(amend, git_repo) -> None:
     """Untracked files survive the rewrite."""
     git_repo.commit_file("a.txt", "a\n", "parent")

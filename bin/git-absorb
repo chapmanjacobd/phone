@@ -374,6 +374,28 @@ def ensure_repo() -> None:
         raise AbsorbError("not inside a Git worktree")
 
 
+OPERATION_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+)
+
+
+def in_progress_operation() -> str | None:
+    """Return the marker of an unfinished merge, pick, or rebase, if any."""
+    result = git(["rev-parse", "--git-dir"], check=False)
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+
+    git_dir = Path(result.stdout.strip())
+    for marker in OPERATION_MARKERS:
+        if (git_dir / marker).exists():
+            return marker
+    return None
+
+
 def ensure_clean() -> None:
     """Fail if tracked files have staged or unstaged changes."""
     status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
@@ -382,18 +404,40 @@ def ensure_clean() -> None:
             "worktree has staged or unstaged changes; commit or stash them first"
         )
 
-    git_dir = Path(git(["rev-parse", "--git-dir"]).stdout.strip())
-    for marker in (
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-    ):
-        if (git_dir / marker).exists():
-            raise AbsorbError(
-                f"{marker} is in progress; finish it before rewriting history"
-            )
+    marker = in_progress_operation()
+    if marker is not None:
+        raise AbsorbError(
+            f"{marker} is in progress; finish it before rewriting history"
+        )
+
+
+def has_staged_changes() -> bool:
+    """Return whether the index differs from HEAD."""
+    result = git(["diff", "--cached", "--quiet"], check=False)
+    return result.returncode == 1
+
+
+def should_amend_staged(
+    frontend: Frontend,
+    first: str | None,
+    second: str | None,
+    *,
+    dry_run: bool,
+) -> bool:
+    """Return whether staged changes should be folded into HEAD with a plain amend."""
+    if dry_run or not frontend.amend or first is not None or second is not None:
+        return False
+    if in_progress_operation() is not None:
+        return False
+    return has_staged_changes()
+
+
+def amend_staged() -> int:
+    """Commit the index into HEAD with ``git commit --amend --no-edit``."""
+    result = git(["commit", "--amend", "--no-edit"])
+    sys.stdout.write(result.stdout)
+    print("Undo: git reset --soft HEAD@{1}")
+    return 0
 
 
 def build_parser(frontend: Frontend = ABSORB) -> argparse.ArgumentParser:
@@ -910,6 +954,9 @@ def rewrite(
     frontend: Frontend = ABSORB,
 ) -> int:
     """Perform the requested rewrite."""
+    if should_amend_staged(frontend, first, second, dry_run=dry_run):
+        return amend_staged()
+
     plan = build_plan(first, second, no_backup=no_backup, frontend=frontend)
     if not dry_run:
         ensure_clean()

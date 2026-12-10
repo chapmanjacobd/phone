@@ -18,6 +18,11 @@ created unless ``--no-backup``.
 This is the same engine as ``git absorb``, with the positionals swapped and
 the source defaulting to HEAD. Undo with ``git amend-undo`` or the printed
 backup branch.
+
+With no arguments and staged changes in the index, ``git amend`` instead runs
+``git commit --amend --no-edit``: the staged changes join HEAD and HEAD's
+message is kept. Unstaged-only changes and explicit targets still refuse a
+dirty worktree.
 """
 
 from __future__ import annotations
