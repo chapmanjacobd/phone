@@ -959,3 +959,4 @@ abbr -a -- gwm worktree.merge
 abbr -a -- rebase git rebase -i --autosquash
 abbr -a -- grp git review
 abbr -a -- amend git amend
+abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
