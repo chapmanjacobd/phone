@@ -141,8 +141,9 @@ with `fsync` and an atomic rename, and each read-modify-write holds a sidecar
 migrated on load. A state file written by a newer helper version is refused
 rather than overwritten.
 
-The append-only `screen-off-drain.jsonl` and `errors.jsonl` files are not rotated; remove them manually if they grow too
-large. `notif clear` compacts the notification database after deleting rows.
+The append-only `errors.jsonl` file is not rotated; remove it manually if it
+grows too large. `notif clear` compacts the notification database after deleting
+rows.
 
 ## Tests
 
@@ -160,7 +161,7 @@ profiles set `Hide In Notification` (`flags` 11) and tasks set `Show In
 Notification` to false. That covers the nightly imports, battery checks,
 morning restore and brightness resets, ADB stay awake, Sunrise Google Home,
 Tailscale on boot, the tailnet watchdog, the every-3-days reboot, the
-schedule reconcile profiles and task, and the screen-off drain work.
+schedule reconcile profiles and task.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
@@ -418,8 +419,9 @@ name.
 
 Tasker can toggle Airplane Mode with `WRITE_SECURE_SETTINGS`, which
 `.github/setup-tasker.sh` grants. It may also use Shizuku or ADB Wi-Fi when one
-is available. Shizuku is still started for the screen-off drain. If the airplane action fails, check the
-`WRITE_SECURE_SETTINGS` grant first, then restart Shizuku.
+is available. Shizuku is still started for the rish-based helpers. If the
+airplane action fails, check the `WRITE_SECURE_SETTINGS` grant first, then
+restart Shizuku.
 
 ## Silent and DND timer
 
@@ -623,46 +625,13 @@ Trigger the check without waiting for the morning window:
 adb shell am broadcast -a com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST
 ```
 
-## Screen-off battery drain
+## Shizuku
 
-The tracked config contains:
-
-- Profile `Screen-off Drain` (every 15 minutes)
-- Profile `Screen-off Drain Arm` (Display Off event)
-- Profile `Screen-off Drain Test` (manual intent trigger)
-- Task `Screen-off Drain Poll` (runs the helper and posts a notification)
-- Task `Screen-off Drain Arm` (runs the poll on Display Off)
-- Task `Screen-off Drain Test` (dry run)
-
-HyperOS and Android already keep per-UID power estimates in batterystats.
-`dumpsys batterystats --usage` exposes them by state, including an
-`(on battery, screen off/doze)` line for each UID. The helper reads that line,
-which is the same estimate the battery settings page shows, instead of adding
-another CPU sampler.
-
-When the display turns off, the arm profile records a baseline. The 15-minute
-check skips the helper while the screen is on, then waits until the baseline is
-at least 30 minutes old before comparing the current estimates with it. Third-party apps that added at least 5 mAh are
-force-stopped, highest first, at most three per check. The baseline then moves
-forward, so the next check only sees new drain, and the notification reports
-the interval that delta covers, for example `12.4 mAh in 31m`. Android can
-defer the 15-minute tick in deep doze; the helper uses the real screen-off
-duration from `dumpsys power`, so it acts at the next wake instead of
-restarting the wait. If a build does not expose per-state estimates, the poll
-prints an `error` line and stops nothing. The same fail-closed rule applies when
-`dumpsys battery` has no charger flags or `dumpsys audio` has no player state;
-a partial read is reported instead of being treated as unplugged or media-free.
-The task clears `%stdout` before the plugin action so a quiet poll does not post
-a literal `%stdout` notification.
-
-`am force-stop` needs Shizuku and `rish`
-just like the airplane-mode action. `.github/setup-tasker.sh` adds Shizuku,
-Termux, and Tasker to the Doze whitelist. If the Shizuku connection fails, the
-helper skips the slow `rish` retry for 30 minutes and posts at most one `error`
-notification per hour. `python3 tasker/screen_off_drain.py reset` clears that
-backoff as well as the current window, so the next poll retries immediately
-after you start Shizuku. Termux itself must be authorized in Shizuku. If `rish`
-reports that the connection was blocked, open Shizuku and re-authorize Termux.
+Several helpers need `rish`: `restore.py` for the bootstrap restore,
+`apk.select` for per-app AppOps, and `reboot-if-due` for the every-3-days
+reboot. `.github/setup-tasker.sh` adds Shizuku, Termux, and Tasker to the Doze
+whitelist. Termux itself must be authorized in Shizuku. If `rish` reports that
+the connection was blocked, open Shizuku and re-authorize Termux.
 
 Shizuku 13.6 removed the old `start.sh` helper. The starter is now
 `libshizuku.so` inside the installed APK. `.github/setup-tasker.sh` copies it to
@@ -678,55 +647,6 @@ computer`. On Android 13+ with Shizuku 13.6+, enable `Start on boot` and pair
 wireless debugging on a trusted Wi-Fi network; Shizuku then restarts itself
 after a reboot without a computer. Without ADB or that trusted-WLAN pairing,
 nothing on the phone can start it, because the start itself needs ADB privilege.
-
-Termux (including the Termux:API, Tasker, Boot, Widget, and X11 packages),
-Tasker, Shizuku, BasicSync, Tailscale, and the system clock are allowlisted by
-default. Any app with an active media or call player is also skipped, so music
-and podcasts keep playing. System apps are never considered because only `pm
-list packages -3` packages are mapped. A force-stopped messaging app stops
-receiving notifications until it is opened again; add it to the allowlist if
-that matters. Add any third-party alarm or reminder app too.
-
-The state file is
-`/data/data/com.termux/files/home/.local/state/tasker/screen-off-drain.json`.
-The Tasker action runs `.shortcuts/tasks/screen-off-drain.sh`, which defaults
-to the repo at `$HOME`. Set `SCREEN_OFF_DRAIN_REPO` if the checkout lives
-somewhere else.
-
-Inspect the current ranking and manage the allowlist from the phone:
-
-```sh
-python3 tasker/screen_off_drain.py ranking
-python3 tasker/screen_off_drain.py status
-python3 tasker/screen_off_drain.py allow com.example.app
-python3 tasker/screen_off_drain.py unallow com.example.app
-python3 tasker/screen_off_drain.py reset
-python3 tasker/screen_off_drain.py history 20
-```
-
-Every executed check appends one JSON line to
-`~/.local/state/tasker/screen-off-drain.jsonl`, and collector failures are
-logged too. A record carries the timestamp, the events that were printed, the
-screen-off duration, the interval between checks, and whether it was a dry
-run. Its `apps` list names every third-party app in the sample with the
-screen-off estimate, the delta since the previous check, whether the app was
-protected, and the action taken. Actions are `killed`, `would-kill`,
-`kill-failed`, `deferred` (above the threshold but past `--max-kills`),
-`below-threshold`, `protected` (allowlisted or playing media), and `new` (no
-previous sample yet). `history` prints the raw JSONL records so you can tell
-whether the helper is actually finding and stopping anything.
-
-Use `poll --dry-run --force` to see what would be stopped without stopping
-anything. `--force` skips the timing guards and is refused without `--dry-run`;
-when no baseline exists it reports the phone's cumulative estimate and labels
-it `cumulative`. Tune `--min-mah`, `--min-idle`, `--min-window`, and
-`--max-kills` on the `poll` action in `Screen-off Drain Poll`.
-
-Trigger the dry run without waiting for a screen-off window:
-
-```sh
-adb shell am broadcast -a com.chapmanjacobd.phone.SCREEN_OFF_DRAIN_TEST
-```
 
 ## Notification archive
 
@@ -1020,7 +940,7 @@ task can restore the 80% cap but cannot replay the full charge. Move
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
   it grants Tasker's restricted permissions, installs the `Tasker Settings`
   helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
-  starts Shizuku for the screen-off drain, applies the notification
+  starts Shizuku for the rish-based helpers, applies the notification
   screen-wake settings, disables the cached app freezer, and imports the
   tracked project or adds missing profiles and tasks. The add-missing path
   runs over SSH because it reads the Termux-private backup; without SSH the

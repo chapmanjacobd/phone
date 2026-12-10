@@ -990,110 +990,6 @@ def test_termux_executables_are_absolute() -> None:
     )
 
 
-def test_screen_off_drain_profiles_and_tasks() -> None:
-    root = _tracked_root()
-    profiles = _by_name(root, "Profile")
-    tasks = _by_name(root, "Task")
-
-    check = profiles["Screen-off Drain"]
-    window = check.find("Time")
-    assert window is not None
-    assert (
-        window.findtext("fh"),
-        window.findtext("fm"),
-        window.findtext("rep"),
-        window.findtext("repval"),
-        window.findtext("th"),
-        window.findtext("tm"),
-    ) == ("0", "0", "2", "15", "23", "59")
-    assert check.findtext("flags") == "11"
-
-    arm = profiles["Screen-off Drain Arm"]
-    assert arm.findtext("Event/code") == "210"
-    assert arm.findtext("mid0") == "84"
-    arm_task = tasks["Screen-off Drain Arm"]
-    perform = arm_task.find("Action")
-    assert perform is not None
-    assert perform.findtext("code") == "130"
-    assert perform.findtext("Str[@sr='arg0']") == "Screen-off Drain Poll"
-
-    test_profile = profiles["Screen-off Drain Test"]
-    assert (
-        test_profile.findtext("Event/Str[@sr='arg0']")
-        == "com.chapmanjacobd.phone.SCREEN_OFF_DRAIN_TEST"
-    )
-
-    poll = tasks["Screen-off Drain Poll"]
-    assert poll.findtext("showinnot") == "false"
-    termux = next(
-        action
-        for action in poll.findall("Action")
-        if action.findtext("code") == "1256900802"
-    )
-    vals = termux.find("Bundle/Vals")
-    assert vals is not None
-    assert vals.findtext("com.termux.execute.arguments") == "poll --min-mah 5"
-    assert vals.findtext("com.termux.tasker.extra.EXECUTABLE") == (
-        "/data/data/com.termux/files/home/.shortcuts/tasks/screen-off-drain.sh"
-    )
-    assert vals.findtext("com.termux.tasker.extra.WAIT_FOR_RESULT") == "true"
-    timeout = termux.find("Int[@sr='arg3']")
-    assert timeout is not None
-    assert timeout.get("val") == "60"
-    screen_off = termux.find("ConditionList/Condition")
-    assert screen_off is not None
-    assert screen_off.findtext("lhs") == "%SCREEN"
-    assert screen_off.findtext("op") == "0"
-    assert screen_off.findtext("rhs") == "off"
-
-    notify = next(
-        action
-        for action in poll.findall("Action")
-        if action.findtext("code") == "523"
-    )
-    assert notify.findtext("Str[@sr='arg0']") == "Screen-off drain"
-    assert notify.findtext("Str[@sr='arg1']") == "%stdout"
-    assert notify.find("ConditionList/Condition/lhs").text == "%SCREEN"
-    notify_condition = next(
-        action
-        for action in poll.findall("Action")
-        if action.findtext("code") == "37"
-    ).find("ConditionList/Condition")
-    assert notify_condition is not None
-    assert notify_condition.findtext("op") == "4"
-    assert notify_condition.findtext("rhs") == r"^(?!\%stdout$)\S"
-
-    test_task = tasks["Screen-off Drain Test"]
-    test_vals = next(
-        action
-        for action in test_task.findall("Action")
-        if action.findtext("code") == "1256900802"
-    ).find("Bundle/Vals")
-    assert test_vals is not None
-    assert test_vals.findtext("com.termux.execute.arguments") == (
-        "poll --dry-run --force --min-mah 5"
-    )
-    test_condition = next(
-        action
-        for action in test_task.findall("Action")
-        if action.findtext("code") == "37"
-    ).find("ConditionList/Condition")
-    assert test_condition is not None
-    assert test_condition.findtext("op") == "4"
-    assert test_condition.findtext("rhs") == r"^(?!\%stdout$)\S"
-
-    project = root.find("Project[@sr='proj0']")
-    assert project is not None
-    assert {"82", "83", "84"} <= set(project.findtext("pids", "").split(","))
-    assert {"82", "83", "84"} <= set(project.findtext("tids", "").split(","))
-
-
-def test_screen_off_drain_helper_is_tracked() -> None:
-    helper = _REPO / ".shortcuts" / "tasks" / "screen-off-drain.sh"
-    assert helper.is_file()
-    assert helper.stat().st_mode & 0o111
-
-
 def test_adb_stay_awake_profiles_and_tasks() -> None:
     root = _tracked_root()
     profiles = _by_name(root, "Profile")
@@ -1971,7 +1867,6 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
             ("Battery Protection Check", "Battery Protection Cap"),
         ),
         ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
-        ("Screen-off Drain", ("Screen-off Drain Poll",)),
         ("Schedule Reconcile Tick", ("Schedule Reconcile",)),
         ("Reboot Every 3 Days", ("Reboot If Due",)),
         ("Tailnet Watchdog", ("Tailnet Watchdog Check",)),

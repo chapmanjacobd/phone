@@ -103,17 +103,16 @@ adb shell settings put system power_center_wakeup_notification 0
 # tasker/README.md#cached-app-freezer.
 adb shell settings put global cached_apps_freezer disabled
 
-# The screen-off drain helper runs from Termux and needs Shizuku, and both it
-# and Tasker are stopped from running when Android puts them in Doze. Termux
-# addons share the Termux UID, so one entry covers Termux, Termux:API, and
-# Termux:Tasker.
+# The Termux helpers run through rish and must not be stopped when Android puts
+# them in Doze. Termux addons share the Termux UID, so one entry covers Termux,
+# Termux:API, and Termux:Tasker.
 for package in com.termux "$tasker_package"; do
     adb shell dumpsys deviceidle whitelist +"$package" >/dev/null 2>&1 || true
 done
 
-# Shizuku is used by the Termux helpers for screen-off drain. Tasker's Airplane
-# Mode action can use WRITE_SECURE_SETTINGS, but Tasker also treats Shizuku as
-# a fallback.
+# Shizuku is used by the rish-based Termux helpers (restore, apk.select, and
+# reboot-if-due). Tasker's Airplane Mode action can use WRITE_SECURE_SETTINGS,
+# but Tasker also treats Shizuku as a fallback.
 if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
     # Keep Shizuku reachable from Termux. Without the whitelist entry rish can
     # wait for a timeout before reporting that the connection was blocked.
@@ -146,7 +145,7 @@ if adb shell pm list packages moe.shizuku.privileged.api | grep -q .; then
             >/dev/null 2>&1 || true
         if adb shell test -x "$shizuku_starter"; then
             adb shell "$shizuku_starter" >/dev/null 2>&1 ||
-                echo "Shizuku did not start; the drain helper may fail" >&2
+                echo "Shizuku did not start; rish-based helpers may fail" >&2
         else
             echo "Shizuku is installed but not running; open the app and run the start command it shows" >&2
         fi
