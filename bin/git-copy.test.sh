@@ -197,6 +197,27 @@ check_status 1 git copy "$c1" "$root/no-ancestor" -- bin
 [ "$(git -C "$root/no-ancestor" rev-parse HEAD)" = "$head_before" ] ||
     fail 'no-ancestor copied an ancestor that touches bin'
 
+# Paths that git quotes in --name-status, such as non-ASCII names and names
+# with a tab, are still copied. A quoted name used as a pathspec matches
+# nothing, which used to drop the whole commit.
+accented=$(printf 'caf\303\251.txt')
+tabbed=$(printf 'tab\tname.txt')
+printf 'accented\n' >"$src/$accented"
+printf 'tabbed\n' >"$src/$tabbed"
+git -C "$src" add "$accented" "$tabbed"
+git -C "$src" commit -qm 'add quoted names'
+quoted_names=$(git -C "$src" rev-parse HEAD)
+new_dst quoted-names
+check_status 0 git copy "$quoted_names" "$root/quoted-names"
+[ "$(cat "$root/quoted-names/$accented")" = accented ] ||
+    fail 'quoted-names did not copy the non-ASCII path'
+[ "$(cat "$root/quoted-names/$tabbed")" = tabbed ] ||
+    fail 'quoted-names did not copy the path with a tab'
+want='base
+add quoted names'
+[ "$(subjects "$root/quoted-names")" = "$want" ] ||
+    fail "quoted-names subjects: $(subjects "$root/quoted-names")"
+
 # --existing-only applies changes to files the destination already has and
 # ignores the paths a commit adds.
 new_dst_file existing-only existing before

@@ -184,6 +184,39 @@ class Change:
     dst: str = ""
 
 
+def parse_name_status(output: str) -> list[Change]:
+    """Parse the NUL-terminated status and path fields of --name-status -z."""
+    fields = output.split("\0")
+    changes: list[Change] = []
+    index = 0
+    while index < len(fields):
+        status = fields[index]
+        index += 1
+        if not status:
+            continue
+        kind = status[0]
+        if kind in ("R", "C"):
+            if index + 1 >= len(fields):
+                break
+            changes.append(Change(kind, fields[index], fields[index + 1]))
+            index += 2
+        else:
+            if index >= len(fields):
+                break
+            changes.append(Change(kind, fields[index]))
+            index += 1
+    return changes
+
+
+def decode_state_path(field: str) -> str:
+    """Read a path the state file saved as JSON, tolerating an older raw line."""
+    try:
+        value = json.loads(field)
+    except ValueError:
+        return field
+    return value if isinstance(value, str) else field
+
+
 @dataclass
 class Options:
     dry_run: bool = False
@@ -221,17 +254,20 @@ def git(
     *args: str,
     input: str | None = None,
     capture: bool = True,
-    check: bool = False,
     env: dict[str, str] | None = None,
     stderr: int | None = None,
     stdout: int | None = None,
+    literal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
+    """Run git. With literal, pathspec arguments are taken as file names."""
+    if literal:
+        env = dict(os.environ if env is None else env, GIT_LITERAL_PATHSPECS="1")
     return subprocess.run(
         ["git", *args],
         input=input,
+        check=False,
         stdout=stdout if stdout is not None else (subprocess.PIPE if capture else None),
         stderr=stderr,
-        check=check,
         env=env,
         text=True,
         encoding="utf-8",
@@ -239,9 +275,9 @@ def git(
     )
 
 
-def git_out(*args: str) -> str:
+def git_out(*args: str, literal: bool = False) -> str:
     """Run git and return stdout the way $(...) would: without trailing newlines."""
-    return (git(*args).stdout or "").rstrip("\n")
+    return (git(*args, literal=literal).stdout or "").rstrip("\n")
 
 
 def short_desc(sha: str) -> str:
@@ -496,7 +532,7 @@ class Copy:
 
     def compute_state_sig(self) -> str:
         """Identify the copy kind the saved answers belong to."""
-        parts: list[bytes] = [b"v1\0"]
+        parts: list[bytes] = [b"v2\0"]
         parts.append(git_out("rev-parse", "--absolute-git-dir").encode() + b"\0")
         for path in self.opts.paths:
             parts.append(b"p" + path.encode() + b"\0")
@@ -544,7 +580,7 @@ class Copy:
                 continue
             parts = line.split("\t")
             tag = parts[0]
-            key = parts[1] if len(parts) > 1 else ""
+            key = decode_state_path(parts[1]) if len(parts) > 1 else ""
             value = parts[2] if len(parts) > 2 else ""
             interactive = parts[3] if len(parts) > 3 else ""
             if tag == "new":
@@ -571,13 +607,15 @@ class Copy:
                 for path in self.decision_order:
                     if path not in self.new_decision:
                         continue
-                    state.write(f"new\t{path}\t{self.new_decision[path]}\t1\n")
+                    state.write(
+                        f"new\t{json.dumps(path)}\t{self.new_decision[path]}\t1\n"
+                    )
                 for path, value in self.new_decision.items():
                     if path in self.decision_interactive:
                         continue
-                    state.write(f"new\t{path}\t{value}\t0\n")
+                    state.write(f"new\t{json.dumps(path)}\t{value}\t0\n")
                 for path in self.new_source:
-                    state.write(f"source\t{path}\n")
+                    state.write(f"source\t{json.dumps(path)}\n")
                 state.writelines(
                     f"commit\t{sha}\t{dst}\n" for sha, dst in self.applied_dest.items()
                 )
@@ -731,27 +769,16 @@ class Copy:
 
     def collect_changes(self, sha: str) -> None:
         """Record the changes a commit makes, after the pathspec and filter."""
-        args = ["show", "--name-status", "--format=", "-M", sha]
+        self.changes[sha] = self.read_changes(sha)
+
+    def read_changes(self, sha: str) -> list[Change]:
+        """The changes a commit makes, after the pathspec and filter."""
+        args = ["show", "--name-status", "-z", "--format=", "-M", sha]
         if self.opts.diff_filter:
             args.append(f"--diff-filter={self.opts.diff_filter}")
         if self.opts.paths:
             args += ["--", *self.opts.paths]
-        records: list[Change] = []
-        for line in git_out(*args).splitlines():
-            if not line:
-                continue
-            parts = line.split("\t")
-            status = parts[0]
-            if not status:
-                continue
-            records.append(
-                Change(
-                    status[0],
-                    parts[1] if len(parts) > 1 else "",
-                    parts[2] if len(parts) > 2 else "",
-                )
-            )
-        self.changes[sha] = records
+        return parse_name_status(git_out(*args))
 
     def filter_allows(self, kind: str) -> bool:
         """Whether --diff-filter would keep a change of this kind."""
@@ -928,20 +955,23 @@ class Copy:
         finally:
             shutil.rmtree(preview_dir, ignore_errors=True)
 
-    def snapshot_dest_paths(self) -> None:
-        """The file set the copy starts from, before any commit is applied."""
-        self.filter_have = set()
+    def dest_paths(self) -> set[str]:
+        """The paths in the destination's HEAD."""
         if (
             git(
                 "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
             ).returncode
-            == 0
+            != 0
         ):
-            for path in git_out(
-                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
-            ).splitlines():
-                if path:
-                    self.filter_have.add(path)
+            return set()
+        out = git_out(
+            "-C", self.destination, "ls-tree", "-r", "-z", "--name-only", "HEAD"
+        )
+        return {path for path in out.split("\0") if path}
+
+    def snapshot_dest_paths(self) -> None:
+        """The file set the copy starts from, before any commit is applied."""
+        self.filter_have = self.dest_paths()
 
     def filter_new_changes(self, sha: str) -> None:
         """Keep changes to paths the destination has; ask about the rest.
@@ -1049,17 +1079,21 @@ class Copy:
                 )
 
     def provider_supplies(self, sha: str, need: str) -> bool:
-        out = git_out("show", "--name-status", "--format=", "-M", sha, "--", need)
-        for line in out.splitlines():
-            parts = line.split("\t")
-            if not parts or not parts[0]:
-                continue
-            kind = parts[0][0]
-            src = parts[1] if len(parts) > 1 else ""
-            dst = parts[2] if len(parts) > 2 else ""
-            if kind == "A" and src == need:
+        out = git_out(
+            "show",
+            "--name-status",
+            "-z",
+            "--format=",
+            "-M",
+            sha,
+            "--",
+            need,
+            literal=True,
+        )
+        for change in parse_name_status(out):
+            if change.kind == "A" and change.src == need:
                 return True
-            if kind in ("R", "C") and dst == need:
+            if change.kind in ("R", "C") and change.dst == need:
                 return True
         return False
 
@@ -1079,6 +1113,7 @@ class Copy:
             consumer,
             "--",
             need,
+            literal=True,
         )
         for sha in out.splitlines():
             if sha and self.provider_supplies(sha, need):
@@ -1143,18 +1178,7 @@ class Copy:
         for index, sha in enumerate(self.patched):
             commit_index[sha] = index
 
-        have: set[str] = set()
-        if (
-            git(
-                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
-            ).returncode
-            == 0
-        ):
-            for path in git_out(
-                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
-            ).splitlines():
-                if path:
-                    have.add(path)
+        have = self.dest_paths()
 
         if len(self.patched) == 1:
             say(f"Would copy 1 commit to {self.destination}:")
@@ -1355,7 +1379,7 @@ class Copy:
         modes, symlinks, and binary content are handled by git itself without
         writing objects into the source repository.
         """
-        out = git_out("ls-tree", "-z", base, "--", path)
+        out = git_out("ls-tree", "-z", base, "--", path, literal=True)
         records = [record for record in out.split("\0") if record]
         if not records:
             return False
@@ -1645,7 +1669,15 @@ class Copy:
         self, consumer: str, path: str, blob: str, *extra: str
     ) -> str | None:
         """The newest commit in the given history that has blob at path."""
-        out = git_out("log", "--full-history", "--format=%H", *extra, "--", path)
+        out = git_out(
+            "log",
+            "--full-history",
+            "--format=%H",
+            *extra,
+            "--",
+            path,
+            literal=True,
+        )
         for sha in out.splitlines():
             if not sha:
                 continue
@@ -1670,6 +1702,7 @@ class Copy:
             f"{consumer}^",
             "--",
             path,
+            literal=True,
         )
         if proc.returncode != 0:
             return
@@ -1684,18 +1717,7 @@ class Copy:
 
     def preview_gap_commits(self, consumer: str, path: str, basis: str) -> None:
         """Print the commits that would carry a path from basis to consumer^."""
-        preview_have: set[str] = set()
-        if (
-            git(
-                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
-            ).returncode
-            == 0
-        ):
-            for existing in git_out(
-                "-C", self.destination, "ls-tree", "-r", "--name-only", "HEAD"
-            ).splitlines():
-                if existing:
-                    preview_have.add(existing)
+        preview_have = self.dest_paths()
 
         out = git_out(
             "rev-list",
@@ -1704,6 +1726,7 @@ class Copy:
             f"{basis}..{consumer}^",
             "--",
             path,
+            literal=True,
         )
         for candidate in out.splitlines():
             if not candidate:
@@ -2041,6 +2064,7 @@ class Copy:
             f"{basis}..{consumer}^",
             "--",
             path,
+            literal=True,
         )
         for candidate in out.splitlines():
             if not candidate:
