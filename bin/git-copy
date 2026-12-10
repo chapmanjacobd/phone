@@ -1508,8 +1508,8 @@ class Copy:
                 return True
         return False
 
-    def print_changes(self, sha: str) -> None:
-        for change in self.changes[sha]:
+    def print_changes(self, changes: list[Change]) -> None:
+        for change in changes:
             if change.kind in ("R", "C"):
                 note(f"    {change.kind} {change.src} -> {change.dst}")
             else:
@@ -1718,6 +1718,7 @@ class Copy:
     def preview_gap_commits(self, consumer: str, path: str, basis: str) -> None:
         """Print the commits that would carry a path from basis to consumer^."""
         preview_have = self.dest_paths()
+        in_copy = set(self.patched)
 
         out = git_out(
             "rev-list",
@@ -1731,25 +1732,35 @@ class Copy:
         for candidate in out.splitlines():
             if not candidate:
                 continue
-            self.collect_changes(candidate)
-            self.only_path_changes(candidate, path)
-            if self.opts.new == "skip":
-                kept: list[Change] = []
-                for change in self.changes[candidate]:
-                    if change.kind in ("A", "R", "C"):
-                        continue
-                    if change.kind == "D":
-                        if change.src in preview_have:
-                            kept.append(change)
-                            preview_have.discard(change.src)
-                    elif change.src in preview_have:
-                        kept.append(change)
-                self.changes[candidate] = kept
+            if candidate in in_copy:
+                # The copy applies the whole commit, so its planned changes
+                # are what it will contribute to this path.
+                changes = self.changes.get(candidate, [])
+            else:
+                changes = self.narrow_changes(self.read_changes(candidate), path)
+                if self.opts.new == "skip":
+                    changes = self.keep_existing_changes(changes, preview_have)
             note(f"  {short_desc(candidate)}")
-            if not self.changes[candidate]:
+            if not changes:
                 note("    (nothing under the current filters)")
             else:
-                self.print_changes(candidate)
+                self.print_changes(changes)
+
+    def keep_existing_changes(
+        self, changes: list[Change], have: set[str]
+    ) -> list[Change]:
+        """The changes to paths the destination already has, as --new=skip keeps."""
+        kept: list[Change] = []
+        for change in changes:
+            if change.kind in ("A", "R", "C"):
+                continue
+            if change.kind == "D":
+                if change.src in have:
+                    kept.append(change)
+                    have.discard(change.src)
+            elif change.src in have:
+                kept.append(change)
+        return kept
 
     def drop_path_change(self, sha: str, path: str) -> bool:
         kept: list[Change] = []
@@ -1763,7 +1774,7 @@ class Copy:
             self.changes[sha] = kept
         return removed
 
-    def only_path_changes(self, sha: str, path: str) -> None:
+    def narrow_changes(self, changes: list[Change], path: str) -> list[Change]:
         """Keep just the changes a catch-up replay needs for one path.
 
         A commit replayed to catch a path up may also add, rename, or delete
@@ -1773,7 +1784,7 @@ class Copy:
         an addition, so neither side drags the other path along.
         """
         kept: list[Change] = []
-        for change in self.changes[sha]:
+        for change in changes:
             if change.kind == "R":
                 if change.src == path:
                     kept.append(Change("D", path))
@@ -1784,7 +1795,7 @@ class Copy:
                     kept.append(Change("A", path))
             elif change.src == path:
                 kept.append(change)
-        self.changes[sha] = kept
+        return kept
 
     def apply_with_deps(self, sha: str, depth: int) -> int:
         """Apply one commit, pulling in any commits its pre-images need."""
@@ -1937,7 +1948,7 @@ class Copy:
             if not self.changes[provider]:
                 note("    (nothing under the current filters)")
             else:
-                self.print_changes(provider)
+                self.print_changes(self.changes[provider])
 
             if not self.change_supplies(provider, path):
                 if self.opts.new == "skip":
@@ -2057,6 +2068,7 @@ class Copy:
             note(f"git copy: leaving {path} to the merge")
             return True
 
+        in_copy = set(self.patched)
         out = git_out(
             "rev-list",
             "--reverse",
@@ -2075,16 +2087,21 @@ class Copy:
                     f"so {path} cannot catch up"
                 )
                 return True
-            # The preview filtered an earlier copy of this list; refresh it so
-            # a nested catch-up cannot leave the wrong path's changes here.
-            self.collect_changes(candidate)
-            self.only_path_changes(candidate, path)
-            if self.opts.new == "skip":
-                self.changes[candidate] = [
-                    change
-                    for change in self.changes[candidate]
-                    if change.kind not in ("A", "R", "C")
-                ]
+            if candidate not in in_copy:
+                # Only the changes to this path may arrive from a commit that
+                # is replayed just to catch it up.
+                self.changes[candidate] = self.narrow_changes(
+                    self.read_changes(candidate), path
+                )
+                if self.opts.new == "skip":
+                    self.changes[candidate] = [
+                        change
+                        for change in self.changes[candidate]
+                        if change.kind not in ("A", "R", "C")
+                    ]
+            # A commit that is part of the copy keeps the changes the plan
+            # gave it. Replaying a narrowed copy of it would lose the rest of
+            # the commit, because the main loop then finds it already applied.
             self.attempted.add(candidate)
             status = self.apply_with_deps(candidate, depth + 1)
             if status == 1:

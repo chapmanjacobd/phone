@@ -887,6 +887,51 @@ want=$(printf 'one\ntwo\nthree\nfour\nfive\nsix')
 [ "$(cat "$root/catchup-strict/catchup")" = "$want" ] ||
     fail 'catchup-strict changed the file'
 
+# A commit named after a descendant is replayed to catch a path up with the
+# changes the plan gave it, so the rest of that commit is not lost.
+printf 'v1\n' >"$src/late-f"
+printf 'h0\n' >"$src/late-h"
+git -C "$src" add late-f late-h
+git -C "$src" commit -qm 'add late files'
+printf 'v2\n' >"$src/late-f"
+printf 'h1\n' >"$src/late-h"
+git -C "$src" commit -qam 'late parent'
+late_parent=$(git -C "$src" rev-parse HEAD)
+printf 'v3\n' >"$src/late-f"
+git -C "$src" commit -qam 'late child'
+late_child=$(git -C "$src" rev-parse HEAD)
+new_dst late-catch-up
+printf 'v1\n' >"$root/late-catch-up/late-f"
+printf 'h0\n' >"$root/late-catch-up/late-h"
+git -C "$root/late-catch-up" add late-f late-h
+git -C "$root/late-catch-up" commit -qm 'add late files'
+check_status 0 git copy --missing=include "$late_child" "$late_parent" \
+    "$root/late-catch-up"
+want='base
+add late files
+late parent
+late child'
+[ "$(subjects "$root/late-catch-up")" = "$want" ] ||
+    fail "late-catch-up subjects: $(subjects "$root/late-catch-up")"
+[ "$(cat "$root/late-catch-up/late-f")" = v3 ] ||
+    fail 'late-catch-up did not reach the child version'
+[ "$(cat "$root/late-catch-up/late-h")" = h1 ] ||
+    fail 'late-catch-up lost the parent commit changes to another path'
+
+# The same copy told to skip what is behind still keeps the planned changes
+# of the commits it does copy.
+new_dst late-catch-up-skip
+printf 'v1\n' >"$root/late-catch-up-skip/late-f"
+printf 'h0\n' >"$root/late-catch-up-skip/late-h"
+git -C "$root/late-catch-up-skip" add late-f late-h
+git -C "$root/late-catch-up-skip" commit -qm 'add late files'
+check_status 1 git copy --missing=skip "$late_child" "$late_parent" \
+    "$root/late-catch-up-skip"
+[ "$(cat "$root/late-catch-up-skip/late-f")" = v2 ] ||
+    fail 'late-catch-up-skip did not copy the parent alone'
+[ "$(cat "$root/late-catch-up-skip/late-h")" = h1 ] ||
+    fail 'late-catch-up-skip lost the parent changes after previewing the gap'
+
 # A destination already holding the commit's result for a path needs no
 # catch-up, even though that content is not the source parent.
 new_dst_file already-applied catchup \
