@@ -701,7 +701,12 @@ class Copy:
         if not self.opts.forget and not self.opts.forget_all:
             return
         if self.opts.forget_all:
-            forgotten = set(self.decision_order)
+            forgotten = (
+                set(self.new_decision)
+                | set(self.decision_order)
+                | set(self.new_source)
+                | set(self.refused)
+            )
             refusals_changed = bool(self.refused)
             self.refused.clear()
         else:
@@ -718,6 +723,11 @@ class Copy:
                 decisions_changed = True
             if path in self.decision_interactive:
                 self.decision_interactive.discard(path)
+                decisions_changed = True
+            # A path accepted as a rename source is copied without a question.
+            # Forgetting it must make that addition askable again.
+            if path in self.new_source:
+                self.new_source.discard(path)
                 decisions_changed = True
         if forgotten:
             self.decision_order = [
