@@ -601,7 +601,21 @@ abbr -a -- gdc 'git diff | cb'
 abbr -a -- grf git reset --hard FETCH_HEAD
 abbr -a -- gdscb 'git diff --staged | cb'
 abbr -a -- dfi df -i
-abbr -a -- amend git commit --amend --no-edit
+abbr -a -- gin git add --intent-to-add .
+abbr -a -- gem gemini
+abbr -a -- fixup git-fixup
+abbr -a -- sha sha256sum
+abbr -a -- gemini agy
+abbr -a -- j journalctl --user -u
+abbr -a -- git.amend git-fixup
+abbr -a -- taxes "wt.dev --db ~/lb/fs/scratch.db --action ask_move --exit-code-confirm --ignore-errors --delete-unplayable --cmd6 'lb shrink audio --no-preserve-video' --cmd5 'mv {} '(d library/porn/vr/) --cmd130 exit_multiple_playback --local-media-only --loop -m 3 --fstack --keep-dir :/library/porn/video/ -rs -L inf -S+250 --fstack --mute --pause"
+abbr -a -- ga git add -u
+abbr -a -- git.ssh git-remote-ssh
+abbr -a -- icat viu -h 30
+abbr -a -- ogrinfo ogrinfo -ro -so -al
+abbr -a -- editcb cb.edit
+abbr -a -- wrap 'chars.singlespace | fold -s -w 100'
+abbr -a -- zellij zellij attach -c phone
 abbr -a -- avg 'stats --avg'
 abbr -a -- sum 'stats --sum'
 abbr -a -- NATO.py text.to.NATO
@@ -935,3 +949,4 @@ abbr -a -- gwd worktree.delete
 abbr -a -- gwm worktree.merge
 abbr -a -- rebase git rebase -i --autosquash
 abbr -a -- grp git review
+abbr -a -- amend git amend
