@@ -218,6 +218,21 @@ add quoted names'
 [ "$(subjects "$root/quoted-names")" = "$want" ] ||
     fail "quoted-names subjects: $(subjects "$root/quoted-names")"
 
+# A copy started from a subdirectory still works, because git prints
+# root-relative paths but reads pathspecs relative to the working directory.
+new_dst subdir
+if ! out=$(cd "$src/bin" && git copy "$mixed" ../../subdir 2>&1); then
+    fail "subdir copy failed: $out"
+fi
+[ "$(cat "$root/subdir/bin/tool")" = tool ] ||
+    fail 'subdir did not copy bin/tool'
+[ "$(cat "$root/subdir/notes/skip")" = skip ] ||
+    fail 'subdir did not copy notes/skip'
+want='base
+add tool and notes'
+[ "$(subjects "$root/subdir")" = "$want" ] ||
+    fail "subdir subjects: $(subjects "$root/subdir")"
+
 # --existing-only applies changes to files the destination already has and
 # ignores the paths a commit adds.
 new_dst_file existing-only existing before
@@ -1537,5 +1552,12 @@ check_status 2 git copy --new=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"
+
+# A copy into the repository it reads from is refused rather than duplicating
+# history inside it.
+head_before=$(git -C "$src" rev-parse HEAD)
+check_status 2 git copy -1 "$src"
+[ "$(git -C "$src" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'self copy changed the source'
 
 echo PASS

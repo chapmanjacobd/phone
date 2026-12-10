@@ -2177,6 +2177,20 @@ def main(argv: list[str]) -> int:
         die(f"destination is not a directory: {opts.destination}")
     if git("-C", opts.destination, "rev-parse", "--git-dir").returncode != 0:
         die(f"destination is not a git repository: {opts.destination}")
+    opts.destination = os.path.abspath(os.path.expanduser(opts.destination))
+
+    if git("rev-parse", "--git-dir").returncode != 0:
+        die("not in a git repository")
+    if os.path.realpath(git_out("rev-parse", "--absolute-git-dir")) == os.path.realpath(
+        git_out("-C", opts.destination, "rev-parse", "--absolute-git-dir")
+    ):
+        die("source and destination are the same repository")
+
+    # git prints repository-root paths but reads pathspecs relative to the
+    # working directory, so copy from the root however deep the shell is.
+    toplevel = git_out("rev-parse", "--show-toplevel")
+    if toplevel:
+        os.chdir(toplevel)
 
     try:
         commits = collect_commits(opts.revs)
