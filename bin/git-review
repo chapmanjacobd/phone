@@ -13,6 +13,11 @@ command instead.
     git review --no-push          # review and queue, print the push command
     git review --dry-run          # show the push commands, change nothing
 
+When there is nothing unpushed yet, git review turns staged changes into a
+commit named by `git-wip-message --staged`. When only tracked changes are
+unstaged, it stages them with `git add -u` first. Untracked files are left
+alone.
+
 `i` opens the usual interactive rebase todo with the approved commits moved to
 the front in their original chronological order. If the rewritten history does
 not apply cleanly, the rebase is aborted and the previous history is restored.
@@ -288,6 +293,79 @@ def run_assistant(root, assistant, prompt):
         stdout=sys.stdout,
         stderr=sys.stderr,
     )
+
+
+def review_commit_kind(root):
+    """Return "staged", "tracked", or None for changes a review may commit.
+
+    Untracked files do not count: git review leaves them alone.
+    """
+    staged = git(root, ["diff", "--cached", "--quiet"]).returncode
+    if staged not in (0, 1):
+        raise ReviewError("could not inspect the staged changes")
+    if staged == 1:
+        return "staged"
+    tracked = git(root, ["diff", "--quiet"]).returncode
+    if tracked not in (0, 1):
+        raise ReviewError("could not inspect the worktree changes")
+    return "tracked" if tracked == 1 else None
+
+
+def wip_message_command():
+    """Build the command that names the staged changes."""
+    sibling = Path(__file__).resolve().with_name("git-wip-message")
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return [str(sibling), "--staged"]
+    found = shutil.which("git-wip-message")
+    if found:
+        return [found, "--staged"]
+    return ["git", "wip-message", "--staged"]
+
+
+def wip_message(root):
+    """Return git-wip-message's description of the staged changes."""
+    result = subprocess.run(
+        wip_message_command(),
+        cwd=root,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ReviewError(
+            result.stderr.strip() or "could not generate a commit message"
+        )
+    message = result.stdout.strip()
+    if not message:
+        raise ReviewError("git-wip-message produced an empty commit message")
+    return message
+
+
+def commit_for_review(root, kind):
+    """Commit the staged or tracked changes as the next reviewable commit."""
+    if has_unmerged(root):
+        raise ReviewError(
+            "the index has unresolved conflicts; resolve them before reviewing"
+        )
+    if kind == "tracked":
+        result = git(root, ["add", "--update"])
+        if result.returncode != 0:
+            raise ReviewError(
+                result.stderr.strip() or "could not stage the tracked changes"
+            )
+    message = wip_message(root)
+    result = git(root, ["commit", "--quiet", "--message", message])
+    if result.returncode != 0:
+        raise ReviewError(
+            result.stderr.strip()
+            or result.stdout.strip()
+            or "could not commit the changes"
+        )
+    sha = resolve_commit(root, "HEAD")
+    if not sha:
+        raise ReviewError("could not resolve the new commit")
+    return sha
 
 
 def worktree_dirty(root):
@@ -1491,6 +1569,27 @@ def main(argv):
     style = Style(
         not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     )
+    try:
+        commits = unpushed_commits(root, target.base)
+        kind = review_commit_kind(root) if not commits else None
+    except ReviewError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 2
+
+    if kind is not None:
+        if opts.dry_run:
+            print(f"{PROG}: would commit {kind} changes and review the result")
+            return 0
+        try:
+            sha = commit_for_review(root, kind)
+        except ReviewError as exc:
+            print(f"{PROG}: {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"{PROG}: committed {kind} changes as {short_sha(sha)}: "
+            f"{commit_subject(root, sha)}"
+        )
+
     reviewer = Reviewer(
         root, target, style, not opts.no_pager, opts.dry_run, opts.no_push
     )

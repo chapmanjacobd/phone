@@ -162,6 +162,99 @@ def test_split_upstream_keeps_slashes_in_the_branch(gr) -> None:
     assert gr.split_upstream("origin/feature/x") == ("origin", "feature/x")
 
 
+def test_staged_changes_become_a_commit_to_review(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing unpushed and staged work: commit it, then review the commit."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.file("base.txt").write_text("changed\n")
+    git_repo.run_git("add", "--", "base.txt")
+
+    def message(root: str) -> str:
+        assert root == str(git_repo.path)
+        return "wip: staged change"
+
+    monkeypatch.setattr(gr, "wip_message", message)
+
+    assert review(gr, monkeypatch, "y\n") == 0
+
+    assert remote_subjects(remote, base) == ["wip: staged change"]
+
+
+def test_tracked_changes_are_staged_but_untracked_files_stay(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unstaged tracked work is committed with git add -u; untracked stays."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.file("base.txt").write_text("changed\n")
+    git_repo.file("notes.txt").write_text("scratch\n")
+    monkeypatch.setattr(gr, "wip_message", lambda _root: "wip: tracked change")
+
+    assert review(gr, monkeypatch, "y\n") == 0
+
+    assert remote_subjects(remote, base) == ["wip: tracked change"]
+    assert git_repo.output("status", "--porcelain", "--", "notes.txt") == (
+        "?? notes.txt"
+    )
+
+
+def test_only_staged_changes_are_committed(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partly staged worktree commits the index and leaves the rest alone."""
+    git_repo.commit_file("base.txt", "base\n", "base")
+    git_repo.commit_file("other.txt", "old\n", "other")
+    make_remote(git_repo, tmp_path)
+    git_repo.run_git("push", "-q", "-u", "origin", "main")
+    git_repo.file("base.txt").write_text("staged\n")
+    git_repo.run_git("add", "--", "base.txt")
+    git_repo.file("other.txt").write_text("unstaged\n")
+    monkeypatch.setattr(gr, "wip_message", lambda _root: "wip: staged only")
+
+    assert review(gr, monkeypatch, "y\n") == 0
+
+    assert git_repo.output("show", "--name-only", "--format=", "HEAD") == "base.txt"
+    assert git_repo.file("other.txt").read_text() == "unstaged\n"
+    status = git_repo.run_git("status", "--porcelain", "--", "base.txt", "other.txt")
+    assert status.stdout == " M other.txt\n"
+
+
+def test_dry_run_does_not_commit_staged_changes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A dry run describes the commit without creating it."""
+    _remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.file("base.txt").write_text("changed\n")
+    git_repo.run_git("add", "--", "base.txt")
+
+    assert review(gr, monkeypatch, "", "--dry-run") == 0
+
+    assert git_repo.rev_parse() == base
+    assert "would commit staged changes" in capsys.readouterr().out
+
+
+def test_untracked_files_alone_leave_nothing_to_push(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Untracked files never produce a review commit."""
+    _remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.file("notes.txt").write_text("scratch\n")
+
+    assert review(gr, monkeypatch, "") == 0
+
+    assert git_repo.rev_parse() == base
+    assert "Nothing to push" in capsys.readouterr().out
+
+
+
 def test_approving_then_pushing_queues_only_that_commit(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
