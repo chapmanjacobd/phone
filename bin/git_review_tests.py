@@ -648,6 +648,43 @@ def test_A_keeps_an_approved_parent_in_the_push_queue(
     assert remote_head(remote) == git_repo.rev_parse()
 
 
+def test_A_approves_the_amended_commit_and_shows_the_next_commit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The folded commit is already approved, so the review moves past it."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.commit_file("c.txt", "c\n", "C")
+
+    assert review(gr, monkeypatch, "]\nA\nq\n") == 0
+
+    amended = git_repo.rev_parse("HEAD^")
+    assert gr.load_approvals(git_repo.path) == {amended}
+    after_amend = capsys.readouterr().out.split("amended ", 1)[1]
+    assert "commit 2/2" in after_amend
+    assert "  C" in after_amend
+
+
+def test_A_on_the_last_commit_pushes_the_amended_queue(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Amending the last commit ends the review the way approving it does."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "]\nA\n") == 0
+
+    assert remote_subjects(remote, base) == ["A"]
+    assert remote_head(remote) == git_repo.rev_parse()
+    assert not gr.approvals_path(git_repo.path).exists()
+
+
 def test_A_preserves_unrelated_worktree_changes(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

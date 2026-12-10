@@ -28,7 +28,8 @@ Keys:
     p       push the oldest run of approved commits
     ]       next commit             [  previous commit
     e       edit the displayed commit with git edit
-    A       amend the displayed commit into its parent, keeping its message
+    A       amend the displayed commit into its parent, approve the result,
+            and move to the next commit
     o       edit the displayed commit with OpenCode
     c       edit the displayed commit with Copilot
     i       interactive rebase: approved first, then the usual todo editor
@@ -63,7 +64,8 @@ u       unapprove the displayed commit
 p       push the oldest run of approved commits
 ]       next commit                [  previous commit
 e       edit the displayed commit with git edit
-A       amend the displayed commit into its parent, keeping its message
+A       amend the displayed commit into its parent, approve the result,
+        and move to the next commit
 o       edit the displayed commit with OpenCode
 c       edit the displayed commit with Copilot
 i       open the usual rebase todo with approved commits first
@@ -1193,8 +1195,9 @@ class Reviewer:
         clear_pending(self.root)
 
     def amend_current(self):
-        """Fold the displayed commit into its parent, keeping the parent's message."""
+        """Fold the displayed commit into its parent and queue the result."""
         sha = self.current
+        position = self.index
         parent = first_parent(self.root, sha)
         if parent is None or parent not in self.commits:
             self.notice("the oldest unpushed commit has no parent to amend into")
@@ -1212,12 +1215,15 @@ class Reviewer:
 
         self.refresh()
         self.reconcile_approvals(approved_subjects)
-        if amended in self.commits:
-            self.index = self.commits.index(amended)
+        self.approved.add(amended)
+        self.persist_approvals()
         self.notice(
             f"amended {short_sha(sha)} into {short_sha(parent)}: "
             f"{self.subject(amended)}"
         )
+        # The amended commit absorbs the displayed one, so resume at the commit
+        # that approving the displayed one would have moved to.
+        self.index = position
         return True
 
     def interactive(self):
@@ -1395,7 +1401,12 @@ class Reviewer:
             elif key == "e":
                 redraw = self.edit_current()
             elif key == "A":
+                last = self.index + 1 == len(self.commits)
                 redraw = self.amend_current()
+                if last and self.index >= len(self.commits):
+                    self.index = max(len(self.commits) - 1, 0)
+                    self.finish_review()
+                    break
             elif key == "o":
                 redraw = self.assist_current("opencode", "o")
             elif key == "c":
