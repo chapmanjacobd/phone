@@ -7,6 +7,7 @@
 #
 #   apk.select am set-standby-bucket {} restricted
 #   apk.select --third-party -- am force-stop {}
+#   apk.select --exclude-from tasker/app-wake-lock-allowlist.txt -- am force-stop {}
 #   apk.select --ssh phone -- pm clear {}
 #   apk.select --dry-run -- cmd package compile -m speed {}
 function apk.select --description 'Select Android packages with fzf and run a command for each'
@@ -17,6 +18,8 @@ function apk.select --description 'Select Android packages with fzf and run a co
         'e/enabled' \
         'u/user=' \
         'H/ssh=' \
+        'x/exclude-from=+' \
+        'X/exclude=+' \
         'n/dry-run' \
         'h/help' \
         -- $argv
@@ -31,14 +34,16 @@ function apk.select --description 'Select Android packages with fzf and run a co
             'without {} the package is appended to COMMAND.' \
             '' \
             'Options:' \
-            '  -t, --third-party  only non-system packages (pm -3)' \
-            '  -s, --system       only system packages (pm -s)' \
-            '  -d, --disabled     only disabled packages (pm -d)' \
-            '  -e, --enabled      only enabled packages (pm -e)' \
-            '  -u, --user USER    packages installed for USER (pm --user)' \
-            '  -H, --ssh HOST     run rish on HOST instead of locally' \
-            '  -n, --dry-run      print each command instead of running it' \
-            '  -h, --help         show this help'
+            '  -t, --third-party       only non-system packages (pm -3)' \
+            '  -s, --system            only system packages (pm -s)' \
+            '  -d, --disabled          only disabled packages (pm -d)' \
+            '  -e, --enabled           only enabled packages (pm -e)' \
+            '  -u, --user USER         packages installed for USER (pm --user)' \
+            '  -H, --ssh HOST          run rish on HOST instead of locally' \
+            '  -x, --exclude-from FILE exclude packages listed in FILE (repeatable)' \
+            '  -X, --exclude PACKAGE   exclude PACKAGE (repeatable)' \
+            '  -n, --dry-run           print each command instead of running it' \
+            '  -h, --help              show this help'
         return 0
     end
 
@@ -99,8 +104,31 @@ function apk.select --description 'Select Android packages with fzf and run a co
         printf '%s\n' $raw_packages | string match --invert --regex '^package:' | string match --invert --regex '^$' >&2
         return 1
     end
+
+    set -l excluded $_flag_exclude
+    for file in $_flag_exclude_from
+        if not test -r $file
+            echo "apk.select: cannot read exclude file: $file" >&2
+            return 1
+        end
+        for line in (command cat -- $file)
+            set -l package (string replace --regex '[[:space:]]+#.*$' '' -- (string trim -- $line))
+            if test -z "$package"; or string match --quiet --regex '^#' -- $package
+                continue
+            end
+            set -a excluded $package
+        end
+    end
+    if set -q excluded[1]
+        set -l filtered
+        for package in $packages
+            contains -- $package $excluded; or set -a filtered $package
+        end
+        set packages $filtered
+    end
+
     if test (count $packages) -eq 0
-        echo 'apk.select: no packages matched the filter' >&2
+        echo 'apk.select: no packages matched the filters' >&2
         printf '%s\n' $raw_packages | string match --invert --regex '^package:' | string match --invert --regex '^$' >&2
         return 1
     end

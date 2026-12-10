@@ -10,9 +10,9 @@ function __fish_apk_select_positional --argument-names index
     set -l positional
     while set -q tokens[1]
         switch $tokens[1]
-            case -u --user -H --ssh
+            case -u --user -H --ssh -x --exclude-from -X --exclude
                 set -e tokens[1..2]
-            case '--user=*' '--ssh=*'
+            case '--user=*' '--ssh=*' '--exclude-from=*' '--exclude=*'
                 set -e tokens[1]
             case '-*'
                 set -e tokens[1]
@@ -27,7 +27,7 @@ end
 function __fish_apk_select_needs_option_value
     set -l tokens (commandline -opc)
     test (count $tokens) -ge 2; or return 1
-    contains -- $tokens[-1] -u --user -H --ssh
+    contains -- $tokens[-1] -u --user -H --ssh -x --exclude-from -X --exclude
 end
 
 function __fish_apk_select_previous_is
@@ -66,6 +66,8 @@ complete -c apk.select -n '__fish_apk_select_command_missing' -s d -l disabled -
 complete -c apk.select -n '__fish_apk_select_command_missing' -s e -l enabled -d 'Only enabled packages'
 complete -c apk.select -n '__fish_apk_select_command_missing; or __fish_apk_select_previous_is -u --user' -s u -l user -x -a '0 10 11 12 current' -d 'Android user'
 complete -c apk.select -n '__fish_apk_select_command_missing; or __fish_apk_select_previous_is -H --ssh' -s H -l ssh -x -a '(__fish_print_hostnames)' -d 'Run rish over SSH'
+complete -c apk.select -n '__fish_apk_select_command_missing; or __fish_apk_select_previous_is -x --exclude-from' -s x -l exclude-from -r -F -d 'Exclude packages listed in a file'
+complete -c apk.select -n '__fish_apk_select_command_missing; or __fish_apk_select_previous_is -X --exclude' -s X -l exclude -x -d 'Exclude a package'
 complete -c apk.select -n '__fish_apk_select_command_missing' -s n -l dry-run -d 'Print commands instead of running them'
 complete -c apk.select -n '__fish_apk_select_command_missing' -s h -l help -d 'Show help'
 

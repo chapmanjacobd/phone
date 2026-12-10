@@ -20,6 +20,18 @@ end
     apk_select_complete 'apk.select --user 10 ' | string match --regex '^cmd$'
 ) = 'cmd'
 
+@test "offers exclude-from option" (
+    apk_select_complete 'apk.select --exclude-f' | string match --regex '^--exclude-from$'
+) = '--exclude-from'
+
+@test "offers commands after an exclude file" (
+    apk_select_complete 'apk.select --exclude-from /tmp/excludes.txt ' | string match --regex '^cmd$'
+) = 'cmd'
+
+@test "offers commands after an excluded package" (
+    apk_select_complete 'apk.select --exclude com.example.app ' | string match --regex '^cmd$'
+) = 'cmd'
+
 @test "offers am subcommands" (
     apk_select_complete 'apk.select am ' | string match --regex '^force-stop$'
 ) = 'force-stop'

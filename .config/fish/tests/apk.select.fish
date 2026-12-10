@@ -41,9 +41,15 @@ function ssh
 end
 
 function fzf
+    set -l lines
+    while read -l line
+        set -a lines $line
+    end
     test $apk_select_test_fzf_status -eq 0; or return $apk_select_test_fzf_status
     if set -q apk_select_test_selection[1]
-        printf '%s\n' $apk_select_test_selection
+        for line in $lines
+            contains -- $line $apk_select_test_selection; and printf '%s\n' $line
+        end
     end
 end
 
@@ -76,6 +82,24 @@ end
     apk.select --dry-run --third-party --user 10 -- am force-stop {} >/dev/null
     sed -n '1p' $apk_select_test_log
 ) = '-c|pm list packages --user 10 -3'
+
+@test "excludes packages listed in a file" (
+    apk_select_test_reset
+    set -l exclude_file $apk_select_test_bin/excludes.txt
+    printf '# a comment\n\ncom.example.a # inline comment\n' >$exclude_file
+    apk.select --dry-run --exclude-from $exclude_file -- am force-stop {} | string join '|'
+) = 'rish -c '\''am force-stop "$1"'\'' apk.select com.example.b'
+
+@test "excludes packages given directly" (
+    apk_select_test_reset
+    apk.select --dry-run --exclude com.example.a -- am force-stop {} | string join '|'
+) = 'rish -c '\''am force-stop "$1"'\'' apk.select com.example.b'
+
+@test "rejects an unreadable exclude file" (
+    apk_select_test_reset
+    apk.select --dry-run --exclude-from /nonexistent/excludes.txt -- am force-stop {} 2>/dev/null
+    echo $status
+) = 1
 
 @test "reads package lines from rish stderr" (
     apk_select_test_reset
