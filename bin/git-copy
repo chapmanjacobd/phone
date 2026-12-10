@@ -1429,6 +1429,22 @@ class Copy:
                 return False
         return True
 
+    def decide_applying_path(self, path: str, base: str) -> bool:
+        """Ask about a path while the copy is already applying commits.
+
+        Undo restarts the plan, which earlier commits have already used, so
+        there is nothing safe to go back to. Ask this question again instead
+        of letting the undo escape from the apply loop.
+        """
+        while True:
+            try:
+                return self.decide_new_path(path, base, "A", "", as_of=True)
+            except Undo:
+                note(
+                    "git copy: cannot go back once the copy has started "
+                    "applying commits; answer this question again"
+                )
+
     def add_synthetic_path(self, consumer: str, path: str, base: str) -> bool:
         """Add path at the copy's base, short of copying its introduction."""
         if not self.filter_allows("A"):
@@ -1438,9 +1454,12 @@ class Copy:
             )
             return False
 
-        if path not in self.new_source and self.opts.new != "include":
-            if not self.decide_new_path(path, base, "A", "", as_of=True):
-                return False
+        if (
+            path not in self.new_source
+            and self.opts.new != "include"
+            and not self.decide_applying_path(path, base)
+        ):
+            return False
 
         if self.opts.new == "include":
             note(
