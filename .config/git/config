@@ -65,7 +65,7 @@
 
 [advice]
 	skippedcherrypicks = false
-
+	mergeConflict = false
 [branch]
 	sort = -committerdate
 	autoSetupMerge = simple
