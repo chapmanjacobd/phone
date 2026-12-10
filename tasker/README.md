@@ -312,53 +312,34 @@ PowerManagerService: Waking up from Dozing (uid=10340,
 ```
 
 MIUI treats `WAKE_LOCK` as an AppOps permission, so it can be limited per app.
-HyperOS still allows these locks in `foreground` mode, so the policy uses
-`ignore`. A background push can still post its notification with sound and
-vibration, but the app cannot hold a wake lock or light the screen.
-`.github/setup-tasker.sh` applies this to the known offenders immediately:
+HyperOS still allows these locks in `foreground` mode, so use `ignore`. A
+background push can still post its notification with sound and vibration, but
+the app cannot hold a wake lock or light the screen.
+
+From Termux, select the packages and set the AppOp:
 
 ```sh
-adb shell cmd appops set com.meetup WAKE_LOCK ignore
-adb shell cmd appops set com.app.tgtg WAKE_LOCK ignore
+apk.select --third-party cmd appops set {} WAKE_LOCK ignore
 ```
 
-The tracked helper `tasker/app_wake_locks.py` then applies the same mode to
-every third-party package, including apps installed later. The existing
-five-minute Tailnet watchdog runs it once a day after 23:00:
+`apk.select` uses `rish`, so Shizuku must be running. It opens fzf; tab marks
+packages and ctrl-a selects all. Skip packages that need background wake locks,
+such as alarm, calendar, VoIP, media, navigation, and automation apps. Restore
+one with:
 
 ```sh
-python3 tasker/app_wake_locks.py apply-if-due --hour 23
+apk.select --third-party cmd appops set {} WAKE_LOCK default
 ```
 
-Packages that need normal background wake locks go in
-`tasker/app-wake-lock-allowlist.txt`. The tracked list covers the alarm and
-calendar apps plus Tasker, Termux, Tailscale, BasicSync, and Shizuku. Allowlisted
-packages keep their normal `allow` mode; adding a package to the file also
-restores it if an earlier pass had set it to `ignore` or `foreground`. Packages
-with an explicit `deny` mode are left alone.
-
-Inspect the current plan without changing anything:
-
-```sh
-python3 tasker/app_wake_locks.py scan
-```
-
-Run the policy now, or see what it would do:
-
-```sh
-python3 tasker/app_wake_locks.py apply
-python3 tasker/app_wake_locks.py apply --dry-run --details
-```
-
-Check one app:
+Rerun the command after installing an app that takes a wake lock. Check one app:
 
 ```sh
 adb shell cmd appops get com.meetup WAKE_LOCK
 ```
 
-The policy log is `~/.local/state/tasker/app-wake-locks.jsonl`. A notification
-channel set to Low or Minimum also stops Braze from waking the screen, but that
-silences the notification.
+Braze only skips the wake lock for a channel at `IMPORTANCE_MIN`. A Low or
+blocked channel still wakes, and the HyperOS channel editor does not expose
+importance.
 
 ## Cached app freezer
 
@@ -911,11 +892,6 @@ The helper prints `ok`, `reconnect`, `restart`, or `error` lines. Tasker posts
 a `Tailnet watchdog` notification only when an error line appears. The profile
 and tasks are hidden from the Running Tasks notification.
 
-The wrapper also runs `tasker/app_wake_locks.py apply-if-due --hour 23` after a
-real check. That applies the third-party wake-lock policy once a day after
-23:00; the other five-minute ticks read the policy log and skip. A dry run
-leaves the policy untouched. See [App wake locks](#app-wake-locks).
-
 Check it manually without changing anything:
 
 ```sh
@@ -1045,9 +1021,8 @@ task can restore the 80% cap but cannot replay the full charge. Move
   it grants Tasker's restricted permissions, installs the `Tasker Settings`
   helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
   starts Shizuku for the screen-off drain, applies the notification
-  screen-wake settings, limits app wake locks that bypass them, disables the
-  cached app freezer, and imports the tracked project or adds missing profiles
-  and tasks. The add-missing path
+  screen-wake settings, disables the cached app freezer, and imports the
+  tracked project or adds missing profiles and tasks. The add-missing path
   runs over SSH because it reads the Termux-private backup; without SSH the
   helper imports the whole project over adb instead.
 

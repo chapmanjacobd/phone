@@ -103,16 +103,6 @@ adb shell settings put system power_center_wakeup_notification 0
 # tasker/README.md#cached-app-freezer.
 adb shell settings put global cached_apps_freezer disabled
 
-# The settings above cannot stop an app that takes its own full wake lock with
-# ACQUIRE_CAUSES_WAKEUP. Meetup and Too Good To Go use the Braze push SDK for
-# marketing notifications, and HyperOS honours the wake lock even though the
-# app lacks TURN_SCREEN_ON. Ignore the apps' wake locks now, before the daily
-# app_wake_locks.py pass covers every third-party package. See
-# tasker/README.md#app-wake-locks.
-for package in com.meetup com.app.tgtg; do
-    adb shell cmd appops set "$package" WAKE_LOCK ignore
-done
-
 # The screen-off drain helper runs from Termux and needs Shizuku, and both it
 # and Tasker are stopped from running when Android puts them in Doze. Termux
 # addons share the Termux UID, so one entry covers Termux, Termux:API, and
