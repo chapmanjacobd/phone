@@ -1605,4 +1605,43 @@ check_status 2 git copy -1 "$src"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_before" ] ||
     fail 'self copy changed the source'
 
+# A destination with uncommitted changes is refused before any path question
+# is asked, and without leaving progress behind.
+new_dst dirty
+printf 'changed\n' >"$root/dirty/base"
+got=0
+out=$(printf 'y\n' | git copy --new=ask "$quoted_names" "$root/dirty" 2>&1) ||
+    got=$?
+[ "$got" -eq 2 ] || fail "dirty exited $got, want 2"
+case $out in
+    *'uncommitted changes'*) ;;
+    *) fail "dirty did not name the uncommitted changes: $out" ;;
+esac
+case $out in
+    *'Copy it?'*) fail 'dirty asked about a path before checking the destination' ;;
+esac
+[ ! -e "$(git -C "$root/dirty" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
+    fail 'dirty left progress behind'
+
+# An am session already in progress is named, rather than the worktree being
+# reported as merely uncommitted.
+new_dst mid-am
+printf 'src\n' >"$src/base"
+git -C "$src" add base
+git -C "$src" commit -qm 'add base'
+printf 'src v2\n' >"$src/base"
+git -C "$src" commit -qam 'update base'
+git -C "$src" format-patch --stdout -1 HEAD >"$root/base.patch"
+git -C "$root/mid-am" am "$root/base.patch" >/dev/null 2>&1 || true
+gitdir=$(git -C "$root/mid-am" rev-parse --absolute-git-dir)
+[ -d "$gitdir/rebase-apply" ] || fail 'mid-am did not start an am session'
+got=0
+out=$(git copy -1 "$root/mid-am" 2>&1) || got=$?
+[ "$got" -eq 2 ] || fail "mid-am exited $got, want 2"
+case $out in
+    *'am session in progress'*) ;;
+    *) fail "mid-am did not name the am session: $out" ;;
+esac
+git -C "$root/mid-am" am --abort >/dev/null 2>&1 || true
+
 echo PASS

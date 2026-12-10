@@ -2114,8 +2114,25 @@ class Copy:
 
     # -- top level ---------------------------------------------------------
 
+    def check_destination(self) -> None:
+        """Refuse a destination the copy could collide with, before asking."""
+        if os.path.isdir(os.path.join(self.git_dir, "rebase-apply")):
+            die(
+                f"destination has an am session in progress: {self.destination}\n"
+                f"Run 'git -C {self.destination} am --abort' first, "
+                "or finish it by hand."
+            )
+        for args in (("diff", "--quiet"), ("diff", "--cached", "--quiet")):
+            state = git("-C", self.destination, *args)
+            if state.returncode == 1:
+                die(f"destination has uncommitted changes: {self.destination}")
+            if state.returncode != 0:
+                die(f"cannot read the state of {self.destination}")
+
     def run(self) -> int:
         self.state_sig = self.compute_state_sig()
+        if not self.opts.dry_run:
+            self.check_destination()
         self.load_state()
         self.load_refusals()
         self.apply_forgets()
@@ -2138,18 +2155,6 @@ class Copy:
         if self.opts.dry_run:
             self.print_plan()
             return 0
-
-        dirty = git("-C", self.destination, "diff", "--quiet")
-        staged = git("-C", self.destination, "diff", "--cached", "--quiet")
-        if dirty.returncode != 0 or staged.returncode != 0:
-            die(f"destination has uncommitted changes: {self.destination}")
-
-        if os.path.isdir(os.path.join(self.git_dir, "rebase-apply")):
-            die(
-                f"destination has an am session in progress: {self.destination}\n"
-                f"Run 'git -C {self.destination} am --abort' first, "
-                "or finish it by hand."
-            )
 
         signal.signal(signal.SIGINT, lambda *_: self.interrupted(130))
         signal.signal(signal.SIGTERM, lambda *_: self.interrupted(143))
