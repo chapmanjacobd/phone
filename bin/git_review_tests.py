@@ -176,21 +176,50 @@ def test_approving_then_pushing_queues_only_that_commit(
     assert git_repo.rev_parse() == second
 
 
-def test_y_on_the_last_commit_quits_with_the_push_command(
+def test_approving_the_last_commit_pushes_the_queue(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """Approving the last commit ends the review and prints the push command."""
+    """Approving the last commit pushes every approved commit and ends the review."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
-    git_repo.commit_file("second.txt", "second\n", "second")
+    last = git_repo.commit_file("second.txt", "second\n", "second")
 
-    assert review(gr, monkeypatch, "y\ny\np\nq\n") == 0
+    assert review(gr, monkeypatch, "y\ny\n") == 0
+
+    assert remote_head(remote) == last
+    assert remote_subjects(remote, base) == ["first", "second"]
+    out = capsys.readouterr().out
+    assert "pushed 2 commit(s)" in out
+    assert "commit(s) left local" not in out
+
+
+def test_no_push_prints_the_command_and_leaves_the_remote_alone(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """--no-push ends the review with the command instead of running it."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n", "--no-push") == 0
 
     assert remote_head(remote) == base
     out = capsys.readouterr().out
     assert "\ngit push\n" in out
     assert "--force-with-lease" not in out
-    assert "commit(s) left local" not in out
+
+
+def test_auto_push_refuses_a_diverged_remote(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """An automatic push must not replace commits the remote added."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.run_git("commit", "--amend", "-q", "-m", "rewritten base")
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n", "--base", "HEAD~1") == 0
+
+    assert remote_head(remote) == base
+    assert "does not contain" in capsys.readouterr().out
 
 
 def test_a_rewritten_remote_tip_keeps_the_leased_push_command(
@@ -201,7 +230,7 @@ def test_a_rewritten_remote_tip_keeps_the_leased_push_command(
     git_repo.run_git("commit", "--amend", "-q", "-m", "rewritten base")
     git_repo.commit_file("a.txt", "a\n", "A")
 
-    assert review(gr, monkeypatch, "y\n", "--base", "HEAD~1") == 0
+    assert review(gr, monkeypatch, "y\n", "--base", "HEAD~1", "--no-push") == 0
 
     out = capsys.readouterr().out
     assert f"--force-with-lease=refs/heads/main:{base}" in out
@@ -215,7 +244,7 @@ def test_matching_push_default_keeps_the_explicit_command(
     git_repo.run_git("config", "push.default", "matching")
     git_repo.commit_file("a.txt", "a\n", "A")
 
-    assert review(gr, monkeypatch, "y\n") == 0
+    assert review(gr, monkeypatch, "y\n", "--no-push") == 0
 
     out = capsys.readouterr().out
     assert "--force-with-lease" in out
@@ -229,7 +258,7 @@ def test_a_different_current_branch_keeps_the_explicit_command(
     git_repo.run_git("checkout", "-q", "-b", "side")
     git_repo.commit_file("a.txt", "a\n", "A")
 
-    assert review(gr, monkeypatch, "y\n", "--branch", "main") == 0
+    assert review(gr, monkeypatch, "y\n", "--branch", "main", "--no-push") == 0
 
     out = capsys.readouterr().out
     assert f"--force-with-lease=refs/heads/main:{base}" in out
@@ -839,25 +868,25 @@ def test_resuming_reports_the_saved_approvals(
     assert "resumed with 1 approved commit(s)" in capsys.readouterr().out
 
 
-def test_an_entirely_approved_queue_is_ready_when_resumed(
+def test_an_entirely_approved_queue_is_pushed_when_resumed(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """When the saved queue covers every commit, the push command is printed."""
+    """When the saved queue covers every commit, the next run pushes it."""
     remote, base = pushed_base(git_repo, tmp_path)
-    git_repo.commit_file("a.txt", "a\n", "A")
+    tip = git_repo.commit_file("a.txt", "a\n", "A")
 
-    assert review(gr, monkeypatch, "y\n") == 0
+    assert review(gr, monkeypatch, "y\n", "--no-push") == 0
+    assert remote_head(remote) == base
     capsys.readouterr()
 
     assert review(gr, monkeypatch, "") == 0
     out = capsys.readouterr().out
-    assert "\ngit push\n" in out
-    assert "--force-with-lease" not in out
-    assert remote_head(remote) == base
+    assert "pushed 1 commit(s)" in out
+    assert remote_head(remote) == tip
 
 
 def test_pushing_forgets_the_saved_approvals(

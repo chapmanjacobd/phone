@@ -4,10 +4,13 @@
 The commits after the upstream branch (or after --base) are shown oldest
 first, the order they have to be pushed. Each commit's diff opens in your git
 pager; approving a commit queues it, and pushing only ever moves the oldest
-approved run, so an unapproved commit is never carried along unseen.
+approved run, so an unapproved commit is never carried along unseen. Approving
+the last commit pushes the queue and ends the review; --no-push prints the push
+command instead.
 
     git review                    # upstream..HEAD
     git review --base main        # main..HEAD
+    git review --no-push          # review and queue, print the push command
     git review --dry-run          # show the push commands, change nothing
 
 `i` opens the usual interactive rebase todo with the approved commits moved to
@@ -19,8 +22,8 @@ Ctrl-C saves the queue and the next review resumes at the first commit that is
 still unapproved. --dry-run saves nothing.
 
 Keys:
-    y / a   approve the displayed commit and move to the next; on the
-            last commit, quit and print the push command
+    y / a   approve the displayed commit and move to the next one; on the
+            last commit, push the whole queue and quit
     u       unapprove the displayed commit
     p       push the oldest run of approved commits
     ]       next commit             [  previous commit
@@ -55,7 +58,7 @@ LINE_MARGIN = 4
 
 KEYS = """\
 y / a   approve the displayed commit and move to the next one;
-        on the last commit, quit and print the push command
+        on the last commit, push the whole queue and quit
 u       unapprove the displayed commit
 p       push the oldest run of approved commits
 ]       next commit                [  previous commit
@@ -872,12 +875,13 @@ class PendingEdit:
 class Reviewer:
     """The keys and state of one review session."""
 
-    def __init__(self, root, target, style, use_pager, dry_run):
+    def __init__(self, root, target, style, use_pager, dry_run, no_push):
         self.root = root
         self.target = target
         self.style = style
         self.use_pager = use_pager
         self.dry_run = dry_run
+        self.no_push = no_push
         self.review_base = target.base
         self.commits = unpushed_commits(root, self.review_base)
         self.index = 0
@@ -1103,11 +1107,7 @@ class Reviewer:
             tip,
             self.target.remote_sha,
         )
-        print(
-            f"\nTo push the approved commits up to "
-            f"{short_sha(tip)} {self.subject(tip)}, run:"
-        )
-        print(f"  {shlex.join(argv)}")
+        print(f"\n{shlex.join(argv)}")
 
     def unapprove_current(self):
         """Drop the displayed commit from the queue."""
@@ -1305,7 +1305,8 @@ class Reviewer:
                 "from an earlier review"
             )
             if len(self.approved) == len(self.commits):
-                self.print_push_instruction()
+                self.finish_review()
+                self.report_leftovers()
                 return 0
             self.index = next(
                 i for i, sha in enumerate(self.commits) if sha not in self.approved
@@ -1314,6 +1315,19 @@ class Reviewer:
             return self.loop()
         finally:
             self.persist_approvals()
+
+    def finish_review(self):
+        """Push the whole approved queue, or print how to push it."""
+        if self.no_push:
+            self.print_push_instruction()
+        else:
+            self.push_approved()
+
+    def report_leftovers(self):
+        """Count the commits that stay local after the review."""
+        left = len(unpushed_commits(self.root, self.review_base))
+        if left and not self.printed_push_hint:
+            print(f"{left} commit(s) left local")
 
     def loop(self):
         redraw = True
@@ -1372,7 +1386,7 @@ class Reviewer:
                 last = self.index + 1 == len(self.commits)
                 redraw = self.approve_current()
                 if last:
-                    self.print_push_instruction()
+                    self.finish_review()
                     break
             elif key == "u":
                 redraw = self.unapprove_current()
@@ -1400,15 +1414,7 @@ class Reviewer:
             self.pending_start = None
         if self.pending_edit is not None:
             self.cancel_pending()
-        left = len(unpushed_commits(self.root, self.review_base))
-        if self.pushed:
-            verb = "would push" if self.dry_run else "pushed"
-            print(
-                f"\n{verb} {self.pushed} commit(s) to "
-                f"{self.target.remote}/{self.target.branch}"
-            )
-        if left and not self.printed_push_hint:
-            print(f"{left} commit(s) left local")
+        self.report_leftovers()
         return 0
 
 
@@ -1447,6 +1453,11 @@ def main(argv):
         help="print the push commands without pushing",
     )
     parser.add_argument(
+        "--no-push",
+        action="store_true",
+        help="do not push at the end of the review; print the push command",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="allow a push that rewinds the remote branch",
@@ -1469,7 +1480,9 @@ def main(argv):
     style = Style(
         not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     )
-    reviewer = Reviewer(root, target, style, not opts.no_pager, opts.dry_run)
+    reviewer = Reviewer(
+        root, target, style, not opts.no_pager, opts.dry_run, opts.no_push
+    )
     if not reviewer.commits:
         print(
             f"Nothing to push to {target.remote}/{target.branch}: "
