@@ -182,16 +182,57 @@ def test_y_on_the_last_commit_quits_with_the_push_command(
     """Approving the last commit ends the review and prints the push command."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("first.txt", "first\n", "first")
-    last = git_repo.commit_file("second.txt", "second\n", "second")
+    git_repo.commit_file("second.txt", "second\n", "second")
 
     assert review(gr, monkeypatch, "y\ny\np\nq\n") == 0
 
     assert remote_head(remote) == base
     out = capsys.readouterr().out
-    assert (
-        f"git push --force-with-lease=refs/heads/main:{base} "
-        f"origin {last}:refs/heads/main"
-    ) in out
+    assert "\ngit push\n" in out
+    assert "--force-with-lease" not in out
+    assert "commit(s) left local" not in out
+
+
+def test_a_rewritten_remote_tip_keeps_the_leased_push_command(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A bare push cannot replace remote commits, so the lease stays explicit."""
+    _remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.run_git("commit", "--amend", "-q", "-m", "rewritten base")
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n", "--base", "HEAD~1") == 0
+
+    out = capsys.readouterr().out
+    assert f"--force-with-lease=refs/heads/main:{base}" in out
+
+
+def test_matching_push_default_keeps_the_explicit_command(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A bare push under push.default=matching sends branches the review never saw."""
+    _remote, _base = pushed_base(git_repo, tmp_path)
+    git_repo.run_git("config", "push.default", "matching")
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n") == 0
+
+    out = capsys.readouterr().out
+    assert "--force-with-lease" in out
+
+
+def test_a_different_current_branch_keeps_the_explicit_command(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A bare push sends the checked-out branch, which is not the reviewed one."""
+    _remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.run_git("checkout", "-q", "-b", "side")
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\n", "--branch", "main") == 0
+
+    out = capsys.readouterr().out
+    assert f"--force-with-lease=refs/heads/main:{base}" in out
 
 
 def test_p_does_not_push_past_an_unapproved_commit(
@@ -813,7 +854,9 @@ def test_an_entirely_approved_queue_is_ready_when_resumed(
     capsys.readouterr()
 
     assert review(gr, monkeypatch, "") == 0
-    assert "git push" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "\ngit push\n" in out
+    assert "--force-with-lease" not in out
     assert remote_head(remote) == base
 
 

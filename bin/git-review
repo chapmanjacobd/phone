@@ -826,6 +826,30 @@ def resolve_target(root, base_arg, remote_arg, branch_arg, force):
     return Target(base, remote, branch, remote_sha, force)
 
 
+def bare_push_sends_only(root, target, tip):
+    """Return whether a bare ``git push`` sends exactly *tip* to the target."""
+    if resolve_commit(root, "HEAD") != tip:
+        return False
+    if not target.remote_sha or not is_ancestor(root, target.remote_sha, tip):
+        return False
+    if config_get(root, "push.default") in ("nothing", "matching"):
+        return False
+    branch = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    if branch.stdout.strip() != target.branch:
+        return False
+    upstream = git(
+        root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]
+    )
+    if upstream.returncode != 0:
+        return False
+    if split_upstream(upstream.stdout.strip()) != (target.remote, target.branch):
+        return False
+    push_remote = config_get(root, f"branch.{target.branch}.pushRemote")
+    if not push_remote:
+        push_remote = config_get(root, "remote.pushDefault")
+    return not push_remote or push_remote == target.remote
+
+
 @dataclass
 class PendingStart:
     """An assistant start waiting for confirmation of risky later commits."""
@@ -859,6 +883,7 @@ class Reviewer:
         self.index = 0
         self.pushed = 0
         self.approved = load_approvals(root) & set(self.commits)
+        self.printed_push_hint = False
         self.pending_start = None
         self.pending_edit = None
         self._subjects = {}
@@ -1068,6 +1093,10 @@ class Reviewer:
             )
             return
         tip = self.commits[count - 1]
+        self.printed_push_hint = True
+        if bare_push_sends_only(self.root, self.target, tip):
+            print("\ngit push")
+            return
         argv = push_argv(
             self.target.remote,
             self.target.branch,
@@ -1378,7 +1407,7 @@ class Reviewer:
                 f"\n{verb} {self.pushed} commit(s) to "
                 f"{self.target.remote}/{self.target.branch}"
             )
-        if left:
+        if left and not self.printed_push_hint:
             print(f"{left} commit(s) left local")
         return 0
 
