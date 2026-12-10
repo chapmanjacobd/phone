@@ -17,10 +17,11 @@ function wipp
     git diff --stat HEAD
     echo
     git status
-    echo
-    git-wip-message --staged
-    if count $argv >/dev/null; or confirm
-        git commit -m "$(git-wip-message --staged)"
+    echo $msg
+
+    if set -q _flag_yes; or gum confirm --default=no
+        set -l commit_oid (git commit-tree $tree_oid -p $parent_oid -S -m "$msg")
+        git update-ref --create-reflog -m "wipp: $msg" HEAD $commit_oid $parent_oid
         git pull
         git push
     end

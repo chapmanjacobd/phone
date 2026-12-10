@@ -15,7 +15,7 @@ function wipm
         set -l commit_oid (git commit-tree $tree_oid -p $parent_oid -S -m "$argv")
 
         # 4. Atomically advance HEAD/branch to new commit (validating parent didn't move)
-        git update-ref HEAD $commit_oid $parent_oid
+        git update-ref --create-reflog -m "wipm: $argv" HEAD $commit_oid $parent_oid
         git pull
         git push
     else
