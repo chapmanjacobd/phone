@@ -1595,6 +1595,46 @@ case $out in
     *) fail "resume-progress did not skip the applied commit: $out" ;;
 esac
 
+# A saved answer about a path that git prints quoted survives the resume, so
+# the next run copies the file without asking about it again.
+quoted_tab=$(printf 'resume\ttab.txt')
+printf 'one\ntwo\nthree\n' >"$src/quoted-clash"
+git -C "$src" add quoted-clash
+git -C "$src" commit -qm 'add quoted clash'
+quoted_clash_base=$(git -C "$src" rev-parse HEAD)
+printf 'one\nTWO\nthree\n' >"$src/quoted-clash"
+git -C "$src" commit -qam 'change quoted clash'
+printf 'tabbed\n' >"$src/$quoted_tab"
+git -C "$src" add "$quoted_tab"
+git -C "$src" commit -qm 'add quoted resume path'
+
+new_dst quoted-resume
+printf 'one\ndos\nthree\n' >"$root/quoted-resume/quoted-clash"
+git -C "$root/quoted-resume" add quoted-clash
+git -C "$root/quoted-resume" commit -qm 'add quoted clash'
+
+got=0
+out=$(printf 'y\n' | env PATH="$intbin:$PATH" git copy --new=ask \
+    --conflicts=open "$quoted_clash_base..HEAD" "$root/quoted-resume" 2>&1) ||
+    got=$?
+[ "$got" -eq 130 ] || fail "quoted-resume interrupt exited $got: $out"
+case $out in
+    *'Copy it?'*) ;;
+    *) fail "quoted-resume did not ask about the tab path: $out" ;;
+esac
+[ ! -e "$root/quoted-resume/$quoted_tab" ] ||
+    fail 'quoted-resume applied the tab path before the interruption'
+
+got=0
+out=$(git copy --new=ask --conflicts=skip \
+    "$quoted_clash_base..HEAD" "$root/quoted-resume" </dev/null 2>&1) || got=$?
+[ "$got" -eq 1 ] || fail "quoted-resume resume exited $got: $out"
+case $out in
+    *'Copy it?'*) fail 'quoted-resume asked again about the saved tab path' ;;
+esac
+[ "$(cat "$root/quoted-resume/$quoted_tab")" = tabbed ] ||
+    fail 'quoted-resume did not copy the tab path on the resume'
+
 # Usage errors.
 check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
