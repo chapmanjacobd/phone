@@ -815,6 +815,56 @@ def test_render_info_strips_display_attacks_from_source(
     assert expected in text
 
 
+def test_render_info_strips_terminal_sequences_from_version() -> None:
+    info = ci.CommandInfo(
+        name="tool",
+        kind="file",
+        path="/home/xk/bin/tool",
+        description="binary",
+        version="tool 1.0\x1b[31m\x07",
+    )
+
+    text = ci.render_info(info)
+
+    assert "tool 1.0" in text
+    assert "\x1b" not in text
+    assert "\x07" not in text
+
+
+def test_probe_version_strips_control_characters(tmp_path: Path) -> None:
+    tool = make_exec(
+        tmp_path / "tool",
+        "#!/bin/sh\nprintf 'tool 1.0\\033[31m\\a\\n'\n",
+    )
+
+    assert ci.probe_version(str(tool)) == "tool 1.0"
+
+
+def test_parse_go_build_info_strips_control_characters() -> None:
+    output = (
+        "/tmp/tool: go1.25.1\n"
+        "\tmod\texample.com/\x1b[31mtool\x1b[0m\tv1.2.3\t\n"
+    )
+
+    assert ci.parse_go_build_info(output) == "go1.25.1 · example.com/tool v1.2.3"
+
+
+def test_inspect_strips_control_characters_from_source(tmp_path: Path) -> None:
+    make_exec(
+        tmp_path / "hello",
+        "#!/bin/sh\necho \x1b[31mred\x1b[0m\n",
+    )
+
+    infos = ci.inspect(
+        "hello",
+        path_value=str(tmp_path),
+        home=str(tmp_path),
+        fish="",
+    )
+
+    assert infos[0].source_lines == ("#!/bin/sh", "echo red")
+
+
 def test_render_info_strips_terminal_sequences_from_paths() -> None:
     info = ci.CommandInfo(
         name="\x1b[31mtool\x1b[0m",

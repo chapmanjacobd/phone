@@ -446,7 +446,7 @@ def parse_shebang(line: str) -> str:
             return ""
     else:
         command = os.path.basename(command)
-    return " ".join([command, *arguments]).strip()
+    return clean_text(" ".join([command, *arguments]).strip())
 
 
 def _env_command(arguments: list[str]) -> tuple[str, list[str]]:
@@ -553,7 +553,7 @@ def rpm_info(
     parts = completed.stdout.strip().split(maxsplit=1)
     if len(parts) != 2:
         return ("", "")
-    return (parts[0], parts[1])
+    return (clean_text(parts[0]), clean_text(parts[1]))
 
 
 def parse_dpkg_owner(output: str) -> str:
@@ -585,7 +585,7 @@ def parse_dpkg_owner(output: str) -> str:
         if line.startswith("diversion by ") or ": " not in line:
             continue
         packages = line.rsplit(": ", 1)[0]
-        return packages.split(",", 1)[0].strip()
+        return clean_text(packages.split(",", 1)[0].strip())
     return ""
 
 
@@ -633,7 +633,7 @@ def dpkg_info(
         LOG.debug("dpkg version query failed for %s: %s", package, exc)
         return (package, "")
     version_text = version.stdout.strip() if version.returncode == 0 else ""
-    return (package, version_text)
+    return (package, clean_text(version_text))
 
 
 def termux_prefix(environment: dict[str, str] | None = None) -> str:
@@ -741,7 +741,7 @@ def parse_go_build_info(output: str) -> str:
         )
         break
     label = f"{go_version} · {module}" if module else go_version
-    return label[:MAX_VERSION_LEN]
+    return clean_text(label)[:MAX_VERSION_LEN]
 
 
 def go_version(path: str, *, go: str = "go", timeout: float = VERSION_TIMEOUT) -> str:
@@ -897,7 +897,7 @@ def read_source(
             if limit is not None and len(lines) >= limit:
                 truncated = True
                 break
-            lines.append(line.rstrip("\r\n"))
+            lines.append(clean_text(line.rstrip("\r\n")))
     return tuple(lines), truncated
 
 
@@ -940,7 +940,7 @@ def fish_info(name: str, *, fish: str = "fish") -> FishInfo | None:
     kind = kind_probe.stdout.strip().splitlines()
     if not kind:
         return None
-    kind_name = kind[0].strip()
+    kind_name = clean_text(kind[0].strip())
     if kind_name not in ("function", "builtin", "keyword"):
         return None
     if kind_name != "function":
@@ -948,13 +948,16 @@ def fish_info(name: str, *, fish: str = "fish") -> FishInfo | None:
     details_probe = _run_fish(fish, "functions --details -- $argv[1]", name)
     details = ""
     if details_probe is not None and details_probe.returncode == 0:
-        details = details_probe.stdout.strip()
+        details = clean_text(details_probe.stdout.strip())
         if details == "n/a":
             details = "interactive"
     source_probe = _run_fish(fish, "functions -- $argv[1]", name)
     source_lines: tuple[str, ...] = ()
     if source_probe is not None and source_probe.returncode == 0:
-        source_lines = tuple(source_probe.stdout.rstrip("\n").splitlines())
+        source_lines = tuple(
+            clean_text(line)
+            for line in source_probe.stdout.rstrip("\n").splitlines()
+        )
         while source_lines and source_lines[0].startswith("# Defined "):
             source_lines = source_lines[1:]
     return FishInfo(kind_name, details, source_lines)
@@ -983,31 +986,34 @@ def parse_abbr_definitions(output: str) -> dict[str, AbbrInfo]:
         arguments = fields[separator + 1 :]
         if not arguments:
             continue
-        abbr = AbbrInfo(name=arguments[0], expansion=" ".join(arguments[1:]))
+        abbr = AbbrInfo(
+            name=clean_text(arguments[0]),
+            expansion=" ".join(arguments[1:]),
+        )
         index = 0
         while index < len(options):
             option = options[index]
             value = options[index + 1] if index + 1 < len(options) else ""
             if option in ("-p", "--position") and value:
-                abbr = replace(abbr, position=value)
+                abbr = replace(abbr, position=clean_text(value))
                 index += 2
             elif option.startswith("--position="):
-                abbr = replace(abbr, position=option.partition("=")[2])
+                abbr = replace(abbr, position=clean_text(option.partition("=")[2]))
                 index += 1
             elif option in ("-r", "--regex") and value:
-                abbr = replace(abbr, regex=value)
+                abbr = replace(abbr, regex=clean_text(value))
                 index += 2
             elif option.startswith("--regex="):
-                abbr = replace(abbr, regex=option.partition("=")[2])
+                abbr = replace(abbr, regex=clean_text(option.partition("=")[2]))
                 index += 1
             elif option in ("-f", "--function") and value:
-                abbr = replace(abbr, function=value)
+                abbr = replace(abbr, function=clean_text(value))
                 index += 2
             elif option.startswith("--function="):
-                abbr = replace(abbr, function=option.partition("=")[2])
+                abbr = replace(abbr, function=clean_text(option.partition("=")[2]))
                 index += 1
             elif option.startswith("--set-cursor"):
-                abbr = replace(abbr, cursor=option.partition("=")[2])
+                abbr = replace(abbr, cursor=clean_text(option.partition("=")[2]))
                 index += 1
             else:
                 index += 1
