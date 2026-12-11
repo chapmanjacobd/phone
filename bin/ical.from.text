@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+
+"""Turn a block of prose into one iCalendar file under /tmp.
+
+The input may be given as arguments or on standard input.  The script finds a
+date, an optional time or time range, an optional duration, and treats the rest
+as the event title and description:
+
+    ical.from.text Lunch with Bob tomorrow at noon
+    ical.from.text "Standup 2026-12-11 09:30 for 15 minutes"
+    ical.from.text --gcal Lunch with Bob tomorrow at noon
+    printf 'Dentist Jan 5th at 3pm\nBring insurance card\n' | ical.from.text
+
+Supported prose includes ISO and numeric dates, month names, ``today``,
+``tomorrow``, ``tonight``, weekdays (with ``next``/``this``), ``in N days``,
+``noon``/``midnight``, periods such as ``morning``, 12- and 24-hour times,
+ranges such as ``2-4pm`` or ``from 3pm to 5pm``, and durations such as
+``for 90 minutes``.  A date without a time becomes an all-day event.  A time
+without a date uses today when it is still ahead, otherwise tomorrow.  An
+event without an end time lasts one hour.
+
+Only one file is written per invocation; its path is printed to stdout.  If
+the same event is parsed twice the same path is reused.  With ``--gcal`` no
+file is written; a Google Calendar add-event URL is printed instead.
+
+A comma in the first remaining line splits the title from the description, so
+``Dentist Jan 5th at 3pm, bring insurance card`` yields the title ``Dentist``
+and the description ``bring insurance card``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import logging
+import os
+import re
+import sys
+import unicodedata
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import TextIO
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+from dateutil import parser as date_parser
+from dateutil.relativedelta import relativedelta
+
+LOG = logging.getLogger("ical.from.text")
+
+DEFAULT_OUTPUT_DIR = Path("/tmp")
+DEFAULT_DURATION = timedelta(hours=1)
+FALLBACK_TITLE = "Untitled event"
+GOOGLE_CALENDAR_RENDER = "https://calendar.google.com/calendar/render"
+
+# RFC 5545 limits a content line to 75 octets, excluding CRLF.
+LINE_OCTETS = 75
+
+_MONTH = (
+    r"(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|"
+    r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
+    r"december|dec)"
+)
+_WEEKDAY = (
+    r"(?:monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|"
+    r"thu|friday|fri|saturday|sat|sunday|sun)"
+)
+_MERIDIEM = r"(?:a\.?m\.?|p\.?m\.?)"
+
+_ISO_DATETIME = re.compile(
+    r"(?:\bon\s+)?\b(?P<date>\d{4}-\d{2}-\d{2})[T ]"
+    r"(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d)(?::[0-5]\d)?"
+    r"(?P<offset>Z|[+-]\d{2}:?\d{2})?\b"
+)
+_ISO_DATE = re.compile(r"(?:\bon\s+)?\b\d{4}-\d{2}-\d{2}\b", re.IGNORECASE)
+_NUMERIC_DATE = re.compile(
+    r"(?:\bon\s+)?\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", re.IGNORECASE
+)
+_MONTH_DAY = re.compile(
+    rf"(?:\bon\s+)?\b{_MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?"
+    rf"(?:\s*,?\s*\d{{4}})?\b",
+    re.IGNORECASE,
+)
+_DAY_MONTH = re.compile(
+    rf"(?:\bon\s+)?\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}\.?"
+    rf"(?:\s*,?\s*\d{{4}})?\b",
+    re.IGNORECASE,
+)
+_RELATIVE_DATE = re.compile(
+    r"(?:\bon\s+)?\b(?:the\s+day\s+after\s+tomorrow|day\s+after\s+tomorrow|"
+    r"today|tonight|tomorrow|next\s+week|in\s+\d+\s+(?:days?|weeks?))\b",
+    re.IGNORECASE,
+)
+_WEEKDAY_DATE = re.compile(
+    rf"(?:\bon\s+)?\b(?P<qualifier>next|this|coming|upcoming)\s+"
+    rf"(?P<weekday>{_WEEKDAY})\b|(?:\bon\s+)?\b(?P<plain>{_WEEKDAY})\b",
+    re.IGNORECASE,
+)
+
+_ALL_DAY = re.compile(r"\ball[\s-]?day\b", re.IGNORECASE)
+_DURATION = re.compile(
+    r"\b(?:for\s+)?(?P<amount>\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>hours?|hrs?|h|minutes?|mins?|min|m)\b",
+    re.IGNORECASE,
+)
+_DURATION_AN_HOUR = re.compile(r"\bfor\s+(?:an?|one)\s+hour\b", re.IGNORECASE)
+_DURATION_A_MINUTE = re.compile(r"\bfor\s+(?:an?|one)\s+minute\b", re.IGNORECASE)
+_DURATION_HALF_HOUR = re.compile(
+    r"\bfor\s+(?:half\s+an?\s+hour|an?\s+half\s+hour)\b", re.IGNORECASE
+)
+
+_RANGE = re.compile(
+    rf"(?<![\w:])(?P<prefix>(?:from|at)\s+)?"
+    rf"(?P<start_hour>\d{{1,2}})(?::(?P<start_minute>[0-5]\d))?"
+    rf"\s*(?P<start_mer>{_MERIDIEM})?"
+    rf"\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b|\bthrough\b)\s*"
+    rf"(?P<end_hour>\d{{1,2}})(?::(?P<end_minute>[0-5]\d))?"
+    rf"\s*(?P<end_mer>{_MERIDIEM})?(?!\w)",
+    re.IGNORECASE,
+)
+_CLOCK = re.compile(
+    rf"(?<![\w:])(?P<prefix>(?:at|by|around)\s+)?"
+    rf"(?P<hour>\d{{1,2}})(?::(?P<minute>[0-5]\d))?"
+    rf"\s*(?P<mer>{_MERIDIEM})(?!\w)",
+    re.IGNORECASE,
+)
+_CLOCK_24 = re.compile(
+    r"(?<![\w:])(?P<prefix>(?:at|by|around)\s+)?"
+    r"(?P<hour>\d{1,2}):(?P<minute>[0-5]\d)(?![\d:])"
+)
+_NOON = re.compile(r"\b(?:at\s+)?(?P<word>noon|midday|midnight)\b", re.IGNORECASE)
+_BARE_HOUR = re.compile(
+    r"\b(?P<prefix>(?:at|by|around)\s+)(?P<hour>\d{1,2})(?![\d:])", re.IGNORECASE
+)
+_PERIOD = re.compile(
+    r"\b(?:(?:in\s+the|this)\s+)?(?P<period>morning|afternoon|evening|night)\b",
+    re.IGNORECASE,
+)
+
+_PERIOD_HOURS = {
+    "morning": 9,
+    "afternoon": 14,
+    "evening": 19,
+    "night": 21,
+}
+_WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+@dataclass(frozen=True)
+class Event:
+    """A calendar event ready to be rendered."""
+
+    title: str
+    start: datetime
+    end: datetime
+    all_day: bool = False
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class _TimeSpec:
+    """Times found in the text, before a date is attached."""
+
+    start: time
+    end: time | None
+    bare: bool
+    spans: tuple[tuple[int, int], ...]
+
+
+def _overlaps(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
+    return any(start < span[1] and span[0] < end for start, end in spans)
+
+
+def _find(
+    pattern: re.Pattern[str], text: str, spans: list[tuple[int, int]]
+) -> re.Match[str] | None:
+    """Return the first match that does not overlap an already used span."""
+    for match in pattern.finditer(text):
+        if not _overlaps(match.span(), spans):
+            return match
+    return None
+
+
+def _local_zone() -> tzinfo:
+    """Return the IANA zone for this machine, falling back to the fixed offset."""
+    name = os.environ.get("TZ")
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (KeyError, ValueError):
+            pass
+    try:
+        target = str(Path("/etc/localtime").resolve())
+        if "zoneinfo/" in target:
+            return ZoneInfo(target.split("zoneinfo/", 1)[1])
+    except (OSError, KeyError, ValueError):
+        pass
+    return datetime.now().astimezone().tzinfo or UTC
+
+
+def _coerce_now(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(_local_zone())
+    if now.tzinfo is None:
+        return now.replace(tzinfo=_local_zone())
+    return now
+
+
+def _parse_date_fragment(fragment: str, now: datetime) -> date:
+    """Parse a date fragment with dateutil, rolling past dates into next year."""
+    cleaned = re.sub(r"^\s*on\s+", "", fragment, flags=re.IGNORECASE).strip()
+    explicit_year = bool(re.search(r"\b(?:19|20)\d{2}\b", cleaned)) or bool(
+        re.search(r"/\d{2,4}\b", cleaned)
+    )
+    default = datetime.combine(now.date(), time(0, 0), tzinfo=now.tzinfo)
+    parsed = date_parser.parse(cleaned, default=default).date()
+    if not explicit_year and parsed < now.date():
+        parsed = parsed + relativedelta(years=1)
+    return parsed
+
+
+def _find_date(
+    text: str, spans: list[tuple[int, int]], now: datetime
+) -> tuple[date | None, time | None, tuple[int, int] | None]:
+    """Find the first date and return it with any implied time of day."""
+    match = _find(_ISO_DATETIME, text, spans)
+    if match is not None:
+        try:
+            value = _parse_date_fragment(match.group("date"), now)
+        except (ValueError, OverflowError):
+            pass
+        else:
+            clock = time(int(match.group("hour")), int(match.group("minute")))
+            offset = match.group("offset")
+            if offset:
+                if offset.upper() == "Z":
+                    source_zone: tzinfo = UTC
+                else:
+                    sign = 1 if offset[0] == "+" else -1
+                    digits = offset[1:].replace(":", "")
+                    source_zone = timezone(
+                        sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+                    )
+                absolute = datetime.combine(value, clock, tzinfo=source_zone)
+                local = absolute.astimezone(now.tzinfo or UTC)
+                value, clock = local.date(), local.time()
+            return value, clock, match.span()
+
+    for pattern in (_ISO_DATE, _NUMERIC_DATE, _MONTH_DAY, _DAY_MONTH):
+        match = _find(pattern, text, spans)
+        if match is None:
+            continue
+        try:
+            return _parse_date_fragment(match.group(0), now), None, match.span()
+        except (ValueError, OverflowError):
+            continue
+
+    match = _find(_RELATIVE_DATE, text, spans)
+    if match is not None:
+        phrase = match.group(0).lower()
+        if "day after tomorrow" in phrase:
+            days = 2
+        elif "tomorrow" in phrase:
+            days = 1
+        elif "next week" in phrase:
+            days = 7
+        elif relative := re.search(r"in\s+(\d+)\s+(days?|weeks?)", phrase):
+            amount = int(relative.group(1))
+            days = amount * 7 if relative.group(2).startswith("week") else amount
+        else:
+            days = 0
+        implied = time(20, 0) if "tonight" in phrase else None
+        return now.date() + timedelta(days=days), implied, match.span()
+
+    match = _find(_WEEKDAY_DATE, text, spans)
+    if match is not None:
+        qualifier = (match.group("qualifier") or "").lower()
+        name = (match.group("weekday") or match.group("plain") or "").lower()[:3]
+        ahead = (_WEEKDAYS.index(name) - now.date().weekday()) % 7
+        if qualifier in {"next", "coming", "upcoming"} and ahead == 0:
+            ahead = 7
+        return now.date() + timedelta(days=ahead), None, match.span()
+
+    return None, None, None
+
+
+def _find_duration(
+    text: str, spans: list[tuple[int, int]]
+) -> tuple[timedelta | None, tuple[int, int] | None]:
+    """Return a duration and the span that expressed it."""
+    for pattern, amount in (
+        (_DURATION_HALF_HOUR, timedelta(minutes=30)),
+        (_DURATION_AN_HOUR, timedelta(hours=1)),
+        (_DURATION_A_MINUTE, timedelta(minutes=1)),
+    ):
+        match = _find(pattern, text, spans)
+        if match is not None:
+            return amount, match.span()
+
+    match = _find(_DURATION, text, spans)
+    if match is None:
+        return None, None
+    value = float(match.group("amount"))
+    if match.group("unit").lower().startswith("h"):
+        return timedelta(hours=value), match.span()
+    return timedelta(minutes=value), match.span()
+
+
+def _hour24(hour: int, meridiem: str | None) -> int:
+    if not meridiem:
+        return hour
+    if meridiem.lower().replace(".", "") == "am":
+        return 0 if hour == 12 else hour
+    return 12 if hour == 12 else hour + 12
+
+
+def _assume_hour(hour: int) -> int:
+    """Give a lone hour an afternoon reading when that is the usual intent."""
+    return hour + 12 if 1 <= hour <= 6 else hour
+
+
+def _range_match(
+    pattern: re.Pattern[str], text: str, spans: list[tuple[int, int]]
+) -> re.Match[str] | None:
+    """Find a range that is clearly a clock range, not two plain numbers."""
+    for match in pattern.finditer(text):
+        if _overlaps(match.span(), spans):
+            continue
+        start_hour = int(match.group("start_hour"))
+        end_hour = int(match.group("end_hour"))
+        if start_hour > 23 or end_hour > 23:
+            continue
+        explicit_context = bool(
+            match.group("prefix")
+            or match.group("start_mer")
+            or match.group("end_mer")
+            or ":" in match.group(0)
+        )
+        if not explicit_context:
+            continue
+        return match
+    return None
+
+
+def _range_times(match: re.Match[str]) -> _TimeSpec:
+    start_hour = int(match.group("start_hour"))
+    end_hour = int(match.group("end_hour"))
+    start_minute = int(match.group("start_minute") or 0)
+    end_minute = int(match.group("end_minute") or 0)
+    start_mer = match.group("start_mer")
+    end_mer = match.group("end_mer")
+
+    if start_mer and not end_mer:
+        if end_hour == 12:
+            end_mer = start_mer
+        elif end_hour < start_hour:
+            end_mer = "pm" if start_mer.lower().startswith("a") else "am"
+        else:
+            end_mer = start_mer
+    elif end_mer and not start_mer:
+        if start_hour == 12:
+            start_mer = end_mer
+        elif start_hour > end_hour:
+            start_mer = "am" if end_mer.lower().startswith("p") else "pm"
+        else:
+            start_mer = end_mer
+    elif not start_mer and not end_mer:
+        start_hour = _assume_hour(start_hour)
+        end_hour = _assume_hour(end_hour)
+
+    return _TimeSpec(
+        start=time(_hour24(start_hour, start_mer), start_minute),
+        end=time(_hour24(end_hour, end_mer), end_minute),
+        bare=False,
+        spans=(match.span(),),
+    )
+
+
+def _find_time(text: str, spans: list[tuple[int, int]]) -> _TimeSpec | None:
+    """Find the event's clock time, preferring ranges over single times."""
+    range_match = _range_match(_RANGE, text, spans)
+    if range_match is not None:
+        return _range_times(range_match)
+
+    match = _find(_CLOCK, text, spans)
+    if match is not None and int(match.group("hour")) <= 23:
+        hour = _hour24(int(match.group("hour")), match.group("mer"))
+        return _TimeSpec(
+            time(hour, int(match.group("minute") or 0)),
+            None,
+            False,
+            (match.span(),),
+        )
+
+    match = _find(_CLOCK_24, text, spans)
+    if match is not None and int(match.group("hour")) <= 23:
+        clock = time(int(match.group("hour")), int(match.group("minute")))
+        return _TimeSpec(clock, None, False, (match.span(),))
+
+    match = _find(_NOON, text, spans)
+    if match is not None:
+        word = match.group("word").lower()
+        hour = 0 if word == "midnight" else 12
+        return _TimeSpec(time(hour), None, False, (match.span(),))
+
+    match = _find(_BARE_HOUR, text, spans)
+    if match is not None and int(match.group("hour")) <= 23:
+        hour = int(match.group("hour"))
+        period = _find(_PERIOD, text, spans)
+        if period is None:
+            return _TimeSpec(time(hour), None, True, (match.span(),))
+        name = period.group("period").lower()
+        if name in {"afternoon", "evening", "night"} and hour < 12:
+            hour += 12
+        elif name == "morning" and hour == 12:
+            hour = 0
+        return _TimeSpec(time(hour), None, False, (match.span(), period.span()))
+
+    match = _find(_PERIOD, text, spans)
+    if match is not None:
+        hour = _PERIOD_HOURS[match.group("period").lower()]
+        return _TimeSpec(time(hour), None, False, (match.span(),))
+
+    return None
+
+
+def _next_bare_hour(hour: int, now: datetime) -> datetime:
+    """Return the next future 12-hour interpretation of a lone hour."""
+    zone = now.tzinfo or UTC
+    candidates = []
+    for offset in (0, 1):
+        day = now.date() + timedelta(days=offset)
+        for candidate in {hour, (hour + 12) % 24}:
+            candidates.append(datetime.combine(day, time(candidate), tzinfo=zone))
+    return min(candidate for candidate in candidates if candidate >= now)
+
+
+def _clean_lines(text: str, spans: list[tuple[int, int]]) -> list[str]:
+    """Blank out the date/time text and tidy what remains line by line."""
+    characters = list(text)
+    for start, end in spans:
+        characters[start:end] = " " * (end - start)
+
+    cleaned = []
+    for line in "".join(characters).splitlines():
+        line = re.sub(r"\s+", " ", line).strip()
+        line = re.sub(r"\s+([,.;:!?])", r"\1", line)
+        line = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", line)
+        line = line.strip(" \t,;:-–—")
+        cleaned.append(line)
+    return cleaned
+
+
+def _title_and_description(text: str, spans: list[tuple[int, int]]) -> tuple[str, str]:
+    lines = [line for line in _clean_lines(text, spans) if line]
+    if not lines:
+        return FALLBACK_TITLE, ""
+
+    title = lines[0]
+    description_parts: list[str] = []
+    if "," in title:
+        title, rest = title.split(",", 1)
+        title = title.strip()
+        if rest.strip():
+            description_parts.append(rest.strip())
+    description_parts.extend(lines[1:])
+
+    if not title:
+        title = FALLBACK_TITLE
+    return title, "\n".join(description_parts).strip()
+
+
+def parse_event(text: str, *, now: datetime | None = None) -> Event:
+    """Parse *text* into an :class:`Event`."""
+    text = text.strip()
+    if not text:
+        raise ValueError("no text given")
+    now = _coerce_now(now)
+    spans: list[tuple[int, int]] = []
+
+    all_day_word = _find(_ALL_DAY, text, spans)
+    if all_day_word is not None:
+        spans.append(all_day_word.span())
+
+    duration, duration_span = _find_duration(text, spans)
+    if duration_span is not None:
+        spans.append(duration_span)
+
+    event_date, implied_clock, date_span = _find_date(text, spans, now)
+    if date_span is not None:
+        spans.append(date_span)
+
+    time_spec = _find_time(text, spans)
+    if time_spec is not None:
+        spans.extend(time_spec.spans)
+
+    if time_spec is None and implied_clock is not None:
+        time_spec = _TimeSpec(implied_clock, None, False, ())
+
+    zone = now.tzinfo or UTC
+    if time_spec is None:
+        if event_date is None:
+            raise ValueError("no date or time found in input")
+        start = datetime.combine(event_date, time(0, 0), tzinfo=zone)
+        end = start + timedelta(days=1)
+        all_day = True
+    else:
+        all_day = False
+        if time_spec.bare:
+            if implied_clock is not None and event_date is not None:
+                start = datetime.combine(event_date, implied_clock, tzinfo=zone)
+            elif event_date is None:
+                start = _next_bare_hour(time_spec.start.hour, now)
+            else:
+                hour = _assume_hour(time_spec.start.hour)
+                start = datetime.combine(
+                    event_date, time(hour, time_spec.start.minute), tzinfo=zone
+                )
+        elif event_date is None:
+            start = datetime.combine(now.date(), time_spec.start, tzinfo=zone)
+            if start < now:
+                start += timedelta(days=1)
+        else:
+            start = datetime.combine(event_date, time_spec.start, tzinfo=zone)
+
+        if time_spec.end is not None:
+            end = datetime.combine(start.date(), time_spec.end, tzinfo=zone)
+            if end <= start:
+                end += timedelta(days=1)
+        elif duration is not None:
+            end = start + duration
+        else:
+            end = start + DEFAULT_DURATION
+        if end <= start:
+            end = start + DEFAULT_DURATION
+
+    title, description = _title_and_description(text, spans)
+    LOG.debug(
+        "parsed title=%r start=%s end=%s all_day=%s description=%r",
+        title,
+        start.isoformat(),
+        end.isoformat(),
+        all_day,
+        description,
+    )
+    return Event(
+        title=title,
+        start=start,
+        end=end,
+        all_day=all_day,
+        description=description,
+    )
+
+
+def _escape(value: str) -> str:
+    """Escape a text value for an iCalendar property."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\n")
+    )
+
+
+def _fold(line: str) -> str:
+    """Fold a content line to 75 octets without splitting UTF-8 characters."""
+    if len(line.encode("utf-8")) <= LINE_OCTETS:
+        return line
+
+    chunks: list[str] = []
+    current = ""
+    current_octets = 0
+    limit = LINE_OCTETS
+    for character in line:
+        size = len(character.encode("utf-8"))
+        if current_octets + size > limit:
+            chunks.append(current)
+            current = ""
+            current_octets = 0
+            limit = LINE_OCTETS - 1  # continuation lines start with a space
+        current += character
+        current_octets += size
+    if current:
+        chunks.append(current)
+    return "\r\n ".join(chunks)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _uid(event: Event) -> str:
+    digest = hashlib.sha1(
+        f"{event.title}|{event.start.isoformat()}".encode()
+    ).hexdigest()[:16]
+    return f"{digest}@ical.from.text"
+
+
+def render_ics(event: Event, *, now: datetime | None = None) -> str:
+    """Render *event* as an iCalendar document."""
+    now = _coerce_now(now)
+    stamp = _as_utc(now).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//ical.from.text//EN",
+        "CALSCALE:GREGORIAN",
+        "BEGIN:VEVENT",
+        f"UID:{_uid(event)}",
+        f"DTSTAMP:{stamp}",
+    ]
+
+    if event.all_day:
+        end_date = event.end.date()
+        if end_date <= event.start.date():
+            end_date = event.start.date() + timedelta(days=1)
+        lines.append(f"DTSTART;VALUE=DATE:{event.start:%Y%m%d}")
+        lines.append(f"DTEND;VALUE=DATE:{end_date:%Y%m%d}")
+    else:
+        lines.append(f"DTSTART:{_as_utc(event.start):%Y%m%dT%H%M%SZ}")
+        lines.append(f"DTEND:{_as_utc(event.end):%Y%m%dT%H%M%SZ}")
+
+    lines.append(f"SUMMARY:{_escape(event.title)}")
+    if event.description:
+        lines.append(f"DESCRIPTION:{_escape(event.description)}")
+    lines.extend(["END:VEVENT", "END:VCALENDAR"])
+    return "".join(f"{_fold(line)}\r\n" for line in lines)
+
+
+def _slug(title: str) -> str:
+    ascii_title = (
+        unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
+    return slug[:40].strip("-") or "event"
+
+
+def output_path(event: Event, directory: Path) -> Path:
+    """Return the single output path for *event*."""
+    if event.all_day:
+        stamp = event.start.strftime("%Y%m%d")
+    else:
+        stamp = event.start.strftime("%Y%m%d-%H%M")
+    return directory / f"{_slug(event.title)}-{stamp}.ics"
+
+
+def google_calendar_url(event: Event) -> str:
+    """Return a Google Calendar link that opens *event* for saving."""
+    if event.all_day:
+        end_date = event.end.date()
+        if end_date <= event.start.date():
+            end_date = event.start.date() + timedelta(days=1)
+        dates = f"{event.start:%Y%m%d}/{end_date:%Y%m%d}"
+    else:
+        dates = (
+            f"{_as_utc(event.start):%Y%m%dT%H%M%SZ}/{_as_utc(event.end):%Y%m%dT%H%M%SZ}"
+        )
+
+    parameters = {
+        "action": "TEMPLATE",
+        "text": event.title,
+        "dates": dates,
+    }
+    if event.description:
+        parameters["details"] = event.description
+    return f"{GOOGLE_CALENDAR_RENDER}?{urlencode(parameters)}"
+
+
+def _configure_logging(verbosity: int) -> None:
+    level = logging.WARNING
+    if verbosity == 1:
+        level = logging.INFO
+    elif verbosity >= 2:
+        level = logging.DEBUG
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        logging.Formatter("%(levelname)s: %(message)s" if verbosity else "%(message)s")
+    )
+    LOG.handlers[:] = [handler]
+    LOG.setLevel(level)
+    LOG.propagate = False
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    output_dir: Path | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Run the command and return its exit status."""
+    argument_parser = argparse.ArgumentParser(
+        prog="ical.from.text",
+        description="Turn a block of text into one iCalendar file under /tmp.",
+        epilog=(
+            "Pass the text as arguments, or pipe it on stdin. "
+            "Without --gcal one iCalendar file is written per invocation; "
+            "--gcal writes no file."
+        ),
+    )
+    argument_parser.add_argument(
+        "-g",
+        "--gcal",
+        action="store_true",
+        help="print a Google Calendar add-event URL instead of writing a file",
+    )
+    argument_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="explain parsing decisions (repeat for more detail)",
+    )
+    argument_parser.add_argument(
+        "text",
+        nargs="*",
+        metavar="TEXT",
+        help="event text; read from stdin when omitted",
+    )
+    args = argument_parser.parse_args(argv)
+    _configure_logging(args.verbose)
+
+    stream = stdin if stdin is not None else sys.stdin
+    if args.text:
+        text = " ".join(args.text)
+    elif not stream.isatty():
+        text = stream.read()
+    else:
+        argument_parser.print_usage(sys.stderr)
+        print(
+            "ical.from.text: no text given (pass arguments or pipe stdin)",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        event = parse_event(text, now=now)
+    except (ValueError, OverflowError) as error:
+        LOG.error("%s", error)
+        return 2
+
+    if args.gcal:
+        print(google_calendar_url(event))
+        LOG.info(
+            "Google Calendar URL for title=%r start=%s end=%s all_day=%s",
+            event.title,
+            event.start.isoformat(),
+            event.end.isoformat(),
+            event.all_day,
+        )
+        return 0
+
+    content = render_ics(event, now=now)
+    directory = Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
+    path = output_path(event, directory)
+    temporary = path.with_name(f"{path.name}.tmp")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(content, encoding="utf-8", newline="")
+        os.replace(temporary, path)
+    except OSError as error:
+        LOG.error("cannot write %s: %s", path, error)
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        return 1
+
+    print(path)
+    LOG.info(
+        "wrote %s (title=%r start=%s end=%s all_day=%s)",
+        path,
+        event.title,
+        event.start.isoformat(),
+        event.end.isoformat(),
+        event.all_day,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
