@@ -1,4 +1,4 @@
 # Defined interactively
 function file.handles.watch
-    repeat.slowly eval 'file.handles | lines.coln 1 | lines.sum.fish'
+    repeat.slowly eval 'file.handles | lines.column 1 | lines.sum.fish'
 end

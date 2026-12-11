@@ -1,5 +1,5 @@
 # Defined interactively
 function mpv
     command mpv $argv
-    kwin.FocusFollowsMouse
+    kwin.focus.follows.mouse
 end

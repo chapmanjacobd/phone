@@ -4,7 +4,7 @@ function timers.status
         if not contains $service -- firefox.service
             begin
                 pstree -a -p (systemd-pid-u $service)
-                timer.status $service
+                timers.log $service
             end | less -FSRXc
         end
     end

@@ -1,4 +1,4 @@
 # Defined interactively
 function wget
-    wget2 --user-agent="$(useragent)" $argv
+    wget2 --user-agent="$(urls.useragent)" $argv
 end

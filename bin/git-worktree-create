@@ -3,7 +3,7 @@
 # the worktree path on stdout so callers can cd into it.
 #
 # The first word becomes a directory and the remaining words become dashes,
-# matching `branchname`: "feature foo bar" -> "feature/foo-bar".
+# matching `git.branch.name`: "feature foo bar" -> "feature/foo-bar".
 set -euo pipefail
 
 if (( $# == 0 )); then

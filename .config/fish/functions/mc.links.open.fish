@@ -14,7 +14,7 @@ function mc.links.open
         set qty 7
     end
 
-    wipp ~/mc
+    fish -c 'wip.commit.auto ~/mc/'
 
     set tabs (head -n $qty $file)
 
@@ -30,5 +30,5 @@ function mc.links.open
     wait
     sed -i -e 1,"$qty"d $file
 
-    wipp ~/mc
+    fish -c 'wip.commit.auto -y ~/mc/'
 end
