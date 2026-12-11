@@ -7,7 +7,7 @@ function cmdsub.expand --description 'Replace the command substitution under the
     set -l buffer (commandline)
     set -l cursor (commandline --cursor)
 
-    set -l found (cmdsub.locate -- $buffer $cursor | string split ' ')
+    set -l found (cmdsub.locate -- "$buffer" $cursor | string split ' ')
     if test (count $found) -ne 4
         return 1
     end
