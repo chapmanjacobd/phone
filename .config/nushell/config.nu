@@ -1031,4 +1031,8 @@ def yank-last-arg [] {
     { target: $arg, hist_index: $idx } | to json | save --force $state_path
 }
 
-source "/home/xk/.local/share/cargo/env.nu"
+# rustup installs cargo outside PATH; Termux puts it in $PREFIX/bin already.
+let cargo_bin = ($env.HOME | path join ".cargo/bin")
+if ($cargo_bin | path exists) {
+    $env.PATH = ([$cargo_bin] ++ $env.PATH | uniq)
+}
