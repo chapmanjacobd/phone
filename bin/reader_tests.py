@@ -110,7 +110,60 @@ def test_default_pager_is_quittable(monkeypatch):
     monkeypatch.delenv("PAGER", raising=False)
     monkeypatch.delenv("READER_PAGER", raising=False)
     args = argparse.Namespace(pager=None)
-    assert reader.pager_command(args) == ["less", "-K", "-R"]
+    assert reader.pager_command(args) == ["less", "-K", "-R", "-S"]
+
+
+def test_less_gets_queue_position_prompt():
+    pager = reader.pager_for_file(["less", "-R", "-S"], "sub/b.md", 3, 12)
+    assert pager == ["less", "-R", "-S", "-M", "--prompt=M[3/12] sub/b\\.md — %pB%%"]
+
+
+def test_queue_prompt_escapes_less_metacharacters():
+    pager = reader.pager_for_file(["less"], "a?b:c\\d.md", 1, 1)
+    assert pager[-1] == "--prompt=M[1/1] a\\?b\\:c\\\\d\\.md — %pB%%"
+
+
+def test_queue_prompt_escapes_percent_in_path():
+    pager = reader.pager_for_file(["less"], "100% done.md", 1, 1)
+    assert pager[-1] == "--prompt=M[1/1] 100%% done\\.md — %pB%%"
+
+
+def test_user_prompt_is_left_alone():
+    for pager in (
+        ["less", "-P", "mine"],
+        ["less", "--prompt=Mmine"],
+        ["less", "-Pmine"],
+    ):
+        assert reader.pager_for_file(pager, "a.md", 1, 2) == pager
+
+
+def test_non_less_pager_gets_no_prompt():
+    assert reader.pager_for_file(["bat", "--paging=always"], "a.md", 1, 2) == [
+        "bat",
+        "--paging=always",
+    ]
+
+
+def test_pipe_prompt_omits_percent():
+    pager = reader.pager_for_file(["less"], "a.md", 1, 2, percent=False)
+    assert pager[-1] == "--prompt=M[1/2] a\\.md"
+
+
+def test_reader_passes_queue_position_to_less(tree, state, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "less.argv"
+    fake = bindir / "less"
+    fake.write_text(
+        f"#!/bin/sh\n{{ printf '%s|' \"$@\"; echo; }} >> {shlex.quote(str(log))}\n"
+    )
+    fake.chmod(0o755)
+    assert run(tree, state, "--include", "ch*", "--pager", str(fake)) == 0
+    lines = log.read_text().splitlines()
+    assert len(lines) == 3
+    assert "--prompt=M[1/3] ch1\\.md — %pB%%|" in lines[0]
+    assert "--prompt=M[2/3] ch2\\.md — %pB%%|" in lines[1]
+    assert "--prompt=M[3/3] ch10\\.md — %pB%%|" in lines[2]
 
 
 def test_natural_key_orders_numbered_files():

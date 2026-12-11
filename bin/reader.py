@@ -44,7 +44,7 @@ from pathlib import Path
 
 VERSION = "1.0"
 
-DEFAULT_PAGER = "less -K -R"
+DEFAULT_PAGER = "less -K -R -S"
 BINARY_PROBE = 8192
 DEFAULT_SKIP_DIRS = {
     ".git",
@@ -352,6 +352,32 @@ def _queue_options(args: argparse.Namespace) -> QueueOptions:
     )
 
 
+def _has_custom_prompt(pager: Sequence[str]) -> bool:
+    return any(arg == "-P" or arg.startswith(("-P", "--prompt")) for arg in pager)
+
+
+def _prompt_text(text: str) -> str:
+    """Escape text for a less prompt: % expands, and .?: start/end conditions."""
+    text = text.replace("\\", "\\\\").replace("%", "%%")
+    return re.sub(r"([.?:])", r"\\\1", text)
+
+
+def pager_for_file(
+    pager: Sequence[str], rel: str, position: int, total: int, percent: bool = True
+) -> list[str]:
+    """Add a per-file long prompt showing the queue position and read percent.
+
+    One less process per file means less's own %i/%m would always be 1/1, so the
+    position is baked into the prompt; only the percentage stays dynamic.
+    """
+    if Path(pager[0]).name != "less" or _has_custom_prompt(pager):
+        return list(pager)
+    label = f"[{position}/{total}] {_prompt_text(rel)}"
+    if percent:
+        label += " — %pB%%"
+    return [*pager, "-M", f"--prompt=M{label}"]
+
+
 def _read_root(
     root: Path, args: argparse.Namespace, start_override: str | None = None
 ) -> tuple[int, bool]:
@@ -412,7 +438,8 @@ def _read_root(
         state.set_cursor(rel)
         print(f"reader: [{opened}/{pending}] {rel}", file=sys.stderr)
         overlap = _overlap_lines(root, state.seen, rel, args.overlap)
-        code = _run_pager(pager, root / rel, overlap)
+        command = pager_for_file(pager, rel, opened, pending, percent=not overlap)
+        code = _run_pager(command, root / rel, overlap)
 
         if code == 0:
             state.mark_seen(rel)
