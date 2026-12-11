@@ -16,23 +16,22 @@
 # refused, and a range copies only its non-merge commits. A
 # commit that would add nothing because it is already applied or empty is
 # dropped unless --keep-empty is given. A commit outside the selected paths is
-# always dropped. Each kind of change has a policy: --add (which also covers
-# copies, since no copy detection is enabled), --rename, --modify, and
-# --delete. POLICY is include, ask, skip, or existing; --add takes only
-# include, ask, or skip, and --delete takes only include or skip.
-# include copies the change (the default), ask asks once per path the
-# destination does not have, skip leaves the kind out, and existing applies it
-# only when the path it starts from is already in the destination.
-# Answering yes to ask also adds the path's history, or just its base version
-# when that history is before the copy's base (see --history below). A rename
-# of a path the destination already has is not new and is applied without
-# asking. Enter repeats the previous answer, which the prompt shows in
-# capitals, so the first question defaults to no. Answering u goes back to the
-# previous question; e opens the file the path would get in the editor, only
-# to look at it, and then asks again. Any unrecognized answer is asked again
-# instead of being treated as no. Answering n also remembers the path: later
-# ask policies leave it out without asking, even when the file changes, until
-# --forget=PATH (repeatable) or --forget-all clears it.
+# always dropped. With --existing-only, changes that add a file or rename one
+# are ignored, so the destination never gains a path it did not already have.
+# --new=ask asks once per such path whether to copy it; yes also adds its
+# history, or just its base version when that history is before the copy's
+# base (see --history below). A rename of a path the destination already has
+# is not new and is copied without asking. Enter repeats the previous answer,
+# which the prompt shows in capitals, so the first question defaults to no.
+# Answering u goes back to the previous question; e opens the file the path
+# would get in the editor, only to look at it, and then asks again. Any
+# unrecognized answer is asked again instead of being treated as no. Answering
+# n also remembers the path: later copies leave it out without asking, even
+# when the file changes, until --forget=PATH (repeatable) or --forget-all
+# clears it.
+# --new=include still copies remembered paths, and --new=skip ignores the
+# memory. --diff-filter selects which kinds of change are copied, using the
+# same letters as git diff --diff-filter.
 #
 # Applying is automatic. The source pre-image blobs are copied into the
 # destination first, so a patch that does not apply verbatim is 3-way merged
@@ -120,7 +119,7 @@ Options:
                    before the copy's base (see --history). An addition of a path
                    the destination already has is treated as already applied
                    and dropped, as with --existing-only, and a rename of such a
-                   path is applied without asking. Enter repeats the
+                   path is copied without asking. Enter repeats the
                    previous answer, which the prompt shows in capitals, so the
                    first question defaults to no. u goes back to the previous
                    question; e opens the file the path would get in the
@@ -1084,13 +1083,11 @@ class Copy:
     def filter_new_changes(self, sha: str) -> None:
         """Keep changes to paths the destination has; ask about the rest.
 
-        Each change kind follows --new unless a per-kind policy overrides it.
-        Under ask, a rename of a path the destination has creates no new path
-        and is applied without asking. Under existing, only changes whose
-        pre-image path the destination has are copied; additions are always
-        skipped. Under skip, renames and copies are dropped even when their
-        source exists. Accepted paths enter the simulated file set, so later
-        commits need no second answer.
+        Added files and renames are dropped without asking under --new=skip, so
+        a rename leaves both sides alone and the old path stays untouched.
+        Under --new=ask, a rename of a path the destination has creates no new
+        path and is copied without asking. Accepted paths enter the simulated
+        file set, so later commits need no second answer.
         """
         included: list[Change] = []
         for change in self.changes[sha]:
@@ -1130,23 +1127,13 @@ class Copy:
                     # The target already exists, so this creates no path.
                     # Leave both sides alone, as --new=skip does.
                     continue
-                if policy == "existing" and src in self.filter_have:
-                    # The change starts from a path the destination has, so
-                    # it is an existing-file move or copy.
-                    included.append(change)
-                    if kind == "R":
-                        self.filter_have.discard(src)
-                    self.filter_have.add(dst)
-                    continue
-                if policy == "ask" and kind == "R" and src in self.filter_have:
+                if self.opts.new == "ask" and kind == "R" and src in self.filter_have:
                     # Renaming a path the destination has creates no new
                     # path, so copy the move without asking. The source is
                     # already there for am to merge against.
                     included.append(change)
                     self.filter_have.discard(src)
                     self.filter_have.add(dst)
-                    continue
-                if policy in ("skip", "existing"):
                     continue
                 if self.decide_new_path(dst, sha, kind, src):
                     included.append(change)
