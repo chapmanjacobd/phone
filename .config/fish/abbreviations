@@ -426,7 +426,10 @@ abbr -a -- du 'du --block-size=1 --summarize --total -h'
 abbr -a -- tr tr.unicode
 abbr -a -- wtm wt -m 4 --fstack
 abbr -a -- ip.addr ip.public
+abbr -a -- tmux.slow tmux detach-client -a
 abbr -a -- added.unstaged 'git untracked'
+abbr -a -- lower string lower
+abbr -a -- tmux.slow tmux detach-client -a
 abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
 abbr -a -- display set -gx DISPLAY :0
 abbr -a -- large.folders 'parallel lb filesystem usage --db {} --parents -D=-7 --folder-size=+500G ::: ~/disks/*.duckdb'
