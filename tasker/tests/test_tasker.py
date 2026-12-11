@@ -1252,6 +1252,14 @@ def test_tracked_actions_use_tasker_export_order() -> None:
     assert not out_of_order
 
 
+def test_tracked_entities_use_tasker_export_order() -> None:
+    """Tasker exports profiles and tasks in string order of their ``sr`` keys."""
+    root = _tracked_root()
+    for tag in ("Profile", "Task"):
+        ids = [element.get("sr", "") for element in root.findall(tag)]
+        assert ids == sorted(ids), tag
+
+
 def test_bt_volume_memory_uses_connection_event() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "BT Volume Memory")
@@ -1325,6 +1333,11 @@ def test_bt_music_off_stops_playback_for_audio_disconnects() -> None:
         ("%bt_major_class_name", "12", ""),
         ("%bt_major_class_name", "3", "*audio*"),
     ]
+
+    for stop in (actions[1], actions[4]):
+        assert stop.findtext("code") == "137"
+        assert stop.find("Int[@sr='arg0']").get("val") == "0"
+        assert stop.find("Str[@sr='arg1']") is not None
 
     assert actions[-1].find("Bundle/Vals/com.termux.execute.arguments").text == (
         "-c lt.stop"
