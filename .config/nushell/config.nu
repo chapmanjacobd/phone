@@ -1013,7 +1013,7 @@ def yank-last-arg [] {
         and $cursor == ($buf | str length)
         and ($buf | str ends-with $prev.target)
     )
-    let entries = (history | reverse | get -i command | default [])
+    let entries = (history | reverse | get command? | default [])
     let start = if $cycling { $prev.hist_index + 1 } else { 0 }
     mut idx = $start
     mut arg = ""
