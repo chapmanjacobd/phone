@@ -1269,11 +1269,11 @@ fi
 [ ! -e "$root/new-ask-missing-no/dep" ] ||
     fail 'new-ask-missing-no added dep'
 
-# A rename is a new path too. Saying yes moves the file; saying no leaves both
-# sides alone.
+# A rename whose source the destination already has creates no new path, so
+# it is copied without asking.
 new_dst_file new-ask-rename existing after
-if ! out=$(printf 'y\n' | git copy --new=ask "$existing_rename" \
-    "$root/new-ask-rename" 2>&1); then
+if ! out=$(git copy --new=ask "$existing_rename" \
+    "$root/new-ask-rename" </dev/null 2>&1); then
     fail "new-ask-rename failed: $out"
 fi
 [ -e "$root/new-ask-rename/existing" ] &&
@@ -1281,19 +1281,27 @@ fi
 [ "$(cat "$root/new-ask-rename/renamed-existing")" = after ] ||
     fail 'new-ask-rename did not create the target'
 case $out in
-    *"renaming 'existing'"*) ;;
-    *) fail "new-ask-rename did not describe the rename: $out" ;;
+    *'Copy it?'*) fail "new-ask-rename asked about an existing source: $out" ;;
 esac
 
-new_dst_file new-ask-rename-no existing after
-if ! out=$(printf 'n\n' | git copy --new=ask "$existing_rename" \
-    "$root/new-ask-rename-no" 2>&1); then
-    fail "new-ask-rename-no failed: $out"
+# A rename whose source the destination never had is still a new path, and
+# declining it leaves both sides alone.
+new_dst new-ask-rename-fresh-no
+head_before=$(git -C "$root/new-ask-rename-fresh-no" rev-parse HEAD)
+if ! out=$(printf 'n\n' | git copy --new=ask --history=full "$renamed" \
+    "$root/new-ask-rename-fresh-no" 2>&1); then
+    fail "new-ask-rename-fresh-no failed: $out"
 fi
-[ "$(cat "$root/new-ask-rename-no/existing")" = after ] ||
-    fail 'new-ask-rename-no changed the old path'
-[ -e "$root/new-ask-rename-no/renamed-existing" ] &&
-    fail 'new-ask-rename-no created the target'
+[ "$(git -C "$root/new-ask-rename-fresh-no" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'new-ask-rename-fresh-no changed the destination'
+[ -e "$root/new-ask-rename-fresh-no/old.txt" ] &&
+    fail 'new-ask-rename-fresh-no added the rename source'
+[ -e "$root/new-ask-rename-fresh-no/new.txt" ] &&
+    fail 'new-ask-rename-fresh-no created the target'
+case $out in
+    *"renaming 'old.txt'"*) ;;
+    *) fail "new-ask-rename-fresh-no did not describe the rename: $out" ;;
+esac
 
 # A rename whose source the destination never had pulls in the commit that
 # adds the source, without a separate --missing question.
@@ -1364,17 +1372,20 @@ case $out in
     *) fail "new-ask-edit did not offer e: $out" ;;
 esac
 
-# A rename previews the target's content, not the source it leaves behind.
-new_dst_file new-ask-edit-rename existing after
+# A rename's preview shows the target's content, not the source it leaves
+# behind.
+new_dst new-ask-edit-rename
 rm -f "$root/previewed"
-if ! out=$(printf 'e\nn\n' | env GIT_EDITOR="$preview_editor" \
-    git copy --new=ask "$existing_rename" "$root/new-ask-edit-rename" 2>&1); then
+if ! out=$(printf 'e\ny\n' | env GIT_EDITOR="$preview_editor" \
+    git copy --new=ask "$renamed" "$root/new-ask-edit-rename" 2>&1); then
     fail "new-ask-edit-rename failed: $out"
 fi
-[ "$(cat "$root/previewed")" = after ] ||
+[ "$(cat "$root/previewed")" = old ] ||
     fail 'new-ask-edit-rename did not preview the renamed file'
-[ -e "$root/new-ask-edit-rename/renamed-existing" ] &&
-    fail 'new-ask-edit-rename copied the declined target'
+[ "$(cat "$root/new-ask-edit-rename/new.txt")" = old ] ||
+    fail 'new-ask-edit-rename did not copy the renamed file'
+[ -e "$root/new-ask-edit-rename/old.txt" ] &&
+    fail 'new-ask-edit-rename kept the rename source'
 
 # A change to a path the destination lacks previews the version it would get.
 new_dst new-ask-edit-modify
