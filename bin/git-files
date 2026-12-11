@@ -1,13 +1,213 @@
 #!/usr/bin/env fish
-if test (count $argv) -eq 0
-    echo 'Usage: git files <commit|range>' >&2
+# Print changed paths from a commit, a revision range, or the working tree.
+#
+# A single commit means the changes introduced by that commit. Ranges such as
+# A..B, A...B, and A^! use git diff. With no revision, read git status.
+set -l usage 'Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
+
+Options:
+  --class=<letters>       Status letters to include (default: AM)
+  --field=old|new|both    Path for renames/copies (default: new)
+  --staged                Match the index side of git status
+  --unstaged              Match the worktree side of git status
+  --both                  Match either side (default)
+  --status                Force git status, even with arguments
+  --history               Force git diff/show, even without a revision
+  -h, --help'
+
+set -l class AM
+set -l field new
+set -l dimension both
+set -l mode auto
+set -l args
+
+while set -q argv[1]
+    switch $argv[1]
+        case '--class=*'
+            set class (string replace -- '--class=' '' $argv[1])
+        case --class
+            set -e argv[1]
+            if not set -q argv[1]
+                echo 'git files: --class needs a value' >&2
+                return 2
+            end
+            set class $argv[1]
+        case '--field=*'
+            set field (string replace -- '--field=' '' $argv[1])
+        case --field
+            set -e argv[1]
+            if not set -q argv[1]
+                echo 'git files: --field needs a value' >&2
+                return 2
+            end
+            set field $argv[1]
+        case --staged
+            set dimension staged
+        case --unstaged
+            set dimension unstaged
+        case --both
+            set dimension both
+        case --status
+            set mode status
+        case --history
+            set mode history
+        case -h --help
+            printf '%s\n' $usage
+            return 0
+        case --
+            set -e argv[1]
+            set args $args -- $argv
+            break
+        case '-*'
+            set -a args $argv[1]
+        case '*'
+            set args $args $argv
+            break
+    end
+    set -e argv[1]
+end
+
+switch $field
+    case old new both
+    case '*'
+        echo "git files: invalid --field '$field' (want old, new, or both)" >&2
+        return 2
+end
+
+if test -z "$class"
+    echo 'git files: --class cannot be empty' >&2
     return 2
 end
 
-set -l root (git rev-parse --show-toplevel 2>/dev/null)
-if test $status -ne 0
-    echo 'Not inside a git repository' >&2
-    return 1
+# A non-option argument is a revision. Everything after "--" is a pathspec.
+set -l revisions
+set -l after_separator 0
+for arg in $args
+    if test $after_separator = 1
+        continue
+    end
+    if test "$arg" = --
+        set after_separator 1
+    else if not string match -q -- '-*' "$arg"
+        set -a revisions $arg
+    end
 end
 
-git -C $root diff --name-only --diff-filter=AM $argv
+if test $mode = auto
+    if test (count $revisions) -gt 0
+        set mode history
+    else
+        set mode status
+    end
+end
+
+if test $mode = history; and test "$class" = unmerged -o "$class" = '??'
+    echo "git files: '$class' is only available in the working tree" >&2
+    return 2
+end
+
+if test $mode = history
+    set -l detect -M
+    if string match -q -- '*C*' "$class"
+        set detect -M -C
+    end
+
+    set -l git_cmd git diff
+    if test (count $revisions) -eq 1
+        set -l rev $revisions[1]
+        if not string match -q -- '*..*' "$rev"; and not string match -q -- '*^!*' "$rev"
+            set git_cmd git show
+        end
+    end
+
+    set -l entries
+    if test "$git_cmd" = 'git show'
+        set entries (command git show --format= --name-status -z $detect --diff-filter=$class $args | string split0)
+    else
+        set entries (command git diff --name-status -z $detect --diff-filter=$class $args | string split0)
+    end
+
+    set -l i 1
+    while test $i -le (count $entries)
+        set -l kind (string sub -l 1 -- "$entries[$i]")
+        set -l next (math $i + 1)
+        if test "$kind" = R -o "$kind" = C
+            set -l old $entries[$next]
+            set -l next2 (math $i + 2)
+            set -l new $entries[$next2]
+            switch $field
+                case old
+                    printf '%s\n' "$old"
+                case new
+                    printf '%s\n' "$new"
+                case both
+                    printf '%s -> %s\n' "$old" "$new"
+            end
+            set i (math $i + 3)
+        else
+            printf '%s\n' "$entries[$next]"
+            set i (math $i + 2)
+        end
+    end
+    return
+end
+
+set -l entries (command git status -z $args | string split0)
+set -l i 1
+while test $i -le (count $entries)
+    set -l entry $entries[$i]
+    set -l x (string sub -s 1 -l 1 -- "$entry")
+    set -l y (string sub -s 2 -l 1 -- "$entry")
+    set -l path (string sub -s 4 -- "$entry")
+    set -l old ''
+
+    if test "$x" = R -o "$x" = C
+        set -l next (math $i + 1)
+        set old $entries[$next]
+        set i (math $i + 1)
+    end
+
+    set -l matched 0
+    if test "$class" = unmerged
+        if contains -- "$x$y" DD AU UD UA DU AA UU
+            set matched 1
+        end
+    else
+        set -l letters (string split '' $class)
+        switch $dimension
+            case staged
+                if contains -- $x $letters
+                    set matched 1
+                end
+            case unstaged
+                if contains -- $y $letters
+                    set matched 1
+                end
+            case both
+                if contains -- $x $letters; or contains -- $y $letters
+                    set matched 1
+                end
+        end
+    end
+
+    if test $matched = 1
+        switch $field
+            case old
+                if test -n "$old"
+                    printf '%s\n' "$old"
+                else
+                    printf '%s\n' "$path"
+                end
+            case new
+                printf '%s\n' "$path"
+            case both
+                if test -n "$old"
+                    printf '%s -> %s\n' "$old" "$path"
+                else
+                    printf '%s\n' "$path"
+                end
+        end
+    end
+
+    set i (math $i + 1)
+end

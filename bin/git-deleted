@@ -1,0 +1,3 @@
+#!/usr/bin/env fish
+# Print deleted paths in the working tree, a commit, or a revision range.
+exec git-files --class=D --unstaged $argv

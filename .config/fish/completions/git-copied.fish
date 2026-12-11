@@ -1,0 +1,5 @@
+complete -c git-copied -f -n '__fish_is_nth_token 1' -a '(__fish_git_custom_revisions)' -d 'Commit or range'
+complete -c git-copied -l field -r -a 'old new both' -d 'Path to print for each copy'
+complete -c git-copied -l staged -d 'Match staged working-tree copies'
+complete -c git-copied -l unstaged -d 'Match unstaged working-tree copies'
+complete -c git-copied -l both -d 'Match either side of git status'

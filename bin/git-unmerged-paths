@@ -1,0 +1,3 @@
+#!/usr/bin/env fish
+# Print unmerged (conflicted) paths in the working tree.
+exec git-files --class=unmerged --status $argv
