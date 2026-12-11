@@ -527,7 +527,7 @@ abbr -a -- ffmpeg_progress progress.ffmpeg
 abbr -a -- avg_size files.size.avg
 abbr -a -- eachpc servers.ssh.each
 abbr -a -- speak text.to.speech
-abbr -a -- git_branch git.branch
+abbr -a -- git_branch 'git branch --show-current'
 abbr -a -- gitMoveToNewBranch git-rebranch-unstaged
 abbr -a -- redarc_site_search redarc.site.search
 abbr -a -- mam_search mam.search
@@ -616,6 +616,13 @@ abbr -a -- clear_scrollback scrollback.clear
 abbr -a -- lsoff lsof.subfolder
 abbr -a -- referer logs.nginx.referer
 abbr -a -- lsof_fuser lsof.fuser
+abbr -a -- match-trunc-head file.truncate.after
+abbr -a -- match-first-tail lines.after
+abbr -a -- filterfile file.lines.filter
+abbr -a -- sqlite-recover sqlite.recover
+abbr -a -- git_remote_use_server git-remote-server
+abbr -a -- has_git_dir is.git.repo
+abbr -a -- vpn-for sshuttle.vpn.for
 abbr -a -- previousdiff diff.prior
 abbr -a -- html_titles cb.html.titles
 abbr -a -- getsubtitles search.subtitles
@@ -1116,7 +1123,7 @@ abbr -a -- lines.coln lines.column
 abbr -a -- unix2human human.from.unix_timestamp
 abbr -a -- size.human human.from.bytes
 abbr -a -- parentname path.parent.name
-abbr -a -- branchname git.branch.name
+abbr -a -- branchname str.to.branchname
 abbr -a -- diskstatus disk.status
 abbr -a -- tubeupdate tube.update
 abbr -a -- pipinstall pip.install

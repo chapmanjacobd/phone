@@ -11,4 +11,4 @@ if test (count $argv) -eq 2; and command git show-ref --verify --quiet "refs/hea
     return $status
 end
 
-command git branch -M (git.branch.name $argv)
+command git branch -M (str.to.branchname $argv)
