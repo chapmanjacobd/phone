@@ -273,6 +273,49 @@ check_status 1 git copy --existing-only "$existing_rename" "$root/existing-only-
 [ -e "$root/existing-only-rename/renamed-existing" ] &&
     fail 'existing-only created the rename target'
 
+# --rename=existing keeps that strictness for additions while moving files the
+# destination has. A rename whose source is missing stays out.
+new_dst_file policy-rename-existing existing after
+if ! out=$(git copy --existing-only --rename=existing \
+    "$renamed" "$existing_rename" "$root/policy-rename-existing" 2>&1); then
+    fail "policy-rename-existing failed: $out"
+fi
+[ -e "$root/policy-rename-existing/existing" ] &&
+    fail 'policy-rename-existing kept the rename source'
+[ "$(cat "$root/policy-rename-existing/renamed-existing")" = after ] ||
+    fail 'policy-rename-existing did not move the existing file'
+[ -e "$root/policy-rename-existing/new.txt" ] &&
+    fail 'policy-rename-existing copied a rename whose source it lacks'
+
+# --rename=include overrides --existing-only for renames, and the source the
+# rename needs is still added without an --add override.
+new_dst policy-rename-include
+old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
+if ! out=$(git copy --existing-only --rename=include "$renamed" \
+    "$root/policy-rename-include" 2>&1); then
+    fail "policy-rename-include failed: $out"
+fi
+want="base
+git copy: add old.txt as of $old_add_short
+rename old"
+[ "$(subjects "$root/policy-rename-include")" = "$want" ] ||
+    fail "policy-rename-include subjects: $(subjects "$root/policy-rename-include")"
+[ -e "$root/policy-rename-include/old.txt" ] &&
+    fail 'policy-rename-include kept the rename source'
+[ "$(cat "$root/policy-rename-include/new.txt")" = old ] ||
+    fail 'policy-rename-include did not move the file'
+
+# --add=skip leaves out a new file while still copying the rest of the commit.
+new_dst_file policy-add-skip existing before
+if ! out=$(git copy --add=skip "$existing_update" \
+    "$root/policy-add-skip" 2>&1); then
+    fail "policy-add-skip failed: $out"
+fi
+[ "$(cat "$root/policy-add-skip/existing")" = after ] ||
+    fail 'policy-add-skip did not modify the existing file'
+[ -e "$root/policy-add-skip/brand-new" ] &&
+    fail 'policy-add-skip copied the added file'
+
 # --diff-filter keeps the listed change kinds and skips the rest.
 new_dst_file diff-filter-include existing before
 check_status 0 git copy --diff-filter=MD "$existing_update" "$root/diff-filter-include"
@@ -1657,6 +1700,10 @@ check_status 2 git copy --history=bogus -1 "$root/dry-run"
 check_status 2 git copy --base=bogus -1 "$root/dry-run"
 check_status 2 git copy --history=full --base=HEAD -1 "$root/dry-run"
 check_status 2 git copy --new=bogus -1 "$root/dry-run"
+check_status 2 git copy --add=bogus -1 "$root/dry-run"
+check_status 2 git copy --rename=bogus -1 "$root/dry-run"
+check_status 2 git copy --copy=bogus -1 "$root/dry-run"
+check_status 2 git copy --modify=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"
 check_status 2 git copy -0 "$root/dry-run"

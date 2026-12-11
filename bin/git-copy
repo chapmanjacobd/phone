@@ -16,14 +16,18 @@
 # commit that would add nothing because it is already applied or empty is
 # dropped unless --keep-empty is given. A commit outside the selected paths is
 # always dropped. With --existing-only, changes that add a file or rename one
-# are ignored, so the destination never gains a path it did not already have.
-# --new=ask asks once per such path whether to copy it; yes also adds its
-# history, or just its base version when that history is before the copy's
-# base (see --history below). A rename of a path the destination already has
-# is not new and is copied without asking. Enter repeats the previous answer,
-# which the prompt shows in capitals, so the first question defaults to no.
-# Answering u goes back to the previous question; e opens the file the path
-# would get in the editor, only to look at it, and then asks again. Any
+# are ignored, so the destination never gains a path it did not already have;
+# combine it with --rename=existing to apply moves of files it has. --new=ask
+# asks once per path the destination does not have: yes also adds its history,
+# or just its base version when that history is before the copy's base (see
+# --history below). A rename of a path the destination already has is not new
+# and is applied without asking. --add, --rename, --copy, and --modify set the
+# policy for one change kind, overriding --new: include copies it, ask uses the
+# question above, skip leaves it out, and existing applies it only when the
+# path it starts from is already in the destination. Enter repeats the previous
+# answer, which the prompt shows in capitals, so the first question defaults
+# to no. Answering u goes back to the previous question; e opens the file the
+# path would get in the editor, only to look at it, and then asks again. Any
 # unrecognized answer is asked again instead of being treated as no. Answering
 # n also remembers the path: later copies leave it out without asking, even
 # when the file changes, until --forget=PATH (repeatable) or --forget-all
@@ -110,14 +114,14 @@ Options:
                    divergent file cannot be caught up while copying
       --keep-empty keep commits whose changes are empty or already applied
       --new=ask|include|skip
-                   what to do about paths the destination does not have yet:
+                   the default policy for paths the destination does not have:
                    ask once per path and copy only the accepted ones, copy
                    them all (default), or copy none. Answering yes also adds
                    the path's history, or its base version when that history is
                    before the copy's base (see --history). An addition of a path
                    the destination already has is treated as already applied
                    and dropped, as with --existing-only, and a rename of such a
-                   path is copied without asking. Enter repeats the
+                   path is applied without asking. Enter repeats the
                    previous answer, which the prompt shows in capitals, so the
                    first question defaults to no. u goes back to the previous
                    question; e opens the file the path would get in the
@@ -126,13 +130,27 @@ Options:
                    without asking even when the file changes, until --forget
                    or --forget-all. With ask, an unanswered prompt exits 2
                    rather than silently leaving the paths out
+      --add=POLICY
+                   override --new for added files. POLICY is include, ask,
+                   skip, or existing; existing never adds a path
+      --rename=POLICY
+                   override --new for renames. existing applies a rename only
+                   when the destination has its source path, so the file is
+                   moved instead of a new path being introduced
+      --copy=POLICY
+                   override --new for copies. existing applies a copy only
+                   when the destination has its source path
+      --modify=POLICY
+                   override --new for modifications and type changes.
+                   existing applies them only to paths the destination has
       --forget=PATH
                    forget a path refused by an earlier --new=ask run and ask
                    about it again; may be repeated
       --forget-all forget every remembered refusal
   -e, --exists, --existing-only
                    same as --new=skip: only apply changes to paths the
-                   destination already has
+                   destination already has. Add --rename=existing to also move
+                   files it has when the source rename is replayed
       --diff-filter=FILTER
                    only copy the change kinds in FILTER, like git diff
                    --diff-filter; lowercase letters exclude them (default: all)
@@ -169,12 +187,17 @@ Examples:
   git copy 1f3fc4f 574b430b ~/phone
   git copy 574b430b ~/phone -- bin
   git copy --existing-only -3 ~/phone
+  git copy --existing-only --rename=existing -3 ~/phone
+  git copy --rename=skip -3 ~/phone
   git copy --new=ask -3 ~/phone
   git copy --new=ask --forget bin/tool -3 ~/phone
   git copy --diff-filter=MD -3 ~/phone
   git copy --history=full main~2..main ~/phone
   git copy --base=main~20 main ~/phone
 """
+
+
+POLICIES = ("include", "ask", "skip", "existing")
 
 
 class Undo(Exception):
@@ -227,6 +250,10 @@ class Options:
     verbose: bool = False
     keep_empty: bool = False
     new: str = "include"
+    add_policy: str = ""
+    rename_policy: str = ""
+    copy_policy: str = ""
+    modify_policy: str = ""
     missing: str = "ask"
     history: str = "base"
     base: str = ""
@@ -312,6 +339,34 @@ def parse_args(argv: list[str]) -> Options:
                 die("--new needs a value")
             opts.new = argv[i + 1]
             i += 1
+        elif arg.startswith("--add="):
+            opts.add_policy = arg[len("--add=") :]
+        elif arg == "--add":
+            if i + 1 >= len(argv):
+                die("--add needs a value")
+            opts.add_policy = argv[i + 1]
+            i += 1
+        elif arg.startswith("--rename="):
+            opts.rename_policy = arg[len("--rename=") :]
+        elif arg == "--rename":
+            if i + 1 >= len(argv):
+                die("--rename needs a value")
+            opts.rename_policy = argv[i + 1]
+            i += 1
+        elif arg.startswith("--copy="):
+            opts.copy_policy = arg[len("--copy=") :]
+        elif arg == "--copy":
+            if i + 1 >= len(argv):
+                die("--copy needs a value")
+            opts.copy_policy = argv[i + 1]
+            i += 1
+        elif arg.startswith("--modify="):
+            opts.modify_policy = arg[len("--modify=") :]
+        elif arg == "--modify":
+            if i + 1 >= len(argv):
+                die("--modify needs a value")
+            opts.modify_policy = argv[i + 1]
+            i += 1
         elif arg.startswith("--forget="):
             opts.forget.append(arg[len("--forget=") :])
         elif arg == "--forget":
@@ -376,6 +431,14 @@ def parse_args(argv: list[str]) -> Options:
         die(f"invalid --diff-filter: {opts.diff_filter}")
     if opts.new not in ("ask", "include", "skip"):
         die(f"invalid --new: {opts.new} (want ask, include, or skip)")
+    for flag, policy in (
+        ("--add", opts.add_policy),
+        ("--rename", opts.rename_policy),
+        ("--copy", opts.copy_policy),
+        ("--modify", opts.modify_policy),
+    ):
+        if policy and policy not in POLICIES:
+            die(f"invalid {flag}: {policy} (want {', '.join(POLICIES)})")
     if opts.missing not in ("ask", "include", "skip"):
         die(f"invalid --missing: {opts.missing} (want ask, include, or skip)")
     if opts.history not in ("base", "full"):
@@ -532,6 +595,30 @@ class Copy:
                 best_distance = distance
         return best
 
+    def has_kind_policies(self) -> bool:
+        """Whether any per-kind policy overrides --new."""
+        return bool(
+            self.opts.add_policy
+            or self.opts.rename_policy
+            or self.opts.copy_policy
+            or self.opts.modify_policy
+        )
+
+    def needs_path_filter(self) -> bool:
+        """Whether changes may need dropping before they become a patch."""
+        return self.opts.new != "include" or self.has_kind_policies()
+
+    def policy_for(self, kind: str) -> str:
+        """The policy for a change kind, falling back to --new."""
+        override = {
+            "A": self.opts.add_policy,
+            "R": self.opts.rename_policy,
+            "C": self.opts.copy_policy,
+            "M": self.opts.modify_policy,
+            "T": self.opts.modify_policy,
+        }.get(kind, "")
+        return override or self.opts.new
+
     # -- partial-copy bookkeeping -----------------------------------------
 
     def compute_state_sig(self) -> str:
@@ -559,6 +646,14 @@ class Copy:
             + (b"1" if self.opts.keep_empty else b"0")
             + b"\0"
         )
+        for flag, policy in (
+            (b"add", self.opts.add_policy),
+            (b"rename", self.opts.rename_policy),
+            (b"copy", self.opts.copy_policy),
+            (b"modify", self.opts.modify_policy),
+        ):
+            if policy:
+                parts.append(b"k" + flag + b"=" + policy.encode() + b"\0")
         proc = subprocess.run(
             ["git", "hash-object", "--stdin"],
             input=b"".join(parts),
@@ -841,10 +936,14 @@ class Copy:
                 return True
             self.decline_path(path)
             return False
-        if self.opts.new == "skip":
+        policy = self.policy_for(kind)
+        if policy == "include":
+            self.new_decision[path] = 1
+            return True
+        if policy in ("skip", "existing"):
             self.new_decision[path] = 0
             return False
-        if self.opts.new == "ask" and path in self.refused:
+        if policy == "ask" and path in self.refused:
             # A refused path stays out without another question, even when a
             # later commit changes it. --forget asks about it again.
             self.remembered.add(path)
@@ -994,16 +1093,23 @@ class Copy:
     def filter_new_changes(self, sha: str) -> None:
         """Keep changes to paths the destination has; ask about the rest.
 
-        Added files and renames are dropped without asking under --new=skip, so
-        a rename leaves both sides alone and the old path stays untouched.
-        Under --new=ask, a rename of a path the destination has creates no new
-        path and is copied without asking. Accepted paths enter the simulated
-        file set, so later commits need no second answer.
+        Each change kind follows --new unless a per-kind policy overrides it.
+        Under ask, a rename of a path the destination has creates no new path
+        and is applied without asking. Under existing, only changes whose
+        pre-image path the destination has are copied; additions are always
+        skipped. Under skip, renames and copies are dropped even when their
+        source exists. Accepted paths enter the simulated file set, so later
+        commits need no second answer.
         """
         included: list[Change] = []
         for change in self.changes[sha]:
             kind, src, dst = change.kind, change.src, change.dst
+            policy = self.policy_for(kind)
             if kind == "A":
+                if policy == "include":
+                    included.append(change)
+                    self.filter_have.add(src)
+                    continue
                 if src in self.filter_have:
                     # The destination already has the path, so the addition
                     # is already done.
@@ -1014,21 +1120,42 @@ class Copy:
                     included.append(change)
                     self.filter_have.add(src)
                     continue
+                if policy in ("skip", "existing"):
+                    continue
                 if self.decide_new_path(src, sha, "A", ""):
                     included.append(change)
                     self.filter_have.add(src)
             elif kind in ("R", "C"):
+                if policy == "include":
+                    included.append(change)
+                    if src not in self.new_source:
+                        self.new_source.add(src)
+                        self.save_state()
+                    if kind == "R":
+                        self.filter_have.discard(src)
+                    self.filter_have.add(dst)
+                    continue
                 if dst in self.filter_have:
                     # The target already exists, so this creates no path.
                     # Leave both sides alone, as --new=skip does.
                     continue
-                if self.opts.new == "ask" and kind == "R" and src in self.filter_have:
+                if policy == "existing" and src in self.filter_have:
+                    # The change starts from a path the destination has, so
+                    # it is an existing-file move or copy.
+                    included.append(change)
+                    if kind == "R":
+                        self.filter_have.discard(src)
+                    self.filter_have.add(dst)
+                    continue
+                if policy == "ask" and kind == "R" and src in self.filter_have:
                     # Renaming a path the destination has creates no new
                     # path, so copy the move without asking. The source is
                     # already there for am to merge against.
                     included.append(change)
                     self.filter_have.discard(src)
                     self.filter_have.add(dst)
+                    continue
+                if policy in ("skip", "existing"):
                     continue
                 if self.decide_new_path(dst, sha, kind, src):
                     included.append(change)
@@ -1046,8 +1173,14 @@ class Copy:
                     included.append(change)
                     self.filter_have.discard(src)
             else:
+                if policy == "include":
+                    included.append(change)
+                    self.filter_have.add(src)
+                    continue
                 if src in self.filter_have:
                     included.append(change)
+                elif policy in ("skip", "existing"):
+                    continue
                 elif self.decide_new_path(src, sha, kind, ""):
                     included.append(change)
                     self.filter_have.add(src)
@@ -1087,7 +1220,7 @@ class Copy:
                     check=True,
                     env=env,
                 )
-        elif self.opts.paths or self.opts.new != "include" or self.opts.diff_filter:
+        elif self.opts.paths or self.needs_path_filter() or self.opts.diff_filter:
             # Nothing matched the pathspec or filters; an empty commit does
             # not get a header either.
             open(out_path, "wb").close()
@@ -1105,7 +1238,8 @@ class Copy:
                     check=True,
                 )
 
-    def provider_supplies(self, sha: str, need: str) -> bool:
+    def supplied_change(self, sha: str, need: str) -> Change | None:
+        """The change in sha that creates need, if any."""
         out = git_out(
             "show",
             "--name-status",
@@ -1119,10 +1253,13 @@ class Copy:
         )
         for change in parse_name_status(out):
             if change.kind == "A" and change.src == need:
-                return True
+                return change
             if change.kind in ("R", "C") and change.dst == need:
-                return True
-        return False
+                return change
+        return None
+
+    def provider_supplies(self, sha: str, need: str) -> bool:
+        return self.supplied_change(sha, need) is not None
 
     def provider_for(self, consumer: str, need: str) -> str | None:
         """The ancestor that introduced a path, nearest first.
@@ -1155,8 +1292,9 @@ class Copy:
             marker = " (remembered)" if path in self.remembered else ""
             note(f"  {path}{marker}")
         note(
-            "Re-run from an earlier commit with --new=include to add them, or\n"
-            "with --forget PATH to have them asked about again."
+            "Re-run from an earlier commit with --new=include or the matching\n"
+            "--add/--rename/--copy=include to add them, or with --forget PATH\n"
+            "to have them asked about again."
         )
 
     # -- the plan ----------------------------------------------------------
@@ -1172,7 +1310,7 @@ class Copy:
         # eligible for an unprompted addition, so start from the hints the
         # copy began with.
         self.new_source = set(self.prepass_sources)
-        if self.opts.new != "include":
+        if self.needs_path_filter():
             self.snapshot_dest_paths()
 
     def prepass(self) -> None:
@@ -1183,7 +1321,7 @@ class Copy:
             undo = False
             for sha in self.commits:
                 self.collect_changes(sha)
-                if self.opts.new != "include":
+                if self.needs_path_filter():
                     try:
                         self.filter_new_changes(sha)
                     except Undo:
@@ -1299,12 +1437,12 @@ class Copy:
             for path in unique:
                 say(f"  {path}")
 
-        if self.opts.new == "ask" and self.new_asked:
+        if self.new_asked:
             say(f"\nWould ask before copying these new paths ({len(self.new_asked)}):")
             for path in self.new_asked:
                 say(f"  {path}")
 
-        if self.opts.new == "ask" and self.remembered:
+        if self.remembered:
             say(f"\nWould leave out these refused paths ({len(self.remembered)}):")
             for path in sorted(self.remembered):
                 say(f"  {path}")
@@ -1495,14 +1633,15 @@ class Copy:
             )
             return False
 
-        if (
-            path not in self.new_source
-            and self.opts.new != "include"
-            and not self.decide_applying_path(path, base)
-        ):
-            return False
+        policy = self.policy_for("A")
+        if path not in self.new_source:
+            if policy in ("skip", "existing"):
+                note(f"git copy: the policy for added paths excludes adding {path}.")
+                return False
+            if policy == "ask" and not self.decide_applying_path(path, base):
+                return False
 
-        if self.opts.new == "include":
+        if policy == "include":
             note(
                 f"\n{short_desc(consumer)} needs {path}, "
                 "which the destination does not have."
@@ -1807,28 +1946,40 @@ class Copy:
                 changes = self.changes.get(candidate, [])
             else:
                 changes = self.narrow_changes(self.read_changes(candidate), path)
-                if self.opts.new == "skip":
-                    changes = self.keep_existing_changes(changes, preview_have)
+                changes = self.keep_policy_changes(changes, preview_have)
             note(f"  {short_desc(candidate)}")
             if not changes:
                 note("    (nothing under the current filters)")
             else:
                 self.print_changes(changes)
 
-    def keep_existing_changes(
+    def keep_policy_changes(
         self, changes: list[Change], have: set[str]
     ) -> list[Change]:
-        """The changes to paths the destination already has, as --new=skip keeps."""
+        """Show the changes the per-kind policies would keep and simulate them."""
         kept: list[Change] = []
         for change in changes:
-            if change.kind in ("A", "R", "C"):
-                continue
-            if change.kind == "D":
-                if change.src in have:
+            kind, src, dst = change.kind, change.src, change.dst
+            policy = self.policy_for(kind)
+            if policy in ("skip", "existing"):
+                # The path must already be there for this change to apply.
+                if kind == "D":
+                    if src in have:
+                        kept.append(change)
+                        have.discard(src)
+                elif kind not in ("A", "R", "C") and src in have:
                     kept.append(change)
-                    have.discard(change.src)
-            elif change.src in have:
-                kept.append(change)
+                continue
+            kept.append(change)
+            if kind == "D":
+                have.discard(src)
+            elif kind == "R":
+                have.discard(src)
+                have.add(dst)
+            elif kind in ("A", "C"):
+                have.add(dst or src)
+            elif kind in ("M", "T"):
+                have.add(src)
         return kept
 
     def drop_path_change(self, sha: str, path: str) -> bool:
@@ -1994,7 +2145,7 @@ class Copy:
                 return False
 
             self.collect_changes(provider)
-            if self.opts.new != "include":
+            if self.needs_path_filter():
                 # An undo asks this provider's questions again, so the pass
                 # starts over with the source hints it had before; without
                 # that, the unfiltered change set (which the aborted pass
@@ -2019,22 +2170,36 @@ class Copy:
             else:
                 self.print_changes(self.changes[provider])
 
+            supplied = self.supplied_change(provider, path)
+            supplied_kind = supplied.kind if supplied else ""
+            supplied_policy = (
+                self.policy_for(supplied_kind) if supplied_kind else self.opts.new
+            )
             if not self.change_supplies(provider, path):
-                if self.opts.new == "skip":
+                flag = {"A": "--add", "R": "--rename", "C": "--copy"}.get(
+                    supplied_kind, "new-path"
+                )
+                if supplied_kind and not self.filter_allows(supplied_kind):
                     note(
-                        "git copy: --new=skip ignores added files and renames, "
-                        f"so this cannot supply {path}."
+                        "git copy: --diff-filter excludes the change that "
+                        f"would supply {path}."
                     )
-                elif self.opts.new == "ask" and path in self.refused:
+                elif supplied_policy == "ask" and path in self.refused:
                     note(
                         f"git copy: {path} was refused earlier, "
                         f"so {short} cannot supply it."
                     )
                     note(f"Use --forget {path} to have it asked about again.")
-                elif self.opts.new == "ask":
+                elif supplied_policy == "ask":
                     note(
-                        f"git copy: --new=ask left {path} out, "
+                        f"git copy: the {flag} policy left {path} out, "
                         f"so {short} cannot supply it."
+                    )
+                elif supplied_policy in ("skip", "existing"):
+                    note(
+                        f"git copy: the {flag} policy excludes "
+                        f"{supplied_kind or 'these'} changes, "
+                        f"so {short} cannot supply {path}."
                     )
                 else:
                     note(
@@ -2043,7 +2208,7 @@ class Copy:
                     )
                 return False
 
-            if self.opts.new == "include":
+            if supplied_policy == "include":
                 if self.opts.missing == "skip":
                     return False
                 if self.opts.missing != "include" and not self.confirm_include():
@@ -2162,11 +2327,12 @@ class Copy:
                 self.changes[candidate] = self.narrow_changes(
                     self.read_changes(candidate), path
                 )
-                if self.opts.new == "skip":
+                if self.needs_path_filter():
                     self.changes[candidate] = [
                         change
                         for change in self.changes[candidate]
                         if change.kind not in ("A", "R", "C")
+                        or self.policy_for(change.kind) not in ("skip", "existing")
                     ]
             # A commit that is part of the copy keeps the changes the plan
             # gave it. Replaying a narrowed copy of it would lose the rest of
@@ -2212,7 +2378,7 @@ class Copy:
                 os.unlink(self.state_file)
             except OSError:
                 pass
-            if self.opts.new == "ask" and self.new_declined:
+            if self.new_declined:
                 self.print_declined_paths()
                 return 0
             if self.opts.paths:
