@@ -964,3 +964,4 @@ abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --ef
 abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
 abbr -a -- sdi apt.install
 abbr -a -- untimestamp unix2human
+abbr -a -- reboot? 'sudo needs-restarting -r'
