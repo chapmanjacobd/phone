@@ -411,7 +411,7 @@ abbr -a -- du 'du --block-size=1 --summarize --total -h'
 abbr -a -- tr tr.unicode
 abbr -a -- wtm wt -m 4 --fstack
 abbr -a -- ip.addr ip.public
-abbr -a -- added.unstaged untracked
+abbr -a -- added.unstaged 'git untracked'
 abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
 abbr -a -- display set -gx DISPLAY :0
 abbr -a -- large.folders 'parallel lb filesystem usage --db {} --parents -D=-7 --folder-size=+500G ::: ~/disks/*.duckdb'
@@ -428,7 +428,10 @@ abbr -a -- tail 'tail -n$LINES'
 abbr -a -- head 'head -n$LINES'
 abbr -a -- highcpu 'ps -eo pid,etime,%cpu,command ww --sort=-pcpu | head -n 5'
 abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
-abbr -a -- morg 'morganize (modified.staged) (modified) (added) (untracked)'
+abbr -a -- continue.from lines.after
+abbr -a -- continue.to lines.until
+abbr -a -- writes fatrace_agg_size.py --min-size=3M --min-delta=2M --sort=size:desc
+abbr -a -- morg 'morganize (git modified --staged) (git modified) (git added) (git untracked)'
 abbr -a -- cb.edit 'cb | vipe | cb'
 abbr -a -- cipher.caesar tr a-z n-za-m
 abbr -a -- chars wc -c
@@ -965,3 +968,175 @@ abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --
 abbr -a -- sdi apt.install
 abbr -a -- untimestamp unix2human
 abbr -a -- reboot? 'sudo needs-restarting -r'
+
+# Compatibility aliases for renamed commands (old name -> new name)
+abbr -a -- kwin.FocusFollowsMouse kwin.focus.follows.mouse
+abbr -a -- search.firefoxhistory search.firefox.history
+abbr -a -- files.lines.no.empty files.lines.trim
+abbr -a -- findandreplace.regex text.replace.regex
+abbr -a -- kwin.FocusUnderMouse kwin.focus.under.mouse
+abbr -a -- ultrawideMonocle.off screen.ultrawide.monocle.off
+abbr -a -- ultrawideMonocle.on screen.ultrawide.monocle.on
+abbr -a -- folder.eval.repeat folder.files.eval.repeat
+abbr -a -- lb.maintainence lb.maintenance
+abbr -a -- lines.not.empty lines.nonempty
+abbr -a -- text.to.speach text.to.speech
+abbr -a -- lines.no.empty lines.nonblank
+abbr -a -- js2bookmarklet js.to.bookmarklet
+abbr -a -- cargouninstall cargo.uninstall
+abbr -a -- findandreplace text.replace
+abbr -a -- lines.rcolumn lines.column.right
+abbr -a -- common_prefix string.common.prefix
+abbr -a -- access_log_ua logs.nginx.useragent
+abbr -a -- torrent.count torrents.count
+abbr -a -- morganize.all organize.fish.all
+abbr -a -- pairwise.diff diff.pairwise
+abbr -a -- timer.status timers.log
+abbr -a -- torrent.size torrents.size
+abbr -a -- pipuninstall pip.uninstall
+abbr -a -- cargoinstall cargo.install
+abbr -a -- cargorelease cargo.release
+abbr -a -- folder.eval folder.files.eval
+abbr -a -- gouninstall go.uninstall
+abbr -a -- portforward port.forward
+abbr -a -- lines.coln lines.column
+abbr -a -- unix2human human.from.unix_timestamp
+abbr -a -- size.human human.from.bytes
+abbr -a -- parentname path.parent.name
+abbr -a -- branchname git.branch.name
+abbr -a -- diskstatus disk.status
+abbr -a -- tubeupdate tube.update
+abbr -a -- pipinstall pip.install
+abbr -a -- dnfinstall dnf.install
+abbr -a -- MPV_SOCKET _mpv.socket
+abbr -a -- spongebob file.lines.dedupe.stdin
+abbr -a -- union_all ogr.union.all
+abbr -a -- pchildren ps.children.tree
+abbr -a -- goinstall go.install
+abbr -a -- dnfremove dnf.remove
+abbr -a -- dorganize organize.downloads
+abbr -a -- forganize organize.full
+abbr -a -- morganize organize.fish
+abbr -a -- torganize organize.torrents
+abbr -a -- redirects urls.redirects
+abbr -a -- useragent urls.useragent
+abbr -a -- dlstatus dl.status
+abbr -a -- cargofix cargo.fix
+abbr -a -- worddiff diff.word
+abbr -a -- killport port.kill
+abbr -a -- freeport port.find.free
+abbr -a -- pparent ps.parent
+abbr -a -- dirdiff diff.dir
+abbr -a -- scandb db.scan
+abbr -a -- titled file.titlecase
+abbr -a -- SELECT clickhouse.select
+abbr -a -- wipm wip.commit
+abbr -a -- wipp wip.commit.auto
+abbr -a -- port port.info
+abbr -a -- r fish.restart
+abbr -a -- s file.sub
+abbr -a -- o open
+abbr -a -- created 'git added'
+# Git path filters (old names -> git commands)
+abbr -a -- added 'git added'
+abbr -a -- deleted 'git deleted'
+abbr -a -- modified 'git modified'
+abbr -a -- renamed 'git renamed'
+abbr -a -- untracked 'git untracked'
+abbr -a -- unmerged 'git unmerged-paths'
+abbr -a -- changedtype 'git typechanged'
+abbr -a -- deleted.staged 'git deleted --staged'
+abbr -a -- modified.staged 'git modified --staged'
+abbr -a -- changedtype.staged 'git typechanged --staged'
+abbr -a -- git-rename 'git branch-rename'
+
+# Compatibility aliases for extensionless script renames (old name -> new name)
+abbr -a -- area.py area
+abbr -a -- argo.yaml.to.py argo.yaml.to
+abbr -a -- audio.fix.splits.py audio.fix.splits
+abbr -a -- audio.split.by.silence.sh audio.split.by.silence
+abbr -a -- benchmark.fstree.read.py benchmark.fstree.read
+abbr -a -- benchmark.sqlite.duckdb.py benchmark.sqlite.duckdb
+abbr -a -- benchmark.sqlite.parallel.py benchmark.sqlite.parallel
+abbr -a -- blockdevices.tune.sh blockdevices.tune
+abbr -a -- bpftrace.humansize.awk bpftrace.humansize
+abbr -a -- btrfs.snapshots.diff.py btrfs.snapshots.diff
+abbr -a -- btrfs.snapshots.diff.summary.py btrfs.snapshots.diff.summary
+abbr -a -- btrfs.snapshots.undelete.py btrfs.snapshots.undelete
+abbr -a -- buffer.to.coastline.py buffer.to.coastline
+abbr -a -- chain_one.py chain_one
+abbr -a -- char.py char
+abbr -a -- contract.py contract
+abbr -a -- cp.settled.py cp.settled
+abbr -a -- cptree.py cptree
+abbr -a -- czkawka.dupes.delete.py czkawka.dupes.delete
+abbr -a -- data.to.pkl.py data.to.pkl
+abbr -a -- directdownload.best.py directdownload.best
+abbr -a -- disks.mv.by.bitrate.py disks.mv.by.bitrate
+abbr -a -- emoji.random.py emoji.random
+abbr -a -- file.eof.newline.awk file.eof.newline
+abbr -a -- files.diff.similar.py files.diff.similar
+abbr -a -- files.search.regex.py files.search.regex
+abbr -a -- files.search.similar.py files.search.similar
+abbr -a -- files.small.delete.py files.small.delete
+abbr -a -- files.urls.preserve.titles.awk files.urls.preserve.titles
+abbr -a -- folders.fix.na.py folders.fix.na
+abbr -a -- folders.merge.py folders.merge
+abbr -a -- folders.merge.common.py folders.merge.common
+abbr -a -- folders.mv.merge.common.py folders.mv.merge.common
+abbr -a -- gitconfig.format.py gitconfig.format
+abbr -a -- googleassist.py googleassist
+abbr -a -- image.crop.isotropic.py image.crop.isotropic
+abbr -a -- image.crop.simple.py image.crop.simple
+abbr -a -- image.orient.gui.sh image.orient.gui
+abbr -a -- instagram.to.whatsapp.py instagram.to.whatsapp
+abbr -a -- invoice.py invoice
+abbr -a -- javguru.py javguru
+abbr -a -- javtiful.py javtiful
+abbr -a -- json.filter.duplicates.py json.filter.duplicates
+abbr -a -- json.to.sqlite.atlasobscura.py json.to.sqlite.atlasobscura
+abbr -a -- lease.py lease
+abbr -a -- liblist.sh liblist
+abbr -a -- lines.filter.names.awk lines.filter.names
+abbr -a -- lines.interleave.weighted.py lines.interleave.weighted
+abbr -a -- mam_upload_credit.sh mam_upload_credit
+abbr -a -- mod.keys.clear.sh mod.keys.clear
+abbr -a -- mpv.playlist.sh mpv.playlist
+abbr -a -- net-loadtest.py net-loadtest
+abbr -a -- net-report.py net-report
+abbr -a -- net-sample.py net-sample
+abbr -a -- net-snapshot.py net-snapshot
+abbr -a -- net-tune.py net-tune
+abbr -a -- parallel.joblog.renumber.py parallel.joblog.renumber
+abbr -a -- partition.alignment.sh partition.alignment
+abbr -a -- path.parent.awk path.parent
+abbr -a -- paths.sort.by.size.py paths.sort.by.size
+abbr -a -- pdf.scan.sh pdf.scan
+abbr -a -- plot.R.py plot.R
+abbr -a -- plot.contour.py plot.contour
+abbr -a -- portfolio.overlap.py portfolio.overlap
+abbr -a -- pymodule.path.py pymodule.path
+abbr -a -- quiethours.sh quiethours
+abbr -a -- rclone.cron.sh rclone.cron
+abbr -a -- re_parent.py re_parent
+abbr -a -- shelf.check.py shelf.check
+abbr -a -- sparkline.py sparkline
+abbr -a -- spectrogram.sh spectrogram
+abbr -a -- sponsorblock.sh sponsorblock
+abbr -a -- sqlite.blobify.py sqlite.blobify
+abbr -a -- sqlite.diskusage.py sqlite.diskusage
+abbr -a -- sqlite.fix.id.autoincrement.py sqlite.fix.id.autoincrement
+abbr -a -- str_rgb.py str_rgb
+abbr -a -- syncthing.send.py syncthing.send
+abbr -a -- syncthing.status.py syncthing.status
+abbr -a -- text.unwrap.pl text.unwrap
+abbr -a -- torrent.best.py torrent.best
+abbr -a -- translate.cached.sh translate.cached
+abbr -a -- translate.py translate
+abbr -a -- translate.sh translate.clipboard
+abbr -a -- un.colemak_dh.py un.colemak_dh
+abbr -a -- unar.heshui.py unar.heshui
+abbr -a -- usb.reset.sh usb.reset
+abbr -a -- video.to.transparent.gif.sh video.to.transparent.gif
+abbr -a -- xcaliber.sh xcaliber
+abbr -a -- yt.channel.playlist.pl yt.channel.playlist
