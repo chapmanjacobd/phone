@@ -27,7 +27,6 @@ input-ipc-server=~/.config/mpv/socket
 
 ytdl-raw-options=check-formats=
 ytdl-format=bestvideo[height<=576][fps<=?31][vcodec!=?vp9]+bestaudio[format_id!$=-drc]/best[height<=576]/best
-ytdl-raw-options=cookies-from-browser=firefox
 ytdl-raw-options-append='abort-on-error='
 ytdl-raw-options-append='sub-lang=en,en.*,write-sub='
 
@@ -102,6 +101,13 @@ demuxer-readahead-secs=120
 [live]
 no-resume-playback
 ytdl-raw-options-append='playlist-items=1'
+
+# Termux cannot read Firefox's profile, so only ask yt-dlp for its cookies
+# where a desktop Firefox exists.
+[desktop-ytdl]
+profile-desc=Use Firefox cookies outside Android
+profile-cond=platform ~= "android"
+ytdl-raw-options-append=cookies-from-browser=firefox
 
 [webcam]
 no-resume-playback
