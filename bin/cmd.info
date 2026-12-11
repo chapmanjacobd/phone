@@ -7,8 +7,9 @@
 ``rpm -qf``.  For an executable binary it prints the path, the file type, the
 owning package, and the version the command reports.  For a printable script
 it prints the path and the script itself instead of executing it.  Fish
-functions, builtins, and keywords are shown with their definitions, so it can
-stand in for ``type`` without losing shell context.
+functions, builtins, keywords, and abbreviations are shown with their
+definitions or expansion, so it can stand in for ``type`` without losing shell
+context.
 
 Package ownership comes from RPM on Fedora and from ``dpkg-query`` under
 Termux.
@@ -16,7 +17,8 @@ Termux.
 Examples::
 
     cmd.info git
-    cmd.info ~/bin/git-originhead
+    cmd.info git.largestblobs
+    cmd.info /home/xk/bin/git-originhead
     cmd.info --which -a python3
     cmd.info --no-version --no-source ls
 
@@ -39,7 +41,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -60,6 +62,25 @@ _CONTROL_CHAR = re.compile(
     r"\u061c\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]"
 )
 _GO_VERSION = re.compile(r":\s*(go\S+)")
+
+# ``abbr --show`` prints fish source, which is awkward to tokenise from Python.
+# The helper script evaluates each definition with a capturing ``abbr`` and
+# separates fields and records with ASCII unit and record separators.
+_ABBR_FIELD = "\x1f"
+_ABBR_RECORD = "\x1e"
+_ABBR_DUMP = r"""
+function __cmd_info_abbr_field
+    printf '%s\x1f' $argv
+end
+set -l definitions (abbr --show)
+function abbr
+    __cmd_info_abbr_field $argv
+    printf '\x1e'
+end
+for definition in $definitions
+    eval $definition
+end
+"""
 
 
 def clean_text(text: str) -> str:
@@ -289,6 +310,34 @@ class FishInfo:
 
 
 @dataclass(frozen=True)
+class AbbrInfo:
+    """A fish abbreviation.
+
+    Parameters
+    ----------
+    name : str
+        Abbreviation name, or the name of a regular-expression abbreviation.
+    expansion : str
+        Text substituted for a literal abbreviation.
+    function : str
+        Function that produces the expansion dynamically.
+    regex : str
+        Pattern matched against the typed word instead of ``name``.
+    position : str
+        ``command`` or ``anywhere``.
+    cursor : str
+        Marker moved to the cursor position, or an empty string.
+    """
+
+    name: str
+    expansion: str = ""
+    function: str = ""
+    regex: str = ""
+    position: str = "command"
+    cursor: str = ""
+
+
+@dataclass(frozen=True)
 class CommandInfo:
     """Everything needed to render one command."""
 
@@ -306,6 +355,7 @@ class CommandInfo:
     source_lines: tuple[str, ...] = ()
     source_truncated: bool = False
     details: str = ""
+    abbr: AbbrInfo | None = None
     occurrences: tuple[str, ...] = ()
 
 
@@ -852,12 +902,19 @@ def read_source(
 
 
 def _run_fish(
-    fish: str, script: str, name: str, timeout: float = FISH_TIMEOUT
+    fish: str,
+    script: str,
+    name: str,
+    timeout: float = FISH_TIMEOUT,
+    *,
+    interactive: bool = False,
 ) -> subprocess.CompletedProcess[str] | None:
     """Run a fish snippet with one safely quoted argument."""
+    command = [fish, "-i"] if interactive else [fish]
+    command.extend(["-c", script, "--", name])
     try:
         return subprocess.run(
-            [fish, "-c", script, "--", name],
+            command,
             check=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -903,6 +960,86 @@ def fish_info(name: str, *, fish: str = "fish") -> FishInfo | None:
     return FishInfo(kind_name, details, source_lines)
 
 
+def parse_abbr_definitions(output: str) -> dict[str, AbbrInfo]:
+    """Parse the records emitted by :data:`_ABBR_DUMP`.
+
+    Each record holds the arguments fish passed to ``abbr`` after evaluating
+    one ``abbr --show`` line.  Records with an unparseable layout are ignored.
+    """
+    definitions: dict[str, AbbrInfo] = {}
+    for record in output.split(_ABBR_RECORD):
+        if not record:
+            continue
+        fields = record.split(_ABBR_FIELD)
+        if fields and fields[-1] == "":
+            fields.pop()
+        if not fields or fields[0] not in ("-a", "--add"):
+            continue
+        try:
+            separator = fields.index("--")
+        except ValueError:
+            continue
+        options = fields[1:separator]
+        arguments = fields[separator + 1 :]
+        if not arguments:
+            continue
+        abbr = AbbrInfo(name=arguments[0], expansion=" ".join(arguments[1:]))
+        index = 0
+        while index < len(options):
+            option = options[index]
+            value = options[index + 1] if index + 1 < len(options) else ""
+            if option in ("-p", "--position") and value:
+                abbr = replace(abbr, position=value)
+                index += 2
+            elif option.startswith("--position="):
+                abbr = replace(abbr, position=option.partition("=")[2])
+                index += 1
+            elif option in ("-r", "--regex") and value:
+                abbr = replace(abbr, regex=value)
+                index += 2
+            elif option.startswith("--regex="):
+                abbr = replace(abbr, regex=option.partition("=")[2])
+                index += 1
+            elif option in ("-f", "--function") and value:
+                abbr = replace(abbr, function=value)
+                index += 2
+            elif option.startswith("--function="):
+                abbr = replace(abbr, function=option.partition("=")[2])
+                index += 1
+            elif option.startswith("--set-cursor"):
+                abbr = replace(abbr, cursor=option.partition("=")[2])
+                index += 1
+            else:
+                index += 1
+        definitions[abbr.name] = abbr
+    return definitions
+
+
+def abbr_info(name: str, *, fish: str = "fish") -> AbbrInfo | None:
+    """Look up a fish abbreviation by name or matching regular expression.
+
+    Abbreviations live in the interactive shell, so the query re-reads the
+    fish configuration.  Returns ``None`` for names fish does not abbreviate.
+    """
+    if not fish or "/" in name:
+        return None
+    completed = _run_fish(fish, _ABBR_DUMP, name, interactive=True)
+    if completed is None or completed.returncode != 0:
+        return None
+    definitions = parse_abbr_definitions(completed.stdout)
+    if name in definitions:
+        return definitions[name]
+    for abbr in definitions.values():
+        if not abbr.regex:
+            continue
+        try:
+            if re.search(abbr.regex, name):
+                return abbr
+        except re.error:
+            LOG.debug("invalid abbreviation regex %s", abbr.regex)
+    return None
+
+
 def inspect(
     name: str,
     *,
@@ -930,6 +1067,10 @@ def inspect(
                     source_lines=shell_info.source_lines if source else (),
                 )
             ]
+        abbr = abbr_info(name, fish=fish)
+        if abbr is not None:
+            LOG.debug("fish resolves %s to abbreviation %s", name, abbr.name)
+            return [CommandInfo(name=name, kind="abbreviation", abbr=abbr)]
 
     matches = find_matches(name, path_value)
     LOG.debug("PATH matches for %s: %s", name, matches)
@@ -1006,6 +1147,23 @@ def render_info(info: CommandInfo, *, color: bool = False) -> str:
         rows.append(("kind", f"fish {info.kind}"))
         if info.details:
             rows.append(("defined", info.details))
+    elif info.kind == "abbreviation":
+        rows.append(("kind", "fish abbreviation"))
+        if info.abbr is not None:
+            if info.abbr.name != info.name:
+                rows.append(("name", info.abbr.name))
+            if info.abbr.regex:
+                rows.append(("matches", info.abbr.regex))
+            if info.abbr.function:
+                rows.append(("function", info.abbr.function))
+            if info.abbr.position != "command":
+                rows.append(("position", info.abbr.position))
+            if info.abbr.cursor:
+                rows.append(("cursor", info.abbr.cursor))
+            expansion_lines = info.abbr.expansion.splitlines()
+            if expansion_lines:
+                rows.append(("expands to", expansion_lines[0]))
+                rows.extend(("", line) for line in expansion_lines[1:])
     else:
         rows.append(("path", info.path))
         if info.link_target:
@@ -1032,9 +1190,8 @@ def render_info(info: CommandInfo, *, color: bool = False) -> str:
 
     width = max((len(label) for label, _ in rows), default=0)
     for label, value in rows:
-        lines.append(
-            f"  {_style(label.ljust(width), '2', color)}  {clean_text(value)}"
-        )
+        prefix = _style(label.ljust(width), "2", color) if label else " " * width
+        lines.append(f"  {prefix}  {clean_text(value)}")
     if info.source_lines:
         lines.append(_style("  source:", "2", color))
         lines.extend(clean_text(line) for line in info.source_lines)
@@ -1080,7 +1237,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--which",
         action="store_true",
-        help="search PATH only; ignore fish functions and builtins",
+        help="search PATH only; ignore fish functions, builtins, and abbreviations",
     )
     parser.add_argument(
         "--no-version",

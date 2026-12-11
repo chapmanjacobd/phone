@@ -9,6 +9,7 @@ import importlib.util
 import io
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -486,6 +487,129 @@ esac
     assert info is not None
     assert info.kind == "builtin"
     assert info.source_lines == ()
+
+
+requires_fish = pytest.mark.skipif(
+    shutil.which("fish") is None, reason="fish is required"
+)
+
+
+def write_fish_config(tmp_path: Path, body: str) -> None:
+    """Write a minimal fish configuration under a temporary config home."""
+    config = tmp_path / "fish"
+    config.mkdir()
+    (config / "config.fish").write_text(body)
+
+
+def isolate_fish(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Point fish at an empty configuration and data home."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+
+@requires_fish
+def test_abbr_info_reads_the_fish_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_fish_config(
+        tmp_path,
+        """function multicd
+    echo ../
+end
+abbr -a -- git.largestblobs 'git rev-list --objects --all'
+abbr -a --regex '^\\.\\.+$' --function multicd -- dotdot""",
+    )
+    isolate_fish(monkeypatch, tmp_path)
+
+    info = ci.abbr_info("git.largestblobs")
+
+    assert info is not None
+    assert info.name == "git.largestblobs"
+    assert info.expansion == "git rev-list --objects --all"
+
+
+@requires_fish
+def test_abbr_info_matches_a_regular_expression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_fish_config(
+        tmp_path,
+        """function multicd
+    echo ../
+end
+abbr -a --regex '^\\.\\.+$' --function multicd -- dotdot""",
+    )
+    isolate_fish(monkeypatch, tmp_path)
+
+    info = ci.abbr_info("..")
+
+    assert info is not None
+    assert info.name == "dotdot"
+    assert info.regex == r"^\.\.+$"
+    assert info.function == "multicd"
+
+
+@requires_fish
+def test_inspect_reports_an_abbreviation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_fish_config(
+        tmp_path,
+        "abbr -a -- git.largestblobs 'git rev-list --objects --all'\n",
+    )
+    isolate_fish(monkeypatch, tmp_path)
+
+    infos = ci.inspect(
+        "git.largestblobs", path_value="", fish=shutil.which("fish") or ""
+    )
+
+    assert len(infos) == 1
+    assert infos[0].kind == "abbreviation"
+    assert infos[0].abbr is not None
+    assert infos[0].abbr.expansion == "git rev-list --objects --all"
+
+
+@requires_fish
+def test_inspect_which_mode_skips_abbreviations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_fish_config(
+        tmp_path,
+        "abbr -a -- git.largestblobs 'git rev-list --objects --all'\n",
+    )
+    isolate_fish(monkeypatch, tmp_path)
+
+    infos = ci.inspect(
+        "git.largestblobs",
+        path_value="",
+        fish=shutil.which("fish") or "",
+        which_mode=True,
+    )
+
+    assert infos[0].kind == "missing"
+
+
+def test_render_info_for_an_abbreviation() -> None:
+    info = ci.CommandInfo(
+        name="..",
+        kind="abbreviation",
+        abbr=ci.AbbrInfo(
+            name="dotdot",
+            regex=r"^\.\.+$",
+            function="multicd",
+            position="anywhere",
+        ),
+    )
+
+    text = ci.render_info(info)
+
+    assert text.startswith("..\n")
+    assert "fish abbreviation" in text
+    assert "dotdot" in text
+    assert r"^\.\.+$" in text
+    assert "multicd" in text
+    assert "anywhere" in text
 
 
 def test_inspect_reads_a_script(tmp_path: Path) -> None:
