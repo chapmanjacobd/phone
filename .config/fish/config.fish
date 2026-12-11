@@ -95,6 +95,12 @@ bind ctrl-l backward-kill-line
 
 bind ctrl-t transpose-words
 
+# Expand the command substitution at the cursor, turning `echo (pwd)` into
+# `echo /home/xk`. With nothing to expand, keep ctrl-space's default of
+# inserting a space without expanding an abbreviation.
+bind ctrl-space 'cmdsub.expand; or test -n "$(commandline)" && commandline -i " "'
+bind --mode insert ctrl-space 'cmdsub.expand; or test -n "$(commandline)" && commandline -i " "'
+
 function cmd_to_clipboard
     commandline | head -c -1 | cb
 end
