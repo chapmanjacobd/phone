@@ -1,6 +1,6 @@
 # Nushell Config File
 #
-# version = "0.99.1"
+# version = "0.117.0"
 
 let abbreviations = {
     "cd..": 'cd ..'
@@ -260,8 +260,7 @@ $env.config = {
     }
 
     filesize: {
-        metric: false # true => KB, MB, GB (ISO standard), false => KiB, MiB, GiB (Windows standard)
-        format: "auto" # b, kb, kib, mb, mib, gb, gib, tb, tib, pb, pib, eb, eib, auto
+        unit: "binary" # binary => KiB, MiB, GiB; metric => KB, MB, GB
     }
 
     cursor_shape: {
