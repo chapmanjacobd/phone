@@ -165,9 +165,9 @@ schedule reconcile profiles and task.
 
 The only visible tasks are the Bluetooth music playback actions:
 `OtherMusic`, `MusicOff`, `Next Music`, and `SSH Music Next`. Their profiles
-(`TravelMusic`, `NextMusic`, and `SSH NextMusic`) stay visible too. Add
-`showinnot` and `flags` back only when a notification from another automation
-is explicitly wanted.
+(`TravelMusic`, `NextMusic`, and `SSH NextMusic`) stay visible too. The
+`BT Music Off` profile stays hidden. Add `showinnot` and `flags` back only when
+a notification from another automation is explicitly wanted.
 
 ## Fast full restore with a UUID trigger
 
@@ -495,28 +495,36 @@ The tracked config contains:
 - Profile `BT Volume Memory` (BT Connection event)
 - Task `BT Volume Change` (connects or disconnects the active device)
 
-The task uses the `bt.volume` fish helper to remember the last media volume for
-each Bluetooth MAC address in
-`~/.local/state/tasker/bt-volume.json`. It also stores the speaker level that
-was active before the connection so disconnecting can put it back.
+The task passes `%bt_major_class_name` to the `bt.volume` fish helper. The
+helper ignores a connection from a non-audio device unless that MAC already has
+a stored level, for example after `bt.volume set`. A watch or keyboard
+connection therefore cannot mute media.
 
-On connect the helper saves the current speaker level, lowers media volume to
-zero immediately, then polls the media volume until it becomes non-zero. Tasker
-fires the BT Connection event before Android finishes switching the media
-route, so a non-zero reading means the headset is now the active route and the
-helper can apply that device's remembered level. If the reading never changes,
-the poll times out and the helper applies the remembered level anyway.
+The helper keeps its state in `~/.local/state/tasker/bt-volume.json`: the last
+media volume per MAC, the speaker level saved at connect, and a `phase` marker
+(`connecting` or `connected`). The marker lets an interrupted connect resume
+without overwriting the saved speaker level.
 
-On disconnect the helper saves the headset's current level first, then polls
-until media volume reads zero, which means Android has routed audio back to the
-phone speaker (still muted from the connect step). It then restores the speaker
-level saved at connect. A device that was never connected falls back to the
-daytime default of 12.
+On connect the helper saves the current speaker level, marks the transition as
+`connecting`, lowers media volume to zero, then polls the media volume until it
+becomes non-zero. Tasker fires the BT Connection event before Android finishes
+switching the media route, so a non-zero reading means the headset is now the
+active route and the helper can apply that device's remembered level. If the
+reading never changes, the poll times out and the helper applies the remembered
+level anyway. A remembered level of 0 skips the poll.
 
-Polls run every half second for up to five seconds. The helper records which
-device it is currently managing, so a repeated connect event for the same
-device does not overwrite the saved speaker level. `BT_VOLUME_POLL_INTERVAL`
-and `BT_VOLUME_POLL_ATTEMPTS` override the timing for debugging.
+On disconnect the helper saves the headset's current level only when the reading
+is non-zero, then polls until media volume reads zero, which means Android has
+routed audio back to the phone speaker (still muted from the connect step). It
+then restores the speaker level saved at connect and clears the connection
+state. Tasker can deliver the disconnect event after the route has already
+switched; saving that zero would erase the headset's remembered level. A
+disconnect for a device the helper is not managing is a no-op.
+
+Polls run every half second for up to five seconds. A repeated connect event for
+the device already marked `connected` does not overwrite the saved speaker
+level. `BT_VOLUME_POLL_INTERVAL` and `BT_VOLUME_POLL_ATTEMPTS` override the
+timing for debugging.
 
 Between 22:20 and 07:00 the helper caps both remembered and speaker volume at 5
 so a device that reconnects during the scheduled quiet window does not override
@@ -528,17 +536,32 @@ Seed or inspect a device without waiting for a connection:
 ```sh
 bt.volume set AA:BB:CC:DD:EE:FF 26
 bt.volume get AA:BB:CC:DD:EE:FF
-bt.volume connect AA:BB:CC:DD:EE:FF
+bt.volume connect AA:BB:CC:DD:EE:FF "Audio/Video"
 bt.volume disconnect AA:BB:CC:DD:EE:FF
+bt.volume morning
 bt.volume list
 ```
 
-`list` omits the helper's internal `speaker` and `connected` entries.
+`list` omits the helper's internal `speaker`, `connected`, and `phase` entries.
 
 `OtherMusic` and `MusicOff` no longer set media volume; the connection profile
 owns it. `Quiet Timer Scheduled On` sets media volume to 5 for the night. The
 package-delivery alert still raises the speaker level for the beep, but leaves
 media volume alone while Bluetooth is connected.
+
+## Bluetooth playback stop
+
+The tracked config contains:
+
+- Profile `BT Music Off` (BT Connection event, hidden)
+- Task `MusicOff` (stops the current playlist)
+
+`BT Music Off` runs `MusicOff` on an audio-device disconnect. `MusicOff` ignores
+connect events and non-audio disconnects, then runs `lt.stop`. Do not replace
+this with `pkill mpv`: `lb play audio` treats an mpv exit as the end of the
+current track and starts the next one, so killing mpv alone does not stop
+playback. `lt.stop` asks `lb playback stop` to close the playlist. The task is
+still callable manually.
 
 ## Morning restore
 
@@ -547,9 +570,10 @@ The tracked config contains:
 - Profile `Morning Restore` (Display Unlocked, 07:00-23:59)
 - Task `Morning Restore` (runs once per date)
 
-On the first unlock after 07:00 the task restores media volume to the connected
-Bluetooth device's remembered level, or to 5 when the phone speaker is in use.
-A date guard in `%MORNING_DATE` keeps later unlocks that day from repeating it.
+On the first unlock after 07:00 the task runs `bt.volume morning`. The helper
+sets media volume to the connected device's remembered level, or to 5 when no
+device is connected. The task records `%MORNING_DATE` only when the helper exits
+successfully, so a failed Termux:API call is retried on the next unlock.
 
 ## Morning brightness
 

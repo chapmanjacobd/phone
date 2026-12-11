@@ -5,7 +5,6 @@
 		<flags>10</flags>
 		<id>2</id>
 		<mid0>16</mid0>
-		<mid1>4</mid1>
 		<nme>TravelMusic</nme>
 		<State sr="con0" ve="2">
 			<code>3</code>
@@ -577,6 +576,22 @@
 			<Int sr="arg0" val="0"/>
 		</State>
 	</Profile>
+	<Profile sr="prof100" ve="2">
+		<cdate>1796000000000</cdate>
+		<edate>1796000000000</edate>
+		<flags>11</flags>
+		<id>100</id>
+		<mid0>4</mid0>
+		<nme>BT Music Off</nme>
+		<Event sr="con0" ve="2">
+			<code>2080</code>
+			<Bundle sr="arg0">
+				<Vals sr="val"/>
+			</Bundle>
+			<Str sr="arg1" ve="3"/>
+			<Str sr="arg2" ve="3"/>
+		</Event>
+	</Profile>
 	<Profile sr="prof9900" ve="2">
 		<cdate>1796000000000</cdate>
 		<edate>1796000000000</edate>
@@ -768,7 +783,7 @@
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,29,54,56,59,62,64,69,70,71,72,73,74,75,76,77,78,79,80,81,87,88,89,90,91,92,93,94,95,96,97,98,99,9900,9901,9902,9903,9904,9905,9906,9907,9908,9909,9910,9911,9912</pids>
+		<pids>2,8,9,29,54,56,59,62,64,69,70,71,72,73,74,75,76,77,78,79,80,81,87,88,89,90,91,92,93,94,95,96,97,98,99,100,9900,9901,9902,9903,9904,9905,9906,9907,9908,9909,9910,9911,9912</pids>
 		<tids>6,10,4,13,14,16,18,21,22,23,24,28,53,55,58,64,69,70,72,73,74,75,76,78,79,81,87,88,89,90,91,92,93,94,95,96,97,9900,9901,9902,9903,9904,9905,9906,9911,9912</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
@@ -1263,15 +1278,53 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 	</Task>
 	<Task sr="task4">
 		<cdate>1665101581438</cdate>
-		<edate>1794951590280</edate>
+		<edate>1796000000000</edate>
 		<id>4</id>
 		<nme>MusicOff</nme>
 		<pri>100</pri>
 		<Action sr="act0" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%bt_connected</lhs>
+					<op>0</op>
+					<rhs>true</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act1" ve="7">
+			<code>137</code>
+		</Action>
+		<Action sr="act2" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act3" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<bool0>And</bool0>
+				<Condition sr="c0" ve="3">
+					<lhs>%bt_major_class_name</lhs>
+					<op>12</op>
+					<rhs></rhs>
+				</Condition>
+				<Condition sr="c1" ve="3">
+					<lhs>%bt_major_class_name</lhs>
+					<op>3</op>
+					<rhs>*audio*</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
+		<Action sr="act4" ve="7">
+			<code>137</code>
+		</Action>
+		<Action sr="act5" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act6" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
-					<com.termux.execute.arguments>-c "pkill mpv"</com.termux.execute.arguments>
+					<com.termux.execute.arguments>-c lt.stop</com.termux.execute.arguments>
 					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
@@ -1289,7 +1342,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
 					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
 					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
-					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c "pkill mpv"
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c lt.stop
 
 Working Directory ✕
 Stdin ✕
@@ -1640,30 +1693,10 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			</ConditionList>
 		</Action>
 		<Action sr="act1" ve="7">
-			<code>547</code>
-			<Str sr="arg0" ve="3">%BtAddress</Str>
-			<Str sr="arg1" ve="3">%bt_address</Str>
-			<Int sr="arg2" val="0"/>
-			<Int sr="arg3" val="0"/>
-			<Int sr="arg4" val="0"/>
-			<Int sr="arg5" val="3"/>
-			<Int sr="arg6" val="0"/>
-		</Action>
-		<Action sr="act2" ve="7">
-			<code>547</code>
-			<Str sr="arg0" ve="3">%BtConnected</Str>
-			<Str sr="arg1" ve="3">1</Str>
-			<Int sr="arg2" val="0"/>
-			<Int sr="arg3" val="0"/>
-			<Int sr="arg4" val="0"/>
-			<Int sr="arg5" val="3"/>
-			<Int sr="arg6" val="0"/>
-		</Action>
-		<Action sr="act3" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
-					<com.termux.execute.arguments>-c 'bt.volume connect %bt_address'</com.termux.execute.arguments>
+					<com.termux.execute.arguments>-c 'bt.volume connect %bt_address "%bt_major_class_name%"'</com.termux.execute.arguments>
 					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
@@ -1681,7 +1714,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
 					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
 					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
-					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c 'bt.volume connect %bt_address'
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c 'bt.volume connect %bt_address "%bt_major_class_name%"'
 
 Working Directory ✕
 Stdin ✕
@@ -1711,20 +1744,10 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg3" val="25"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act4" ve="7">
+		<Action sr="act2" ve="7">
 			<code>43</code>
 		</Action>
-		<Action sr="act5" ve="7">
-			<code>547</code>
-			<Str sr="arg0" ve="3">%BtConnected</Str>
-			<Str sr="arg1" ve="3">0</Str>
-			<Int sr="arg2" val="0"/>
-			<Int sr="arg3" val="0"/>
-			<Int sr="arg4" val="0"/>
-			<Int sr="arg5" val="3"/>
-			<Int sr="arg6" val="0"/>
-		</Action>
-		<Action sr="act6" ve="7">
+		<Action sr="act3" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
@@ -1776,13 +1799,13 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg3" val="25"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
-		<Action sr="act7" ve="7">
+		<Action sr="act4" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>
 	<Task sr="task72">
 		<cdate>1795924611105</cdate>
-		<edate>1795924611105</edate>
+		<edate>1796000000000</edate>
 		<id>72</id>
 		<nme>Morning Restore</nme>
 		<pri>6</pri>
@@ -1798,20 +1821,10 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			</ConditionList>
 		</Action>
 		<Action sr="act1" ve="7">
-			<code>37</code>
-			<ConditionList sr="if">
-				<Condition sr="c0" ve="3">
-					<lhs>%BtConnected</lhs>
-					<op>0</op>
-					<rhs>1</rhs>
-				</Condition>
-			</ConditionList>
-		</Action>
-		<Action sr="act2" ve="7">
 			<code>1256900802</code>
 			<Bundle sr="arg0">
 				<Vals sr="val">
-					<com.termux.execute.arguments>-c 'bt.volume get %BtAddress'</com.termux.execute.arguments>
+					<com.termux.execute.arguments>-c 'bt.volume morning'</com.termux.execute.arguments>
 					<com.termux.execute.arguments-type>java.lang.String</com.termux.execute.arguments-type>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>&lt;null&gt;</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL>
 					<com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>java.lang.String</com.termux.tasker.extra.BACKGROUND_CUSTOM_LOG_LEVEL-type>
@@ -1829,7 +1842,7 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 					<com.termux.tasker.extra.WAIT_FOR_RESULT-type>java.lang.Boolean</com.termux.tasker.extra.WAIT_FOR_RESULT-type>
 					<com.termux.tasker.extra.WORKDIR>&lt;null&gt;</com.termux.tasker.extra.WORKDIR>
 					<com.termux.tasker.extra.WORKDIR-type>java.lang.String</com.termux.tasker.extra.WORKDIR-type>
-					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c 'bt.volume get %BtAddress'
+					<com.twofortyfouram.locale.intent.extra.BLURB>/data/data/com.termux/files/usr/bin/fish -c 'bt.volume morning'
 
 Working Directory ✕
 Stdin ✕
@@ -1859,27 +1872,17 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg3" val="25"/>
 			<Int sr="arg4" val="1"/>
 		</Action>
+		<Action sr="act2" ve="7">
+			<code>37</code>
+			<ConditionList sr="if">
+				<Condition sr="c0" ve="3">
+					<lhs>%result</lhs>
+					<op>0</op>
+					<rhs>0</rhs>
+				</Condition>
+			</ConditionList>
+		</Action>
 		<Action sr="act3" ve="7">
-			<code>307</code>
-			<Int sr="arg0">
-				<var>%stdout</var>
-			</Int>
-			<Int sr="arg1" val="0"/>
-			<Int sr="arg2" val="0"/>
-		</Action>
-		<Action sr="act4" ve="7">
-			<code>43</code>
-		</Action>
-		<Action sr="act5" ve="7">
-			<code>307</code>
-			<Int sr="arg0" val="5"/>
-			<Int sr="arg1" val="0"/>
-			<Int sr="arg2" val="0"/>
-		</Action>
-		<Action sr="act6" ve="7">
-			<code>38</code>
-		</Action>
-		<Action sr="act7" ve="7">
 			<code>547</code>
 			<Str sr="arg0" ve="3">%MORNING_DATE</Str>
 			<Str sr="arg1" ve="3">%DATE</Str>
@@ -1889,7 +1892,10 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Int sr="arg5" val="3"/>
 			<Int sr="arg6" val="0"/>
 		</Action>
-		<Action sr="act8" ve="7">
+		<Action sr="act4" ve="7">
+			<code>38</code>
+		</Action>
+		<Action sr="act5" ve="7">
 			<code>38</code>
 		</Action>
 	</Task>

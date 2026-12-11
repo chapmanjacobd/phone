@@ -17,6 +17,25 @@ function __bt_volume_read --argument-names state_file key
     jq -r --arg key $key '.[$key] // empty' $state_file 2>/dev/null
 end
 
+function __bt_volume_has_value --argument-names state_file key
+    __bt_volume_is_integer (__bt_volume_read $state_file $key)
+end
+
+function __bt_volume_is_audio_class --argument-names class
+    if test -z "$class"
+        return 0
+    end
+    # Tasker leaves an unset variable in place instead of replacing it.
+    if string match --quiet -- '%*' -- $class
+        return 0
+    end
+    if string match --quiet --ignore-case -- '*audio*' -- $class
+        return 0
+    end
+    string match --quiet -- '1024' -- $class
+    or string match --quiet --ignore-case -- '0x400' -- $class
+end
+
 function __bt_volume_write --argument-names state_file key value kind
     set --local state_dir (path dirname $state_file)
     mkdir -p $state_dir
@@ -180,37 +199,62 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                 echo "bt.volume: invalid Bluetooth address: $argv[1]" >&2
                 return 1
             end
-            if test "$(__bt_volume_read $state_file connected)" = "$key"
+            set --local class $argv[2]
+            set --local connected (__bt_volume_read $state_file connected)
+            set --local phase (__bt_volume_read $state_file phase)
+
+            if test "$connected" = "$key"
+                if test "$phase" = connected
+                    return 0
+                end
+            else if not __bt_volume_is_audio_class "$class"; and not __bt_volume_has_value $state_file $key
                 return 0
             end
 
-            set --local current (__bt_volume_media_volume)
-            if not __bt_volume_is_integer "$current"
-                echo "bt.volume: could not read the media volume" >&2
-                return 1
-            end
+            set --local value (__bt_volume_effective $state_file $key $default_volume $quiet_volume $max_volume)
 
-            set --local connected (__bt_volume_read $state_file connected)
-            if test -z "$connected"
-                __bt_volume_write $state_file speaker $current
+            if test "$connected" != "$key"
+                set --local current (__bt_volume_media_volume)
+                if not __bt_volume_is_integer "$current"
+                    echo "bt.volume: could not read the media volume" >&2
+                    return 1
+                end
+
+                if test -z "$connected"
+                    __bt_volume_write $state_file speaker $current
+                    or return 1
+                end
+
+                # Mark the transition before muting so an interrupted run can
+                # resume without overwriting the saved speaker level.
+                __bt_volume_write $state_file phase connecting string
+                or return 1
+                __bt_volume_write $state_file connected $key string
                 or return 1
             end
 
-            __bt_volume_media_set 0
-            or begin
-                echo "bt.volume: could not mute the media volume" >&2
-                return 1
+            if test $value -gt 0
+                __bt_volume_media_set 0
+                or begin
+                    echo "bt.volume: could not mute the media volume" >&2
+                    return 1
+                end
+
+                __bt_volume_wait_for_media above 0
+                __bt_volume_media_set $value
+                or begin
+                    echo "bt.volume: could not restore the media volume" >&2
+                    return 1
+                end
+            else
+                __bt_volume_media_set 0
+                or begin
+                    echo "bt.volume: could not mute the media volume" >&2
+                    return 1
+                end
             end
 
-            __bt_volume_wait_for_media above 0
-            set --local value (__bt_volume_effective $state_file $key $default_volume $quiet_volume $max_volume)
-            __bt_volume_media_set $value
-            or begin
-                echo "bt.volume: could not restore the media volume" >&2
-                return 1
-            end
-
-            __bt_volume_write $state_file connected $key string
+            __bt_volume_write $state_file phase connected string
         case disconnect
             set --local key (__bt_volume_key $argv[1])
             if not __bt_volume_valid_key $key
@@ -219,17 +263,20 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
             end
 
             set --local connected (__bt_volume_read $state_file connected)
-            if test -n "$connected"; and test "$connected" != "$key"
+            if test -z "$connected"; or test "$connected" != "$key"
                 return 0
             end
 
+            set --local phase (__bt_volume_read $state_file phase)
             set --local current (__bt_volume_media_volume)
             if not __bt_volume_is_integer "$current"
                 echo "bt.volume: could not read the media volume" >&2
                 return 1
             end
 
-            if test "$connected" = "$key"
+            # If the route already switched, a zero reading is the speaker,
+            # not the headset the user just stopped using. Keep the old value.
+            if test "$phase" != connecting; and test $current -gt 0
                 __bt_volume_write $state_file $key $current
                 or return 1
             end
@@ -252,19 +299,33 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                 return 1
             end
 
-            if test "$connected" = "$key"
-                __bt_volume_write $state_file connected '' string
+            __bt_volume_write $state_file connected '' string
+            or return 1
+            __bt_volume_write $state_file phase '' string
+        case morning
+            set --local connected (__bt_volume_read $state_file connected)
+            set --local phase (__bt_volume_read $state_file phase)
+            set --local value $quiet_volume
+            if test -n "$connected"; and test "$phase" != connecting
+                set value (__bt_volume_effective $state_file $connected $default_volume $quiet_volume $max_volume)
             end
+
+            __bt_volume_media_set $value
+            or begin
+                echo "bt.volume: could not set the morning volume" >&2
+                return 1
+            end
+            echo $value
         case speaker
             __bt_volume_speaker_value $quiet_volume $default_volume
         case list
             if test -f $state_file
-                jq --sort-keys 'del(.speaker, .connected)' $state_file
+                jq --sort-keys 'del(.speaker, .connected, .phase)' $state_file
             else
                 echo '{}'
             end
         case '*'
-            echo "usage: bt.volume get <device> | set <device> <0-$max_volume> | connect <device> | disconnect <device> | speaker | list" >&2
+            echo "usage: bt.volume get <device> | set <device> <0-$max_volume> | connect <device> [class] | disconnect <device> | morning | speaker | list" >&2
             return 2
     end
 end

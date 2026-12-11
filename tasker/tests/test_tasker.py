@@ -1268,11 +1268,8 @@ def test_bt_volume_memory_uses_connection_event() -> None:
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
         "37",
-        "547",
-        "547",
         "1256900802",
         "43",
-        "547",
         "1256900802",
         "38",
     ]
@@ -1282,29 +1279,65 @@ def test_bt_volume_memory_uses_connection_event() -> None:
     assert condition.findtext("op") == "0"
     assert condition.findtext("rhs") == "true"
 
-    variables = [
-        (
-            action.findtext("Str[@sr='arg0']"),
-            action.findtext("Str[@sr='arg1']"),
-        )
-        for action in actions
-        if action.findtext("code") == "547"
-    ]
-    assert variables == [
-        ("%BtAddress", "%bt_address"),
-        ("%BtConnected", "1"),
-        ("%BtConnected", "0"),
-    ]
-
     commands = [
         action.find("Bundle/Vals/com.termux.execute.arguments").text
         for action in actions
         if action.findtext("code") == "1256900802"
     ]
     assert commands == [
-        "-c 'bt.volume connect %bt_address'",
+        '-c \'bt.volume connect %bt_address "%bt_major_class_name%"\'',
         "-c 'bt.volume disconnect %bt_address'",
     ]
+
+
+def test_bt_music_off_stops_playback_for_audio_disconnects() -> None:
+    root = _tracked_root()
+    profile = _named(root, "Profile", "BT Music Off")
+    task = _named(root, "Task", "MusicOff")
+
+    assert profile.findtext("flags") == "11"
+    assert profile.findtext("mid0") == "4"
+    event = profile.find("Event[@sr='con0']")
+    assert event is not None
+    assert event.findtext("code") == "2080"
+
+    actions = _actions_in_order(task)
+    assert [action.findtext("code") for action in actions] == [
+        "37",
+        "137",
+        "38",
+        "37",
+        "137",
+        "38",
+        "1256900802",
+    ]
+    connect_guard = actions[0].find("ConditionList/Condition")
+    assert connect_guard is not None
+    assert connect_guard.findtext("lhs") == "%bt_connected"
+    assert connect_guard.findtext("op") == "0"
+    assert connect_guard.findtext("rhs") == "true"
+
+    class_conditions = actions[3].findall("ConditionList/Condition")
+    assert [
+        (condition.findtext("lhs"), condition.findtext("op"), condition.findtext("rhs"))
+        for condition in class_conditions
+    ] == [
+        ("%bt_major_class_name", "12", ""),
+        ("%bt_major_class_name", "3", "*audio*"),
+    ]
+
+    assert actions[-1].find("Bundle/Vals/com.termux.execute.arguments").text == (
+        "-c lt.stop"
+    )
+    blurb = actions[-1].find(
+        "Bundle/Vals/com.twofortyfouram.locale.intent.extra.BLURB"
+    ).text
+    assert blurb.startswith("/data/data/com.termux/files/usr/bin/fish -c lt.stop")
+
+    project = root.find("Project[@sr='proj0']")
+    assert project is not None
+    assert "100" in project.findtext("pids", "").split(",")
+    assert "4" in project.findtext("tids", "").split(",")
 
 
 def test_music_tasks_no_longer_set_media_volume() -> None:
@@ -1318,7 +1351,7 @@ def test_music_tasks_no_longer_set_media_volume() -> None:
         ] == [], name
 
 
-def test_morning_restore_sets_wakeup_volume_to_five() -> None:
+def test_morning_restore_runs_the_volume_helper() -> None:
     root = _tracked_root()
     profile = _named(root, "Profile", "Morning Restore")
     task = _named(root, "Task", "Morning Restore")
@@ -1335,13 +1368,10 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     actions = _actions_in_order(task)
     assert [action.findtext("code") for action in actions] == [
         "37",
-        "37",
         "1256900802",
-        "307",
-        "43",
-        "307",
-        "38",
+        "37",
         "547",
+        "38",
         "38",
     ]
     date_condition = actions[0].find("ConditionList/Condition")
@@ -1350,10 +1380,17 @@ def test_morning_restore_sets_wakeup_volume_to_five() -> None:
     assert date_condition.findtext("op") == "1"
     assert date_condition.findtext("rhs") == "%DATE"
 
-    assert actions[5].find("Int[@sr='arg0']").get("val") == "5"
+    assert actions[1].find("Bundle/Vals/com.termux.execute.arguments").text == (
+        "-c 'bt.volume morning'"
+    )
+    result_condition = actions[2].find("ConditionList/Condition")
+    assert result_condition is not None
+    assert result_condition.findtext("lhs") == "%result"
+    assert result_condition.findtext("op") == "0"
+    assert result_condition.findtext("rhs") == "0"
 
-    assert actions[7].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
-    assert actions[7].findtext("Str[@sr='arg1']") == "%DATE"
+    assert actions[3].findtext("Str[@sr='arg0']") == "%MORNING_DATE"
+    assert actions[3].findtext("Str[@sr='arg1']") == "%DATE"
 
 
 def test_quiet_timer_arms_for_silent_and_every_dnd_mode() -> None:
