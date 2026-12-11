@@ -963,3 +963,4 @@ abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
 abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
 abbr -a -- sdi apt.install
+abbr -a -- untimestamp unix2human
