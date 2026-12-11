@@ -997,7 +997,7 @@ def last-shell-word [line: string] {
 # further back through history (like bash's yank-last-arg).
 def yank-last-arg [] {
     let state_path = (
-        ($env.XDG_RUNTIME_DIR? | default $nu.temp-path | path join $"nu-yank-last-arg-($nu.pid).json")
+        ($env.XDG_RUNTIME_DIR? | default ($nu.temp-dir? | default $nu.temp-path?) | path join $"nu-yank-last-arg-($nu.pid).json")
     )
     let buf = (commandline)
     let cursor = (commandline get-cursor)

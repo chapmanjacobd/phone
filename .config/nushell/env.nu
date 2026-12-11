@@ -3,7 +3,8 @@
 # version = "0.117.0"
 
 def create_left_prompt [] {
-    let dir = match (do --ignore-errors { $env.PWD | path relative-to $nu.home-path }) {
+    let home = ($nu.home-dir? | default $nu.home-path?)
+    let dir = match (do --ignore-errors { $env.PWD | path relative-to $home }) {
         null => $env.PWD
         '' => '~'
         $relative_pwd => ([~ $relative_pwd] | path join)

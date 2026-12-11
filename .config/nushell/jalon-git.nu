@@ -93,12 +93,13 @@ def wsl-style [] {
 # Get the current directory with home abbreviated
 def current-dir-style [] {
     let current_dir = ($env.PWD)
+    let home = ($nu.home-dir? | default $nu.home-path?)
 
-    let current_dir_abbreviated = if $current_dir == $nu.home-path {
+    let current_dir_abbreviated = if $current_dir == $home {
         '~'
     } else {
         let current_dir_relative_to_home = (
-            do --ignore-errors { $current_dir | path relative-to $nu.home-path } | str join
+            do --ignore-errors { $current_dir | path relative-to $home } | str join
         )
 
         if ($current_dir_relative_to_home | is-empty) == false {
