@@ -29,5 +29,5 @@ function file.urls.open
     end
     wait
     sed -i -e 1,"$qty"d $file
-    cat $file
+    lines.count $file
 end
