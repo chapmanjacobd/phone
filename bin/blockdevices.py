@@ -37,13 +37,32 @@ def filter_and_sort_devices(args, devices: List[Dict[str, str]]) -> List[Dict[st
 
 
 def get_mountpoints():
-    lsblk_output = subprocess.check_output(['lsblk', '-J', '-o', 'PATH,MOUNTPOINT'], text=True)
+    lsblk_output = subprocess.check_output(['lsblk', '-J', '-p', '-o', 'NAME,MOUNTPOINT'], text=True)
     data = json.loads(lsblk_output)
-    return {
-        os.path.realpath(d["path"]) if d["path"].startswith("/dev/mapper/") else d["path"]: d["mountpoint"]
-        for d in data['blockdevices']
-        if not d["mountpoint"] or (d["mountpoint"] and d["mountpoint"] != "[SWAP]")
-    }
+
+    mounts = {}
+    # devices with a mounted child, such as a LUKS/LVM container
+    held_mounts = set()
+
+    def walk(device):
+        path = os.path.realpath(device["name"]) if device["name"].startswith("/dev/mapper/") else device["name"]
+        mountpoint = device["mountpoint"]
+        if mountpoint == "[SWAP]":
+            mountpoint = None
+        mounts[path] = mountpoint
+
+        child_mounted = False
+        for child in device.get("children", []):
+            child_mounted = walk(child) or child_mounted
+
+        if child_mounted:
+            held_mounts.add(path)
+        return bool(mountpoint) or child_mounted
+
+    for device in data['blockdevices']:
+        walk(device)
+
+    return mounts, held_mounts
 
 
 if __name__ == '__main__':
@@ -58,7 +77,7 @@ if __name__ == '__main__':
 
     device_data = get_block_device_info()
     sorted_devices = filter_and_sort_devices(args, device_data)
-    mounts = get_mountpoints()
+    mounts, held_mounts = get_mountpoints()
 
     for base_path in sorted_devices:
         base_mount = {part_path: mountpoint for part_path, mountpoint in mounts.items() if part_path == base_path}
@@ -71,7 +90,7 @@ if __name__ == '__main__':
         if not partition_mounts:
             for dev_path, mountpoint in base_mount.items():
                 if args.unmounted:
-                    if not mountpoint:
+                    if not mountpoint and dev_path not in held_mounts:
                         print(dev_path)
                 elif args.mountpoints:
                     if mountpoint:
@@ -81,7 +100,7 @@ if __name__ == '__main__':
         else:
             for part_path, mountpoint in partition_mounts.items():
                 if args.unmounted:
-                    if not mountpoint:
+                    if not mountpoint and part_path not in held_mounts:
                         print(part_path)
                 elif args.mountpoints:
                     if mountpoint:
