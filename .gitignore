@@ -196,3 +196,5 @@ dmypy.json
 /.appium
 /.github/firefox/tampermonkey.txt
 /.config/jid/history
+/bin/browse
+/.config/browse
