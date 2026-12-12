@@ -11,6 +11,10 @@ using its configured theme so a light syntax theme also gives light diff
 colors; the built-in renderer is the fallback. Press d to see the raw conflict
 markers instead.
 
+A file written with the default two-way markers has no base section, but the
+index still keeps stage 1 for an unmerged path. The base shown, merged, and
+taken by `a` comes from the index in that case.
+
     git conflicts                  # every unmerged file
     git conflicts path ...         # specific files
     git conflicts --no-stage ...   # leave files unstaged after resolving
@@ -40,6 +44,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 # ---------------------------------------------------------------- file access
 
@@ -152,7 +157,7 @@ def blank_only(lines):
 
 
 def suggestion(conf):
-    """git-mediate's trivial cases: name the side that is a no-op."""
+    """git-mediate's trivial cases: name the side that is a no-op, else merge."""
     if not conf.ours and not conf.theirs:
         return "n", "both sides removed the lines"
     if blank_only(conf.ours) and blank_only(conf.theirs):
@@ -164,6 +169,8 @@ def suggestion(conf):
             return "t", "only theirs changed"
         if conf.theirs == conf.base:
             return "o", "only ours changed"
+        if merge_error(conf) is None:
+            return "m", "both sides changed different lines"
     if not conf.base and conf.ours and conf.theirs:
         if (
             len(conf.ours) < len(conf.theirs)
@@ -251,7 +258,7 @@ def resolution(conf, key):
         return list(conf.base or [])
     if key == "m":
         if conf.base is None:
-            raise MergeConflict("this conflict has no base version (diff3 adds one)")
+            raise MergeConflict("this conflict has no base version")
         return merge_changes(conf.base, conf.ours, conf.theirs)
     if key == "n":
         return []
@@ -265,6 +272,23 @@ def merge_error(conf):
     except MergeConflict as exc:
         return str(exc)
     return None
+
+
+def merge_status(conf, style):
+    """Say in the header whether `m` can merge this conflict."""
+    if conf.base is None:
+        return style.dim("merge: no base")
+    if merge_error(conf):
+        return style.delete("merge: overlaps")
+    return style.add("merge: ready")
+
+
+def merge_refusal(conf, error):
+    """Explain a refused merge and name the keys that still work."""
+    choices = "[o]/[t]/[b]/[B]/[n]"
+    if conf.base is not None:
+        choices += "/[a]"
+    return f"cannot merge: {error} — pick {choices} or [e] to merge by hand"
 
 
 # ------------------------------------------------------------------ rendering
@@ -341,7 +365,7 @@ def show(conf, display_path, index, total, full, diff_view, style):
     ]
     if conf.base is not None:
         parts.insert(1, style.base(f"base{base_label}: {len(conf.base)}"))
-    print("  ".join(parts))
+    print("  ".join(parts) + "  " + merge_status(conf, style))
 
     if diff_view:
         print()
@@ -403,8 +427,7 @@ def show_result(conf, key, style):
         result = resolution(conf, key)
     except MergeConflict as exc:
         print()
-        print(style.bold("result") + " — cannot merge both sides' changes")
-        print(style.dim(f"  {exc}; pick a side instead"))
+        print(style.bold(merge_refusal(conf, exc)))
         return
     print()
     print(
@@ -635,6 +658,55 @@ def git(args, cwd):
     )
 
 
+def index_conflicts(root, rel):
+    """Recreate the path's conflicts from the index, with their base hunks.
+
+    The default two-way markers have no base section, but stage 1 of an
+    unmerged path is the merge base. Re-running git's merge over the three
+    stages yields the same hunks with a base, which is what `m` and `a` need.
+    """
+    stages = []
+    for stage in (1, 2, 3):
+        r = subprocess.run(
+            ["git", "show", f":{stage}:{rel}"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        if r.returncode != 0:
+            return []
+        stages.append(r.stdout)
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [os.path.join(tmp, name) for name in ("base", "ours", "theirs")]
+        for path, data in zip(paths, (stages[0], stages[1], stages[2])):
+            with open(path, "wb") as f:
+                f.write(data)
+        base_path, ours_path, theirs_path = paths
+        r = subprocess.run(
+            ["git", "merge-file", "-p", "--diff3", ours_path, base_path, theirs_path],
+            capture_output=True,
+            check=False,
+        )
+    if not r.stdout:
+        return []
+    text = r.stdout.decode("utf-8", "surrogateescape")
+    return parse_conflicts(split_lines(text))
+
+
+def fill_index_bases(conflicts, hunks):
+    """Attach a base to each two-way conflict from its index counterpart."""
+    unused = list(range(len(hunks)))
+    for conf in conflicts:
+        if conf.base is not None:
+            continue
+        for k in unused:
+            candidate = hunks[k]
+            if candidate.ours == conf.ours and candidate.theirs == conf.theirs:
+                conf.base = list(candidate.base or [])
+                unused.remove(k)
+                break
+
+
 def repo_root():
     r = git(["rev-parse", "--show-toplevel"], os.getcwd())
     if r.returncode != 0:
@@ -690,12 +762,21 @@ def edit_file(path, line_no):
 # ------------------------------------------------------------------ interaction
 
 
-KEYS = (
-    " o ours   t theirs   b both   B both-reversed   m merge   n neither   a base\n"
-    " Enter preview suggestion/previous, or confirm the preview\n"
-    " e edit (applies a preview)   d raw view   v full context\n"
-    " s skip   S skip file   u undo/cancel preview   ? help   q quit"
-)
+def key_legend(previewing=False):
+    """Return the key legend, naming what Enter does in the current state."""
+    enter = (
+        "Enter confirms selection" if previewing else "Enter previews the suggestion"
+    )
+    return (
+        " [o]urs   [t]heirs   [b]oth   [B]oth-reversed"
+        "   [m]erge   [n]either   [a] base\n"
+        f" {enter}   [e]dit (applies a preview)\n"
+        " [d] raw view   [v] full context   [s]kip   [S]kip file"
+        "   [u]ndo   [?] help   [q]uit"
+    )
+
+
+KEYS = key_legend()
 
 
 def read_key(prompt):
@@ -747,10 +828,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
     initial = parse_conflicts(lines)
     total_conflicts = len(initial)
     had_conflicts = bool(initial)
+    index_hunks = None
     redraw = True
 
     while True:
         conflicts = parse_conflicts(lines)
+        if any(c.base is None for c in conflicts):
+            if index_hunks is None:
+                index_hunks = index_conflicts(root, rel)
+            fill_index_bases(conflicts, index_hunks)
         pending = [c for c in conflicts if c.start >= cursor]
         if not pending:
             break
@@ -761,23 +847,13 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             show(conf, display, position, total_conflicts, opts.full, opts.diff, style)
             if preview is not None:
                 show_result(conf, preview, style)
-        if not redraw:
+            prompt = "\n" + style.dim(key_legend(preview is not None)) + "\n"
+            if preview is None and hint:
+                prompt += f" suggested: {style.bold(hint)} ({why}) — Enter previews it"
+        else:
             # The notice already sits above the previous prompt; only ask again.
             prompt = ""
-        elif preview is not None:
-            prompt = (
-                "\n"
-                + style.dim(
-                    "Enter confirms the preview  ·  o t b B n a preview another side"
-                    "  ·  s skip  ·  q quit"
-                )
-                + "\n"
-            )
-        else:
-            prompt = "\n" + style.dim(KEYS) + "\n"
-            if hint:
-                prompt += f" suggested: {style.bold(hint)} ({why}) — Enter previews it"
-        key = read_key(prompt + "\n > ")
+        key = read_key(prompt + " > ")
 
         if key is None:
             return resolved, True, len(parse_conflicts(lines)), False
@@ -788,13 +864,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
 
         if key in ("o", "t", "b", "B", "m", "n", "a"):
             if key == "a" and conf.base is None:
-                print(style.dim("no base version in this conflict (diff3 adds one)"))
+                print(style.dim("no base version for this conflict"))
                 redraw = False
                 continue
             if key == "m":
                 error = merge_error(conf)
                 if error:
-                    print(style.dim(f"cannot merge both sides' changes: {error}"))
+                    cleared = " (preview cleared)" if preview is not None else ""
+                    print(style.bold(merge_refusal(conf, error) + cleared))
+                    preview = None
                     redraw = False
                     continue
             preview = key
@@ -816,14 +894,15 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             elif opts.last_action:
                 error = merge_error(conf) if opts.last_action == "m" else None
                 if error:
-                    print(style.dim(f"cannot merge both sides' changes: {error}"))
+                    print(style.bold(merge_refusal(conf, error)))
                     redraw = False
                 else:
                     preview = opts.last_action
             else:
                 print(
                     style.dim(
-                        "no suggested side and no previous choice: pick o/t/b/B/m/n/a"
+                        "no suggested side and no previous choice:"
+                        " pick o/t/b/B/m/n/a or e to edit"
                     )
                 )
                 redraw = False
@@ -868,7 +947,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             preview = None
             cursor = len(lines) + 1
         elif key == "?":
-            print("\n" + KEYS + "\n")
+            print("\n" + key_legend(preview is not None) + "\n")
         elif key == "q":
             return resolved, True, len(parse_conflicts(lines)), False
         else:

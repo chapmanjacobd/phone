@@ -64,6 +64,22 @@ def scripted_keys(monkeypatch: pytest.MonkeyPatch, keys: list[str], tty: bool) -
     monkeypatch.setattr(sys, "stdin", FakeStdin(tty))
 
 
+def recording_keys(monkeypatch: pytest.MonkeyPatch, keys: list[str]) -> list[str]:
+    """Answer read_key with *keys* and collect every prompt it received."""
+    answers = iter(keys)
+    prompts: list[str] = []
+
+    def read_key(prompt: str) -> str | None:
+        prompts.append(prompt)
+        try:
+            return next(answers)
+        except StopIteration:
+            return None
+
+    monkeypatch.setattr(gc, "read_key", read_key)
+    return prompts
+
+
 def conflicted_repo(
     repo,
     *,
@@ -257,16 +273,27 @@ def test_suggestion_covers_trivial_cases(ours, theirs, base, expected) -> None:
 @pytest.mark.parametrize(
     ("ours", "theirs", "base", "expected"),
     [
-        ([], ["new\n", "base\n"], ["base\n"], (None, "")),
-        (["new\n", "base\n"], [], ["base\n"], (None, "")),
+        (
+            [],
+            ["new\n", "base\n"],
+            ["base\n"],
+            ("m", "both sides changed different lines"),
+        ),
+        (
+            ["new\n", "base\n"],
+            [],
+            ["base\n"],
+            ("m", "both sides changed different lines"),
+        ),
         ([], ["base\n"], ["base\n"], ("o", "only ours changed")),
         (["base\n"], [], ["base\n"], ("t", "only theirs changed")),
+        (["x\n"], ["y\n"], ["base\n"], (None, "")),
     ],
 )
-def test_suggestion_does_not_pick_a_side_when_both_sides_changed(
+def test_suggestion_merges_when_both_sides_changed_different_lines(
     ours, theirs, base, expected
 ) -> None:
-    """A deletion on one side and an addition on the other is not a one-sided change."""
+    """A deletion on one side and an addition on the other are merged, not sided."""
     assert gc.suggestion(make_conflict(ours, theirs, base)) == expected
 
 
@@ -456,6 +483,51 @@ def test_preview_can_change_before_confirming(
     assert repo.file("conflict.txt").read_text() == "main\n"
 
 
+def test_preview_prompt_keeps_the_full_legend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview keeps the merge key and the other actions in the legend."""
+    text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+    path = tmp_path / "conflict.txt"
+    path.write_text(text)
+    prompts = recording_keys(monkeypatch, ["b", "q"])
+
+    gc.resolve_file(
+        str(tmp_path),
+        str(path),
+        "conflict.txt",
+        "conflict.txt",
+        gc.Options(False, False),
+        gc.Style(False),
+    )
+
+    assert "Enter previews the suggestion" in prompts[0]
+    assert "[m]erge" in prompts[0]
+    assert "Enter confirms selection" in prompts[1]
+    assert "[m]erge" in prompts[1]
+
+
+def test_notice_is_followed_by_a_bare_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notice re-asks immediately, without adding a blank line first."""
+    text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
+    path = tmp_path / "conflict.txt"
+    path.write_text(text)
+    prompts = recording_keys(monkeypatch, ["x", "q"])
+
+    gc.resolve_file(
+        str(tmp_path),
+        str(path),
+        "conflict.txt",
+        "conflict.txt",
+        gc.Options(False, False),
+        gc.Style(False),
+    )
+
+    assert prompts[1] == " > "
+
+
 def test_default_view_is_a_diff_with_plus_and_minus(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -476,6 +548,31 @@ def test_default_view_is_a_diff_with_plus_and_minus(
     assert "--- base → theirs ---" in out
     assert "- function wt" in out
     assert "+ function wt --wraps='lb'" in out
+
+
+def test_key_legend_names_merge_and_enter_in_both_states() -> None:
+    """The legend keeps the merge key visible before and after a preview."""
+    idle = gc.key_legend(False)
+    previewing = gc.key_legend(True)
+
+    assert "[m]erge" in idle
+    assert "[m]erge" in previewing
+    assert "Enter previews the suggestion" in idle
+    assert "Enter confirms selection" in previewing
+
+
+def test_header_says_whether_merge_is_available(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The conflict header advertises m before the key is pressed."""
+    cases = [
+        (make_conflict(["A\n", "b\n"], ["a\n", "B\n"], ["a\n", "b\n"]), "merge: ready"),
+        (make_conflict(["x\n"], ["y\n"], ["base\n"]), "merge: overlaps"),
+        (make_conflict(["x\n"], ["y\n"]), "merge: no base"),
+    ]
+    for conflict, status in cases:
+        gc.show(conflict, "conflict.txt", 1, 1, False, False, gc.Style(False))
+        assert status in capsys.readouterr().out
 
 
 def test_raw_view_keeps_the_conflict_markers(
@@ -806,12 +903,45 @@ def test_m_key_explains_overlapping_changes(
     assert "cannot merge" in capsys.readouterr().out
 
 
+def test_failed_merge_clears_the_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After m refuses, Enter cannot silently confirm the earlier preview."""
+    text = "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
+
+    (_, _, left, _), path = resolve_path(
+        tmp_path, text, ["b", "m", "", "q"], monkeypatch
+    )
+    out = capsys.readouterr().out
+
+    assert left == 1
+    assert "<<<<<<<" in path.read_text()
+    assert "cannot merge" in out
+    assert "merge by hand" in out
+    assert "preview cleared" in out
+
+
 def test_m_resolves_a_modify_delete_conflict(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tmux case end to end: ours deletes the block, theirs adds to it."""
     repo = git_repo
     conflicted_repo(repo, base="a\nb\n", main="", side="new\na\nb\n", style="diff3")
+    scripted_keys(monkeypatch, ["m", ""], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert repo.file("conflict.txt").read_text() == "new\n"
+    assert not unmerged(repo, "conflict.txt")
+
+
+def test_m_reads_a_two_way_base_from_the_index(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """m works when the file has no base section, using index stage 1."""
+    repo = git_repo
+    conflicted_repo(repo, base="a\nb\n", main="", side="new\na\nb\n")
+    assert "|||||||" not in repo.file("conflict.txt").read_text()
     scripted_keys(monkeypatch, ["m", ""], tty=False)
 
     assert gc.main([]) == 0
