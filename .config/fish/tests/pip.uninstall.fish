@@ -1,4 +1,4 @@
-# Tests for pip.uninstall reference checks. Run with: fishtape ~/.config/fish/tests/pipuninstall.fish
+# Tests for pip.uninstall reference checks. Run with: fishtape ~/.config/fish/tests/pip.uninstall.fish
 
 set --global pip_test_tmp (mktemp -d)
 set --global pip_test_fish_dir $pip_test_tmp/fish

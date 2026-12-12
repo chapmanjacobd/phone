@@ -1,4 +1,4 @@
-# Tests for lines.coln. Run with: fishtape ~/.config/fish/tests/lines.coln.fish
+# Tests for lines.column. Run with: fishtape ~/.config/fish/tests/lines.column.fish
 
 @test "selects a positive column" (printf 'a b c\nd e f\n' | lines.column 2 | string join '|') = 'b|e'
 @test "selects the first column" (printf 'a b c\nd e f\n' | lines.column 1 | string join '|') = 'a|d'

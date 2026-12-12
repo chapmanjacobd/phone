@@ -1,4 +1,4 @@
-# Defined in /home/xk/.config/fish/functions/morganize-all.fish @ line 1
+# Defined interactively
 function organize.fish.all
     for f in ~/.config/fish/functions/*.fish
         fish_indent -w $f

@@ -1,4 +1,4 @@
-# Tests for wipp. Run with: fishtape ~/.config/fish/tests/wipp.fish
+# Tests for wip.commit.auto. Run with: fishtape ~/.config/fish/tests/wip.commit.auto.fish
 
 function wipp_test_repo
     set -l repo (mktemp -d)
