@@ -1,4 +1,6 @@
 #!/usr/bin/env fish
 # Print copied paths in the working tree, a commit, or a revision range.
-# Old paths are printed by default; pass --field=new or --field=both to change.
-exec git-files --class=C --field=old --staged $argv
+# Ranges walk history, so copies later removed are still reported. Old paths
+# are printed by default; pass --field=new or --field=both to change.
+set -l dir (dirname (status --current-filename))
+exec $dir/git-files --class=C --field=old --staged --log $argv

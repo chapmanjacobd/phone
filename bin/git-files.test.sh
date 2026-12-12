@@ -122,6 +122,34 @@ check 'moved-again.txt -> renamed-then-deleted.txt' git renamed --field=both HEA
 check 'renamed.txt
 moved-again.txt' git renamed HEAD~3..HEAD
 
+# The other status wrappers also walk ranges.
+echo added > added-then-deleted.txt
+git add added-then-deleted.txt
+git commit -qm 'add file'
+git rm -q added-then-deleted.txt
+git commit -qm 'delete added file'
+check 'added-then-deleted.txt' git added HEAD~2..HEAD
+check 'added-then-deleted.txt' git deleted HEAD~2..HEAD
+
+echo modified > modified-then-deleted.txt
+git add modified-then-deleted.txt
+git commit -qm 'add modified file'
+echo changed > modified-then-deleted.txt
+git commit -qam 'modify file'
+git rm -q modified-then-deleted.txt
+git commit -qm 'delete modified file'
+check 'modified-then-deleted.txt' git modified HEAD~3..HEAD
+
+echo typechanged > type-then-deleted.txt
+git add type-then-deleted.txt
+git commit -qm 'add type file'
+ln -sf target type-then-deleted.txt
+git add -A
+git commit -qm 'change file type'
+git rm -q type-then-deleted.txt
+git commit -qm 'delete type file'
+check 'type-then-deleted.txt' git typechanged HEAD~3..HEAD
+
 # Bad options are rejected.
 status=0
 git files --field=bogus >/dev/null 2>&1 || status=$?

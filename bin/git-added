@@ -1,3 +1,5 @@
 #!/usr/bin/env fish
 # Print added paths in the working tree, a commit, or a revision range.
-exec git-files --class=A --staged $argv
+# Ranges walk history, so paths added and later removed are still reported.
+set -l dir (dirname (status --current-filename))
+exec $dir/git-files --class=A --staged --log $argv

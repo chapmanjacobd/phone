@@ -1,3 +1,5 @@
 #!/usr/bin/env fish
 # Print modified paths in the working tree, a commit, or a revision range.
-exec git-files --class=M --unstaged $argv
+# Ranges walk history, so changes later reverted are still reported.
+set -l dir (dirname (status --current-filename))
+exec $dir/git-files --class=M --unstaged --log $argv
