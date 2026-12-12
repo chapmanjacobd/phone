@@ -6,6 +6,11 @@ cd "$(dirname "$0")"
 PATH=$PWD:$PATH
 export PATH
 
+ask_all='--add=ask --rename=ask --modify=ask'
+existing_all='--add=skip --rename=skip --modify=existing'
+move_existing='--add=skip --rename=existing --modify=existing'
+move_all='--add=skip --rename=include --modify=existing'
+
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
@@ -332,20 +337,14 @@ check_status 0 git copy --diff-filter=m "$existing_update" "$root/diff-filter-ex
 [ -e "$root/diff-filter-exclude/brand-new" ] ||
     fail 'diff-filter=m dropped the added file'
 
-new_dst_file diff-filter-delete doomed doomed
-head_before=$(git -C "$root/diff-filter-delete" rev-parse HEAD)
-check_status 1 git copy --diff-filter=d "$doomed_remove" "$root/diff-filter-delete"
-[ -e "$root/diff-filter-delete/doomed" ] ||
-    fail 'diff-filter=d removed the file'
-[ "$(git -C "$root/diff-filter-delete" rev-parse HEAD)" = "$head_before" ] ||
-    fail 'diff-filter=d changed the destination'
-
-new_dst_file diff-filter-rename existing after
-check_status 0 git copy --diff-filter=R "$existing_rename" "$root/diff-filter-rename"
-[ -e "$root/diff-filter-rename/existing" ] &&
-    fail 'diff-filter=R kept the old path'
-[ "$(cat "$root/diff-filter-rename/renamed-existing")" = after ] ||
-    fail 'diff-filter=R did not create the rename target'
+# Skipping every other kind leaves only renames.
+new_dst_file policy-rename-only existing after
+check_status 0 git copy --add=skip --modify=skip --delete=skip \
+    "$existing_rename" "$root/policy-rename-only"
+[ -e "$root/policy-rename-only/existing" ] &&
+    fail 'rename-only kept the old path'
+[ "$(cat "$root/policy-rename-only/renamed-existing")" = after ] ||
+    fail 'rename-only did not create the rename target'
 
 # Without the option the same commit adds the new file.
 new_dst_file existing-only-off existing before
@@ -455,7 +454,7 @@ empty commit'
 # A destination file that differs from the source pre-image is 3-way merged,
 # so changes to other lines still arrive even though a verbatim apply fails.
 new_dst_file merge-3way merge-me "$(printf 'one\ntwo\nTHREE\nfour\nfive\nsix\nseven')"
-check_status 0 git copy --missing=skip --exists "$merge_commit" "$root/merge-3way"
+check_status 0 git copy --catch-up=skip $existing_all "$merge_commit" "$root/merge-3way"
 want=$(printf 'ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven')
 [ "$(cat "$root/merge-3way/merge-me")" = "$want" ] ||
     fail "merge-3way content: $(cat "$root/merge-3way/merge-me")"
@@ -466,7 +465,7 @@ new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/clash-skip/other"
 git -C "$root/clash-skip" add other
 git -C "$root/clash-skip" commit -qm 'add other'
-check_status 1 git copy --missing=skip --conflicts=skip --exists \
+check_status 1 git copy --catch-up=skip --conflicts=skip $existing_all \
     "$clash_commit^..$other_update" "$root/clash-skip"
 want='base
 add clash
@@ -486,7 +485,7 @@ new_dst_file stop-on-conflict clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/stop-on-conflict/other"
 git -C "$root/stop-on-conflict" add other
 git -C "$root/stop-on-conflict" commit -qm 'add other'
-check_status 1 git copy --missing=skip --conflicts=stop --exists \
+check_status 1 git copy --catch-up=skip --conflicts=stop $existing_all \
     "$clash_commit^..$other_update" "$root/stop-on-conflict"
 [ -d "$(git -C "$root/stop-on-conflict" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'stop-on-conflict did not leave an am session'
@@ -508,7 +507,7 @@ new_dst_file conflicts-open clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-open/other"
 git -C "$root/conflicts-open" add other
 git -C "$root/conflicts-open" commit -qm 'add other'
-check_status 0 env PATH="$fakebin:$PATH" git copy --missing=skip --conflicts=open --exists \
+check_status 0 env PATH="$fakebin:$PATH" git copy --catch-up=skip --conflicts=open $existing_all \
     "$clash_commit^..$other_update" "$root/conflicts-open"
 want='base
 add clash
@@ -546,7 +545,7 @@ git -C "$src" add empty-later
 git -C "$src" commit -qm 'add empty-later'
 empty_later=$(git -C "$src" rev-parse HEAD)
 new_dst_file empty-resolve empty-resolve "$(printf 'header2\n    short\nbody')"
-if ! out=$(env PATH="$oursbin:$PATH" git copy --missing=skip --conflicts=open \
+if ! out=$(env PATH="$oursbin:$PATH" git copy --catch-up=skip --conflicts=open \
     "$empty_resolve" "$empty_later" "$root/empty-resolve" 2>&1); then
     fail "empty-resolve failed: $out"
 fi
@@ -574,8 +573,8 @@ new_dst_file conflicts-unresolved clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-unresolved/other"
 git -C "$root/conflicts-unresolved" add other
 git -C "$root/conflicts-unresolved" commit -qm 'add other'
-check_status 1 env PATH="$noopbin:$PATH" git copy --missing=skip \
-    --conflicts=open --exists "$clash_commit^..$other_update" \
+check_status 1 env PATH="$noopbin:$PATH" git copy --catch-up=skip \
+    --conflicts=open $existing_all "$clash_commit^..$other_update" \
     "$root/conflicts-unresolved"
 [ ! -d "$(git -C "$root/conflicts-unresolved" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-unresolved left an am session'
@@ -605,8 +604,8 @@ new_dst_file conflicts-interrupt clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-interrupt/other"
 git -C "$root/conflicts-interrupt" add other
 git -C "$root/conflicts-interrupt" commit -qm 'add other'
-check_status 130 env PATH="$intbin:$PATH" git copy --missing=skip \
-    --conflicts=open --exists "$clash_commit^..$other_update" \
+check_status 130 env PATH="$intbin:$PATH" git copy --catch-up=skip \
+    --conflicts=open $existing_all "$clash_commit^..$other_update" \
     "$root/conflicts-interrupt"
 [ ! -d "$(git -C "$root/conflicts-interrupt" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-interrupt left an am session'
@@ -631,7 +630,7 @@ git -C "$src" commit -qam 'update dep'
 dep_update=$(git -C "$src" rev-parse HEAD)
 
 new_dst missing-include
-if ! out=$(git copy --history=full --missing=include "$dep_update" \
+if ! out=$(git copy --history=full "$dep_update" \
     "$root/missing-include" 2>&1); then
     fail "missing-include failed: $out"
 fi
@@ -655,7 +654,7 @@ esac
 # synthetic commit at its base version instead of copying its old history.
 new_dst missing-base
 dep_add_short=$(git -C "$src" show -s --format=%h "$dep_add")
-if ! out=$(git copy --missing=include "$dep_update" "$root/missing-base" 2>&1); then
+if ! out=$(git copy "$dep_update" "$root/missing-base" 2>&1); then
     fail "missing-base failed: $out"
 fi
 want="base
@@ -683,7 +682,7 @@ nested_update=$(git -C "$src" rev-parse HEAD)
 
 new_dst nested-base
 nested_add_short=$(git -C "$src" show -s --format=%h "$nested_add")
-if ! out=$(git copy --missing=include "$nested_update" "$root/nested-base" 2>&1); then
+if ! out=$(git copy "$nested_update" "$root/nested-base" 2>&1); then
     fail "nested-base failed: $out"
 fi
 want="base
@@ -696,7 +695,7 @@ update nested settings"
 
 # The dry run names the synthetic base instead of an ancestor to copy.
 new_dst base-preview
-out=$(git copy -n --missing=include "$dep_update" "$root/base-preview")
+out=$(git copy -n  "$dep_update" "$root/base-preview")
 case $out in
     *"before the base; would be added as of $dep_add_short"*) ;;
     *) fail "base-preview did not describe the synthetic add: $out" ;;
@@ -718,7 +717,7 @@ git -C "$src" commit -qam 'snap v4 after base'
 snap_head=$(git -C "$src" rev-parse HEAD)
 snap_base_short=$(git -C "$src" show -s --format=%h "$snap_base")
 new_dst range-base
-if ! out=$(git copy --missing=include "$snap_base..$snap_head" \
+if ! out=$(git copy "$snap_base..$snap_head" \
     "$root/range-base" 2>&1); then
     fail "range-base failed: $out"
 fi
@@ -733,7 +732,7 @@ snap v4 after base"
 
 # --base pins the version used for the synthetic add.
 new_dst explicit-base
-if ! out=$(git copy --missing=include --base="$snap_base" \
+if ! out=$(git copy --catch-up=include --base="$snap_base" \
     "$snap_head" "$root/explicit-base" 2>&1); then
     fail "explicit-base failed: $out"
 fi
@@ -746,24 +745,9 @@ snap v4 after base"
 [ "$(cat "$root/explicit-base/snap")" = 'snap v4' ] ||
     fail 'explicit-base did not reach the final content'
 
-# --missing=skip leaves the commit out and says why.
-new_dst missing-skip
-head_before=$(git -C "$root/missing-skip" rev-parse HEAD)
-if out=$(git copy --missing=skip "$dep_update" "$root/missing-skip" 2>&1); then
-    fail 'missing-skip copied a commit with a missing dependency'
-fi
-[ ! -e "$root/missing-skip/dep" ] ||
-    fail 'missing-skip added the missing file'
-[ "$(git -C "$root/missing-skip" rev-parse HEAD)" = "$head_before" ] ||
-    fail 'missing-skip changed the destination'
-case $out in
-    *'update dep'*) ;;
-    *) fail "missing-skip did not report the skipped commit: $out" ;;
-esac
-
-# The filters still win: an addition they drop is not pulled in.
+# The kind policies still win: an addition they drop is not pulled in.
 new_dst missing-filtered
-if out=$(git copy --diff-filter=M --missing=include "$dep_update" \
+if out=$(git copy --add=skip  "$dep_update" \
     "$root/missing-filtered" 2>&1); then
     fail 'missing-filtered copied a filtered addition'
 fi
@@ -783,7 +767,7 @@ git -C "$src" rm -q gone
 git -C "$src" commit -qm 'remove gone'
 gone_remove=$(git -C "$src" rev-parse HEAD)
 new_dst delete-absent
-check_status 0 git copy --missing=include "$gone_remove" "$root/delete-absent"
+check_status 0 git copy "$gone_remove" "$root/delete-absent"
 [ ! -e "$root/delete-absent/gone" ] ||
     fail 'delete-absent created a file it should not have'
 want='base'
@@ -801,7 +785,7 @@ printf 'r2\n' >"$src/newr"
 git -C "$src" commit -qam 'update newr'
 rename_update=$(git -C "$src" rev-parse HEAD)
 new_dst missing-rename
-if ! out=$(git copy --history=full --missing=include "$rename_update" \
+if ! out=$(git copy --history=full "$rename_update" \
     "$root/missing-rename" 2>&1); then
     fail "missing-rename failed: $out"
 fi
@@ -821,7 +805,7 @@ update newr'
 new_dst missing-rename-base
 rename_base=$(git -C "$src" rev-parse "$rename_update^")
 rename_base_short=$(git -C "$src" show -s --format=%h "$rename_base")
-if ! out=$(git copy --missing=include "$rename_update" \
+if ! out=$(git copy "$rename_update" \
     "$root/missing-rename-base" 2>&1); then
     fail "missing-rename-base failed: $out"
 fi
@@ -847,7 +831,7 @@ printf 'one\nTWO\nthree\nfour\nFIVE\nsix\n' >"$src/catchup"
 git -C "$src" commit -qam 'catchup v3'
 catchup_v3=$(git -C "$src" rev-parse HEAD)
 new_dst_file catchup-include catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
-if ! out=$(git copy --missing=include "$catchup_v3" \
+if ! out=$(git copy --catch-up=include "$catchup_v3" \
     "$root/catchup-include" 2>&1); then
     fail "catchup-include failed: $out"
 fi
@@ -907,7 +891,7 @@ esac
 # A missing file with intermediate changes is caught up through them, not just
 # created at its first version.
 new_dst absent-chain
-check_status 0 git copy --history=full --missing=include "$catchup_v3" \
+check_status 0 git copy --history=full --catch-up=include "$catchup_v3" \
     "$root/absent-chain"
 want='base
 add catchup
@@ -922,7 +906,7 @@ want=$(printf 'one\nTWO\nthree\nfour\nFIVE\nsix')
 # Answering no to the prompt leaves the gap commits out; the selected commit
 # still applies on top of the destination's older version.
 new_dst_file catchup-skip catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
-check_status 0 git copy --missing=ask "$catchup_v3" "$root/catchup-skip" </dev/null
+check_status 0 git copy --catch-up=ask "$catchup_v3" "$root/catchup-skip" </dev/null
 want='base
 add catchup
 catchup v3'
@@ -932,10 +916,10 @@ want=$(printf 'one\ntwo\nthree\nfour\nFIVE\nsix')
 [ "$(cat "$root/catchup-skip/catchup")" = "$want" ] ||
     fail "catchup-skip content: $(cat "$root/catchup-skip/catchup")"
 
-# --missing=skip is the strict form: a file behind the source blocks its commit.
+# --catch-up=skip is the strict form: a file behind the source blocks its commit.
 new_dst_file catchup-strict catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
 head_before=$(git -C "$root/catchup-strict" rev-parse HEAD)
-check_status 1 git copy --missing=skip "$catchup_v3" "$root/catchup-strict"
+check_status 1 git copy --catch-up=skip "$catchup_v3" "$root/catchup-strict"
 [ "$(git -C "$root/catchup-strict" rev-parse HEAD)" = "$head_before" ] ||
     fail 'catchup-strict changed the destination'
 want=$(printf 'one\ntwo\nthree\nfour\nfive\nsix')
@@ -960,7 +944,7 @@ printf 'v1\n' >"$root/late-catch-up/late-f"
 printf 'h0\n' >"$root/late-catch-up/late-h"
 git -C "$root/late-catch-up" add late-f late-h
 git -C "$root/late-catch-up" commit -qm 'add late files'
-check_status 0 git copy --missing=include "$late_child" "$late_parent" \
+check_status 0 git copy --catch-up=include "$late_child" "$late_parent" \
     "$root/late-catch-up"
 want='base
 add late files
@@ -980,7 +964,7 @@ printf 'v1\n' >"$root/late-catch-up-skip/late-f"
 printf 'h0\n' >"$root/late-catch-up-skip/late-h"
 git -C "$root/late-catch-up-skip" add late-f late-h
 git -C "$root/late-catch-up-skip" commit -qm 'add late files'
-check_status 1 git copy --missing=skip "$late_child" "$late_parent" \
+check_status 1 git copy --catch-up=skip "$late_child" "$late_parent" \
     "$root/late-catch-up-skip"
 [ "$(cat "$root/late-catch-up-skip/late-f")" = v2 ] ||
     fail 'late-catch-up-skip did not copy the parent alone'
@@ -1013,45 +997,6 @@ check_status 0 git copy "$ahead_v2" "$root/ahead-later" </dev/null
     fail 'ahead-later regressed the file'
 [ "$(cat "$root/ahead-later/ahead")" = a3 ] ||
     fail 'ahead-later changed the newer content'
-
-# The default asks; without an answer it skips rather than hanging.
-new_dst missing-ask
-if out=$(git copy "$dep_update" "$root/missing-ask" </dev/null 2>&1); then
-    fail 'missing-ask copied without an answer'
-fi
-[ ! -e "$root/missing-ask/dep" ] ||
-    fail 'missing-ask added dep without an answer'
-case $out in
-    *'Include it and continue?'*) ;;
-    *) fail "missing-ask did not prompt: $out" ;;
-esac
-
-# Answering yes copies the provider and the waiting commit.
-new_dst missing-ask-yes
-if ! out=$(printf 'y\n' | git copy --history=full "$dep_update" \
-    "$root/missing-ask-yes" 2>&1); then
-    fail "missing-ask-yes failed: $out"
-fi
-want='base
-add dep
-update dep'
-[ "$(subjects "$root/missing-ask-yes")" = "$want" ] ||
-    fail "missing-ask-yes subjects: $(subjects "$root/missing-ask-yes")"
-[ "$(cat "$root/missing-ask-yes/dep")" = 'dep v2' ] ||
-    fail 'missing-ask-yes did not update dep'
-
-# An unrecognized answer to the missing-file question is asked again.
-new_dst missing-ask-invalid
-if ! out=$(printf 'maybe\ny\n' | git copy --history=full "$dep_update" \
-    "$root/missing-ask-invalid" 2>&1); then
-    fail "missing-ask-invalid failed: $out"
-fi
-case $out in
-    *'Please answer y or n.'*) ;;
-    *) fail "missing-ask-invalid did not reject the invalid answer: $out" ;;
-esac
-[ "$(cat "$root/missing-ask-invalid/dep")" = 'dep v2' ] ||
-    fail 'missing-ask-invalid did not update dep after the valid answer'
 
 # A bare merge commit is refused instead of silently copying an ancestor.
 git -C "$src" checkout -q -b merge-side "$c1"
@@ -1283,7 +1228,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
     fail "new-ask-undo-dep asked $prompts times, want 5"
 
 # Accepting a change to a path the destination lacks also pulls in the commit
-# that adds it, without a second --missing prompt.
+# that adds it, without a second catch-up prompt.
 new_dst new-ask-missing
 if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$dep_update" \
     "$root/new-ask-missing" 2>&1); then
@@ -1347,7 +1292,7 @@ case $out in
 esac
 
 # A rename whose source the destination never had pulls in the commit that
-# adds the source, without a separate --missing question.
+# adds the source, without a separate catch-up question.
 new_dst new-ask-rename-fresh
 if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$renamed" \
     "$root/new-ask-rename-fresh" 2>&1); then
@@ -1617,7 +1562,7 @@ printf 'one\ndosX\nthree\n' >"$root/resume-progress/resume-b"
 git -C "$root/resume-progress" add resume-a resume-b
 git -C "$root/resume-progress" commit -qm 'add resume files'
 
-check_status 130 env PATH="$intbin:$PATH" git copy --missing=skip \
+check_status 130 env PATH="$intbin:$PATH" git copy --catch-up=skip \
     --conflicts=open "$resume_first^..$resume_later" "$root/resume-progress"
 want='base
 add resume files
@@ -1628,7 +1573,7 @@ state=$(git -C "$root/resume-progress" rev-parse --absolute-git-dir)/git-copy/pr
 [ -f "$state" ] || fail 'resume-progress did not save progress'
 
 got=0
-out=$(git copy -v --missing=skip --conflicts=skip \
+out=$(git copy -v --catch-up=skip --conflicts=skip \
     "$resume_first^..$resume_later" "$root/resume-progress" 2>&1) || got=$?
 [ "$got" -eq 1 ] ||
     fail "resume-progress exited $got, want 1"
@@ -1694,8 +1639,10 @@ check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
 check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
-check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
-check_status 2 git copy --missing=bogus -1 "$root/dry-run"
+check_status 2 git copy --new=ask -1 "$root/dry-run"
+check_status 2 git copy --existing-only -1 "$root/dry-run"
+check_status 2 git copy --diff-filter=R -1 "$root/dry-run"
+check_status 2 git copy --catch-up=bogus -1 "$root/dry-run"
 check_status 2 git copy --history=bogus -1 "$root/dry-run"
 check_status 2 git copy --base=bogus -1 "$root/dry-run"
 check_status 2 git copy --history=full --base=HEAD -1 "$root/dry-run"
@@ -1703,6 +1650,7 @@ check_status 2 git copy --new=bogus -1 "$root/dry-run"
 check_status 2 git copy --add=bogus -1 "$root/dry-run"
 check_status 2 git copy --rename=bogus -1 "$root/dry-run"
 check_status 2 git copy --copy=bogus -1 "$root/dry-run"
+check_status 2 git copy --missing=bogus -1 "$root/dry-run"
 check_status 2 git copy --modify=bogus -1 "$root/dry-run"
 check_status 2 git copy --conflicts=bogus -1 "$root/dry-run"
 check_status 2 git copy --stop-on-conflict -1 "$root/dry-run"
