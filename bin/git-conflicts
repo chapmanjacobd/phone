@@ -714,6 +714,20 @@ def repo_root():
     return r.stdout.strip()
 
 
+def worktree_relpath(root, path):
+    """Return a regular path inside *root*, rejecting symlinks and escapes."""
+    absolute = os.path.abspath(path)
+    root_real = os.path.realpath(root)
+    path_real = os.path.realpath(absolute)
+    try:
+        inside = os.path.commonpath((root_real, path_real)) == root_real
+    except ValueError:
+        inside = False
+    if not inside or path_real != absolute:
+        sys.exit(f"git conflicts: path is not inside the Git worktree: {path}")
+    return os.path.relpath(absolute, root)
+
+
 def unmerged_paths(root):
     r = git(["diff", "--name-only", "--diff-filter=U", "-z"], root)
     return [p for p in r.stdout.split("\0") if p]
@@ -756,7 +770,7 @@ def edit_file(path, line_no):
     }:
         cmd.append(f"+{line_no}")
     cmd.append(path)
-    subprocess.call(cmd)
+    return subprocess.call(cmd)
 
 
 # ------------------------------------------------------------------ interaction
@@ -910,6 +924,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
 
         if key == "e":
             undo.append((list(lines), cursor))
+            previous_last_action = opts.last_action
             previewed = preview
             if previewed is not None:
                 # Open the editor on the previewed result rather than on the
@@ -919,7 +934,27 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                 lines[conf.start : conf.end + 1] = new_lines
                 write_text(abs_path, "".join(lines))
                 opts.last_action = previewed
-            edit_file(abs_path, conf.start + 1)
+            try:
+                editor_status = edit_file(abs_path, conf.start + 1)
+            except OSError as exc:
+                lines, cursor = undo.pop()
+                opts.last_action = previous_last_action
+                write_text(abs_path, "".join(lines))
+                print(style.delete(f"editor failed: {exc}; preview discarded"))
+                redraw = False
+                continue
+            if editor_status != 0:
+                lines, cursor = undo.pop()
+                opts.last_action = previous_last_action
+                write_text(abs_path, "".join(lines))
+                print(
+                    style.delete(
+                        f"editor exited with status {editor_status};"
+                        " preview discarded"
+                    )
+                )
+                redraw = False
+                continue
             new_text = read_text(abs_path)
             if new_text != "".join(lines):
                 lines = split_lines(new_text)
@@ -959,12 +994,12 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         print(f"{style.bold(display)}: {len(remaining)} conflict(s) left in this file")
         return resolved, False, len(remaining), False
     if not had_conflicts:
-        if opts.stage and is_unmerged(root, rel) and stage(root, rel):
+        if is_unmerged(root, rel):
             print(
-                f"{style.bold(display)}: no conflict markers, staged"
-                f"{head_note(root, rel)}"
+                f"{style.bold(display)}: no conflict markers; "
+                "resolve this file with git add, git rm, or git mergetool"
             )
-            return resolved, False, 0, True
+            return resolved, False, 1, False
         print(f"{style.bold(display)}: no conflict markers")
         return resolved, False, 0, False
     if opts.stage and is_unmerged(root, rel):
@@ -1010,7 +1045,7 @@ def main(argv):
     if opts.paths:
         rels = []
         for p in opts.paths:
-            rel = os.path.relpath(os.path.abspath(p), root)
+            rel = worktree_relpath(root, p)
             if not os.path.isfile(os.path.join(root, rel)):
                 sys.exit(f"git conflicts: not a file: {p}")
             if rel not in rels:

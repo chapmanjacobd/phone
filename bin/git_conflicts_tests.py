@@ -724,9 +724,10 @@ def test_edit_opens_the_previewed_result(
     text = "<<<<<<< ours\nmain\n=======\nside\n>>>>>>> theirs\n"
     seen = {}
 
-    def fake_edit(path: str, line_no: int) -> None:
+    def fake_edit(path: str, line_no: int) -> int:
         seen["text"] = Path(path).read_text()
         seen["line_no"] = line_no
+        return 0
 
     monkeypatch.setattr(gc, "edit_file", fake_edit)
 
@@ -989,3 +990,64 @@ def test_binary_conflict_is_reported_and_skipped(
 
     assert "binary file" in capsys.readouterr().out
     assert unmerged(repo, "data.bin")
+
+
+def test_markerless_unmerged_file_is_not_staged(
+    git_repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A modify/delete conflict needs an explicit resolution outside this tool."""
+    repo = git_repo
+    repo.commit_file("conflict.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "side")
+    repo.commit_file("conflict.txt", "side\n", "side")
+    repo.run_git("checkout", "-q", "main")
+    repo.run_git("rm", "conflict.txt")
+    repo.run_git("commit", "-qm", "delete conflict")
+    assert repo.run_git("merge", "side", check=False).returncode != 0
+    assert repo.file("conflict.txt").read_text() == "side\n"
+
+    assert gc.main([]) == 1
+
+    assert unmerged(repo, "conflict.txt")
+    assert "no conflict markers" in capsys.readouterr().out
+
+
+def test_explicit_path_must_stay_inside_the_worktree(
+    git_repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Explicit paths outside the worktree and symlinks are rejected."""
+    repo = git_repo
+    outside = repo.path.parent / "outside-conflict.txt"
+    text = "<<<<<<< ours\nkeep\n=======\nother\n>>>>>>> theirs\n"
+    outside.write_text(text)
+
+    with pytest.raises(SystemExit, match="inside the Git worktree"):
+        gc.main([str(outside)])
+    assert outside.read_text() == text
+
+    linked = repo.file("linked.txt")
+    linked.symlink_to(outside)
+    with pytest.raises(SystemExit, match="inside the Git worktree"):
+        gc.main(["linked.txt"])
+    assert outside.read_text() == text
+    assert capsys.readouterr().out == ""
+
+
+def test_failed_editor_restores_the_preview(
+    git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+) -> None:
+    """A failed editor must not silently accept the preview it was given."""
+    repo = git_repo
+    conflicted_repo(repo)
+    editor = tmp_path / "failed-editor"
+    editor.write_text("#!/bin/sh\nexit 7\n")
+    editor.chmod(0o755)
+    monkeypatch.setenv("VISUAL", str(editor))
+    monkeypatch.setenv("EDITOR", str(editor))
+    scripted_keys(monkeypatch, ["o", "e"], tty=False)
+
+    assert gc.main([]) == 1
+
+    assert unmerged(repo, "conflict.txt")
+    assert "<<<<<<<" in repo.file("conflict.txt").read_text()
+    assert "editor exited with status 7" in capsys.readouterr().out
