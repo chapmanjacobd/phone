@@ -78,6 +78,15 @@ i       open the usual rebase todo with approved commits first
 """
 
 
+def key_legend():
+    """Return the compact key footer shown under the displayed commit."""
+    return (
+        " [y]/[a]pprove   [u]napprove   [p]ush approved   [i] rebase\n"
+        " [e]dit   [A]mend   [o] OpenCode   [c] Copilot"
+        "   [ ] commit   [?] help   [q]uit"
+    )
+
+
 class ReviewError(Exception):
     """A problem that should end the review with a message, not a traceback."""
 
@@ -1003,17 +1012,32 @@ class Reviewer:
         except (OSError, ReviewError) as exc:
             self.notice(f"could not save approvals: {exc}")
 
+    def status_parts(self):
+        """Name the queue state under the commit header, like git-conflicts."""
+        if self.current in self.approved:
+            state = self.style.good("approved")
+        else:
+            state = self.style.dim("not approved")
+        prefix = self.approved_prefix()
+        if prefix:
+            queue = self.style.good(f"push ready: {prefix} approved")
+        elif self.approved:
+            queue = self.style.marker("push blocked: oldest commit not approved")
+        else:
+            queue = self.style.dim("nothing approved")
+        return [state, queue]
+
     def draw(self):
         sha = self.current
         subject = self.subject(sha)
-        approved = "  " + self.style.good("approved") if sha in self.approved else ""
 
         print(self.style.dim("─" * terminal_width()))
         total = self.pushed + len(self.commits)
         print(
             f"{self.style.bold(f'commit {self.pushed + self.index + 1}/{total}')}  "
-            f"{short_sha(sha)}  {subject}{approved}"
+            f"{short_sha(sha)}  {subject}"
         )
+        print("  ·  ".join(self.status_parts()))
         show_diff(
             self.root,
             ["show", "--stat", "--patch", "--find-renames", sha],
@@ -1051,26 +1075,7 @@ class Reviewer:
                 + "\n > "
             )
 
-        approved = "approved" if self.current in self.approved else "not approved"
-        prefix = self.approved_prefix()
-        if prefix:
-            queue = f"push ready: {prefix} approved"
-        elif self.approved:
-            queue = "push blocked: oldest commit not approved"
-        else:
-            queue = "nothing approved"
-        parts = [self.style.marker(approved), self.style.dim(queue)]
-        return (
-            "\n"
-            + "  ·  ".join(parts)
-            + "\n"
-            + self.style.dim(
-                "y/a approve   u unapprove   p push approved   i rebase   "
-                "e edit   A amend   o OpenCode   c Copilot   [ ] commit   "
-                "? help   q quit"
-            )
-            + "\n > "
-        )
+        return "\n" + self.style.dim(key_legend()) + "\n > "
 
     def push_commit(self, sha, count):
         """Push *sha*, which carries the oldest *count* approved commits."""
@@ -1420,7 +1425,9 @@ class Reviewer:
                 self.draw()
                 prompt = self.prompt()
             else:
-                prompt = "\n > "
+                # The notice already sits above the previous prompt; ask again
+                # in place instead of opening a blank line before it.
+                prompt = " > "
             key = read_key(prompt)
 
             if self.pending_start is not None:
@@ -1493,7 +1500,7 @@ class Reviewer:
                 if not self.interactive():
                     return 1
             elif key == "?":
-                print("\n" + KEYS)
+                print("\n" + KEYS, end="")
                 redraw = False
             else:
                 self.notice(f"unknown key: {key!r}")
