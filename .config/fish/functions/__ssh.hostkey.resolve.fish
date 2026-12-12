@@ -30,8 +30,8 @@ function __ssh.hostkey.resolve --description 'Resolve an ssh target for known_ho
     or return 1
 
     # Let ssh apply the Host blocks, then use its effective hostname and port
-    # for ssh-keyscan. The known_hosts lookup name stays the host as typed,
-    # unless HostKeyAlias overrides it, because that is what ssh itself uses.
+    # for ssh-keyscan. ssh records known_hosts entries under that resolved
+    # hostname, not under the alias as typed, unless HostKeyAlias overrides it.
     set -l ssh_target $host
     if test -n "$user"
         set ssh_target $user@$host
@@ -71,7 +71,7 @@ function __ssh.hostkey.resolve --description 'Resolve an ssh target for known_ho
         set knownfiles $HOME/.ssh/known_hosts
     end
 
-    set -l lookup $host
+    set -l lookup $realhost
     set -l alias_flag 0
     if test -n "$hostkeyalias"
         set lookup $hostkeyalias

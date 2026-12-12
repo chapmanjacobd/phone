@@ -102,5 +102,24 @@ set -l before (cat $test_known)
 ssh.hostkey.forget --dry-run $test_host:$test_port >/dev/null
 @test "dry run leaves known_hosts unchanged" (string match -q "$before" <$test_known; echo $status) = 0
 
+# A Host alias stores keys under its resolved HostName, not under the alias.
+set test_realhost 10.20.30.40
+set test_port 22
+write_known $test_realhost $tmp/old_ed25519
+write_scan $test_realhost $tmp/old_ed25519
+
+@test "check finds an alias's keys under the resolved hostname" (ssh.hostkey.check myalias >/dev/null 2>&1; echo $status) = 0
+
+write_known $test_realhost $tmp/old_ed25519
+ssh.hostkey.forget myalias >/dev/null
+
+@test "forget finds an alias's entry under the resolved hostname" (string match -q "*$test_realhost *" <$test_known; echo $status) = 1
+
+: >$test_known
+set -l message (ssh.hostkey.forget myalias)
+
+@test "forget reports the resolved host it looked up" (string match -q "*$test_realhost*" -- $message; echo $status) = 0
+@test "forget does not add :22 to a default-port lookup" (string match -q "*$test_realhost:22*" -- $message; echo $status) = 1
+
 # Cleanup.
 rm -rf $tmp

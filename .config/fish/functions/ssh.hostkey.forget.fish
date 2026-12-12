@@ -23,7 +23,6 @@ function ssh.hostkey.forget --description 'Remove a host from known_hosts'
             set rc 2
             continue
         end
-        set -l host $info[1]
         set -l port $info[2]
         set -l lookup_base $info[3]
         set -l alias_flag $info[4]
@@ -63,7 +62,7 @@ function ssh.hostkey.forget --description 'Remove a host from known_hosts'
             end
         end
         if test $found_any -eq 0
-            echo "no known_hosts entry for $target ($host:$port)"
+            echo "no known_hosts entry for $target (looked up "(string join ' or ' $lookups)")"
         end
     end
     return $rc
