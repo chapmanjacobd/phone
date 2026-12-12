@@ -65,16 +65,16 @@
 # and replays the changes between it and the copy, which preserves that history
 # but can pull in commits from long before the selected range. When the
 # destination has a different version of the file, git copy looks for that
-# version in the source history and offers to replay the commits between it and
-# the source parent, so the file catches up through the same changes instead of
-# merging across them. The prompt names the commits and the files each would
-# copy; a commit replayed only to catch a file up contributes that file alone,
-# not the other paths it changes. Policies still apply: an addition dropped by
-# --add is never pulled in, and a deletion of an absent path is treated as
-# already done rather than adding the file only to delete it again.
-# --catch-up=include|skip answers the prompt without a terminal when the
-# destination has an older version of a path: replay the gap commits, or skip
-# the commit. --catch-up=ask is the default.
+# version in the source history and replays the commits between it and the
+# source parent, so the file catches up through the same changes instead of
+# merging across them. It prints the commits and the files each would copy; a
+# commit replayed only to catch a file up contributes that file alone, not the
+# other paths it changes. Policies still apply: an addition dropped by --add is
+# never pulled in, and a deletion of an absent path is treated as already done
+# rather than adding the file only to delete it again.
+# --catch-up=include|skip decides without a prompt when the destination has an
+# older version of a path: replay the gap commits (the default), or skip the
+# commit. --catch-up=ask prompts first.
 
 from __future__ import annotations
 
@@ -145,8 +145,8 @@ Options:
                    an absent path is always a no-op
       --catch-up=ask|include|skip
                    when the destination has an older version of a path than
-                   the source commit needs: ask before replaying the source
-                   commits that would catch it up (default), replay them, or
+                   the source commit needs: replay the source commits that
+                   would catch it up (default), ask before replaying them, or
                    skip the commit. A commit replayed to catch an existing path
                    up contributes only that path. Paths the destination lacks
                    are handled by the --add policy instead
@@ -182,7 +182,7 @@ Examples:
   git copy --add=ask --rename=ask --modify=ask -3 ~/phone
   git copy --add=ask --rename=ask --modify=ask --forget bin/tool -3 ~/phone
   git copy --add=skip --modify=skip --delete=skip -3 ~/phone
-  git copy --catch-up=include -3 ~/phone
+  git copy --catch-up=skip -3 ~/phone
   git copy --history=full main~2..main ~/phone
   git copy --base=main~20 main ~/phone
 """
@@ -244,7 +244,7 @@ class Options:
     rename_policy: str = "include"
     modify_policy: str = "include"
     delete_policy: str = "include"
-    catch_up: str = "ask"
+    catch_up: str = "include"
     history: str = "base"
     base: str = ""
     conflicts: str = "auto"

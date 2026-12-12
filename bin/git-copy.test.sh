@@ -821,7 +821,7 @@ update newr"
 
 # A destination file whose content matches an older source commit is caught up
 # by replaying the commits that touch it, instead of merging the final change
-# against the old version.
+# against the old version. Replaying is the default.
 printf 'one\ntwo\nthree\nfour\nfive\nsix\n' >"$src/catchup"
 git -C "$src" add catchup
 git -C "$src" commit -qm 'add catchup'
@@ -830,31 +830,30 @@ git -C "$src" commit -qam 'catchup v2'
 printf 'one\nTWO\nthree\nfour\nFIVE\nsix\n' >"$src/catchup"
 git -C "$src" commit -qam 'catchup v3'
 catchup_v3=$(git -C "$src" rev-parse HEAD)
-new_dst_file catchup-include catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
-if ! out=$(git copy --catch-up=include "$catchup_v3" \
-    "$root/catchup-include" 2>&1); then
-    fail "catchup-include failed: $out"
+new_dst_file catchup-default catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
+if ! out=$(git copy "$catchup_v3" "$root/catchup-default" 2>&1); then
+    fail "catchup-default failed: $out"
 fi
 want='base
 add catchup
 catchup v2
 catchup v3'
-[ "$(subjects "$root/catchup-include")" = "$want" ] ||
-    fail "catchup-include subjects: $(subjects "$root/catchup-include")"
+[ "$(subjects "$root/catchup-default")" = "$want" ] ||
+    fail "catchup-default subjects: $(subjects "$root/catchup-default")"
 want=$(printf 'one\nTWO\nthree\nfour\nFIVE\nsix')
-[ "$(cat "$root/catchup-include/catchup")" = "$want" ] ||
-    fail "catchup-include content: $(cat "$root/catchup-include/catchup")"
+[ "$(cat "$root/catchup-default/catchup")" = "$want" ] ||
+    fail "catchup-default content: $(cat "$root/catchup-default/catchup")"
 case $out in
     *'catchup v2'*) ;;
-    *) fail "catchup-include did not preview the gap commit: $out" ;;
+    *) fail "catchup-default did not preview the gap commit: $out" ;;
 esac
 case $out in
     *'Catching up changes catchup'*) ;;
-    *) fail "catchup-include did not print the catch-up diff header: $out" ;;
+    *) fail "catchup-default did not print the catch-up diff header: $out" ;;
 esac
 case $out in
     *-two*+TWO*) ;;
-    *) fail "catchup-include did not print the catch-up diff: $out" ;;
+    *) fail "catchup-default did not print the catch-up diff: $out" ;;
 esac
 
 # A commit replayed only to catch a file up contributes just that file. Its
