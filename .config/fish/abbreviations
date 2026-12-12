@@ -59,7 +59,6 @@ abbr -a -- blockchannel yt.downloadarchive.add
 abbr -a -- bracket_digits chars.numbers.brackets
 abbr -a -- buffer_one_line lines.buffer1
 abbr -a -- checkdb sqlite.check.quick
-abbr -a -- coln lines.coln
 abbr -a -- continue.from lines.after
 abbr -a -- continue.to lines.until
 abbr -a -- cut10 lines.cut10.cb
@@ -101,7 +100,6 @@ abbr -a -- filelength file.lines.count
 abbr -a -- filesize file.size
 abbr -a -- filetype file.type
 abbr -a -- filter-0 lines.not.0
-abbr -a -- filter-empty-lines lines.not.empty
 abbr -a -- filterByGenre files.audio.genre
 abbr -a -- filter_html_table_rows.py html.tables.rows.filter
 abbr -a -- filter_names.awk lines.filter.names.awk
@@ -129,7 +127,6 @@ abbr -a -- git-recreate git-reclone
 abbr -a -- git.amend git-fixup
 abbr -a -- git.ssh git-remote-ssh
 abbr -a -- gitMoveToNewBranch git-rebranch-unstaged
-abbr -a -- git_branch git.branch
 abbr -a -- git_clone git.clone
 abbr -a -- git_recent git-recent
 abbr -a -- git_remote_serve git-serve
@@ -168,7 +165,6 @@ abbr -a -- gittodos git-todos
 abbr -a -- gitupstream git-upstream
 abbr -a -- grep_percent.py lines.percent
 abbr -a -- group_lines lines.group
-abbr -a -- has_git_dir git.dir
 abbr -a -- headtee tee.prepend
 abbr -a -- html2simplemd.py html.to.simplemd
 abbr -a -- html_details_code html.details.code
@@ -195,7 +191,6 @@ abbr -a -- last-function-name commandline.last.cmd
 abbr -a -- len_bytes len.bytes
 abbr -a -- lines lines.count
 abbr -a -- lines.mv 'lines.mv -s""'
-abbr -a -- linetail lines.rcolumn
 abbr -a -- match-first-head lines.until
 abbr -a -- match-first-tail lines.after
 abbr -a -- match-last-head lines.until.last
@@ -294,7 +289,6 @@ abbr -a -- sqlite.row-like sqlite.row.like
 abbr -a -- sqlite2duckdb sqlite.to.duckdb
 abbr -a -- sqlpath search.db.media.path
 abbr -a -- stopped 'ps.paused | less -FSRXc'
-abbr -a -- strip lines.no.empty
 abbr -a -- strip_quotes chars.no.quotes
 abbr -a -- suffix lines.suffix
 abbr -a -- sum_fish lines.sum.fish
@@ -309,7 +303,6 @@ abbr -a -- to_insta video.to.instagram
 abbr -a -- trash-check trash.check
 abbr -a -- trash-inspect trash.inspect
 abbr -a -- trash-size trash.size
-abbr -a -- trim files.lines.no.empty
 abbr -a -- trim-trailing-slash chars.no.trailingslash
 abbr -a -- truncatelines files.lines.truncate
 abbr -a -- tzst files.to.tzst
@@ -1080,7 +1073,6 @@ abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
 abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
 abbr -a -- sdi apt.install
-abbr -a -- untimestamp unix2human
 abbr -a -- untimestamp human.from.unix_timestamp
 abbr -a -- reboot? 'sudo needs-restarting -r'
 
