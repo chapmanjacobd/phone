@@ -6,6 +6,6 @@ function links.open
         sleep 1
     end
 
-    ssh -t pakon wipp /home/xk/mc/
+    ssh -t pakon wip.commit.auto /home/xk/mc/
     ssh -t pakon sync_links
 end
