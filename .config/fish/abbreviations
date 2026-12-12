@@ -141,7 +141,7 @@ abbr -a -- gitblame git.blame
 abbr -a -- gitblame-percent git-blame-share
 abbr -a -- gitcommitbefore git-hash-before-date
 abbr -a -- gitcopy git-copy
-abbr -a -- gitcopystaged git-copy-staged
+abbr -a -- gitcopystaged git-ssh-copy-diff-staged
 abbr -a -- gitdiffall git-diff-branches
 abbr -a -- gitdiffdate git-diff-date
 abbr -a -- gitdifffiles git-changed-files
@@ -451,7 +451,7 @@ abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
 abbr -a -- continue.from lines.after
 abbr -a -- continue.to lines.until
 abbr -a -- writes fatrace_agg_size.py --min-size=3M --min-delta=2M --sort=size:desc
-abbr -a -- morg 'morganize (git modified --staged) (git modified) (git added) (git untracked)'
+abbr -a -- morg 'organize.fish (git modified --staged) (git modified) (git added) (git untracked)'
 abbr -a -- cb.edit 'cb | vipe | cb'
 abbr -a -- cipher.caesar tr a-z n-za-m
 abbr -a -- chars wc -c
@@ -884,8 +884,6 @@ abbr -a -- nmap nmap -Pn
 abbr -a -- vpipe vipe
 abbr -a -- trash.dirs trash-list --trash-dirs
 abbr -a -- tmux.slow tmux detach-client -a
-abbr -a -- port.user portuser
-abbr -a -- connectpg portforward remote-address 5432
 abbr -a -- history.last history -1
 abbr -a -- lta ltd
 abbr -a -- now lb playback now
@@ -907,7 +905,6 @@ abbr -a -- trash-restore-d trash.restore.d
 abbr -a -- lsfd_paths ls.fd
 abbr -a -- mpvcmd mpv.cmd
 abbr -a -- d-expand d.expand
-abbr -a -- lb-maintainence lb.maintainence
 abbr -a -- trash-restore-here trash.restore.here
 abbr -a -- syncwebpy.release syncwebpy.release
 abbr -a -- lbrelease lb.release
@@ -918,7 +915,6 @@ abbr -a -- nextSongDelete next.delete
 abbr -a -- stickysync_size stickysync.size
 abbr -a -- gcp-resize gcp.resize
 abbr -a -- cb2pdf cb.to.pdf
-abbr -a -- speak text.to.speach
 abbr -a -- redarc_site_search redarc.site.search
 abbr -a -- lt-search lt.search
 abbr -a -- folder-trash folder.trash
@@ -928,7 +924,6 @@ abbr -a -- argo-check argo.check
 abbr -a -- wiiso wii.shrink
 abbr -a -- gscbdl gcs.cb.dl
 abbr -a -- trash-restore-all trash.restore.all
-abbr -a -- morganize-all morganize.all
 abbr -a -- ansible-repl ansible.repl
 abbr -a -- mrmusic music.mv.random
 abbr -a -- mrporn porn.mv.random
@@ -994,7 +989,7 @@ abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura.py
 abbr -a -- benchmark_fstree_read.py benchmark.fstree.read.py
 abbr -a -- benchmark_sqlite_duckdb.py benchmark.sqlite.duckdb.py
 abbr -a -- benchmark_sqlite_parallel.py benchmark.sqlite.parallel.py
-abbr -a -- clippy_json.py clippy.json
+abbr -a -- clippy_json.py cargo.clippy.json
 abbr -a -- combine-ssh ssh.combine
 abbr -a -- context_cat.fish context.cat.fish
 abbr -a -- convert-video-to-transparent-gif.sh video.to.transparent.gif.sh
