@@ -12,7 +12,7 @@ function catar
 
     for archive in $args
         for entry in (tar -tf $archive)
-            echo "--- $entry ---"
+            printf '==> %s <==\n' "$entry"
             tar -xf $archive $entry -O
             echo
         end
