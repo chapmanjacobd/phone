@@ -109,6 +109,19 @@ check_sorted 'mod.txt
 staged-mod.txt
 staged.txt' git files
 
+# A range walks history, so renames that were later deleted are still found.
+git add -A
+git commit -qm 'working tree changes'
+git mv moved-again.txt renamed-then-deleted.txt
+git commit -qm 'rename again'
+git rm -q renamed-then-deleted.txt
+git commit -qm 'delete renamed file'
+check 'moved-again.txt' git renamed HEAD~2..HEAD
+check 'renamed-then-deleted.txt' git renamed --field=new HEAD~2..HEAD
+check 'moved-again.txt -> renamed-then-deleted.txt' git renamed --field=both HEAD~2..HEAD
+check 'renamed.txt
+moved-again.txt' git renamed HEAD~3..HEAD
+
 # Bad options are rejected.
 status=0
 git files --field=bogus >/dev/null 2>&1 || status=$?

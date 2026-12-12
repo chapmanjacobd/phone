@@ -2,7 +2,8 @@
 # Print changed paths from a commit, a revision range, or the working tree.
 #
 # A single commit means the changes introduced by that commit. Ranges such as
-# A..B, A...B, and A^! use git diff. With no revision, read git status.
+# A..B, A...B, and A^! use git diff, or walk every commit with --log. With no
+# revision, read git status.
 set -l usage 'Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
 
 Options:
@@ -13,12 +14,14 @@ Options:
   --both                  Match either side (default)
   --status                Force git status, even with arguments
   --history               Force git diff/show, even without a revision
+  --log                   Walk commits in ranges instead of diffing endpoints
   -h, --help'
 
 set -l class AM
 set -l field new
 set -l dimension both
 set -l mode auto
+set -l log_mode 0
 set -l args
 
 while set -q argv[1]
@@ -51,6 +54,8 @@ while set -q argv[1]
             set mode status
         case --history
             set mode history
+        case --log
+            set log_mode 1
         case -h --help
             printf '%s\n' $usage
             return 0
@@ -119,10 +124,15 @@ if test $mode = history
             set git_cmd git show
         end
     end
+    if test $log_mode = 1; and test (count $revisions) -gt 0; and test "$git_cmd" = 'git diff'
+        set git_cmd git log
+    end
 
     set -l entries
     if test "$git_cmd" = 'git show'
         set entries (command git show --format= --name-status -z $detect --diff-filter=$class $args | string split0)
+    else if test "$git_cmd" = 'git log'
+        set entries (command git log --reverse --format= --name-status -z $detect --diff-filter=$class $args | string split0)
     else
         set entries (command git diff --name-status -z $detect --diff-filter=$class $args | string split0)
     end
