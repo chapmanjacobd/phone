@@ -1287,11 +1287,6 @@ class Copy:
         for path in self.new_declined:
             marker = " (remembered)" if path in self.remembered else ""
             note(f"  {path}{marker}")
-        note(
-            "Re-run from an earlier commit with the matching\n"
-            "--add/--rename/--modify=include to add them, or with\n"
-            "--forget PATH to have them asked about again."
-        )
 
     # -- the plan ----------------------------------------------------------
 
