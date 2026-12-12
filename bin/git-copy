@@ -297,6 +297,26 @@ def short_sha(sha: str) -> str:
     return git_out("show", "-s", "--format=%h", sha)
 
 
+def root_pathspec(path: str, prefix: str) -> str:
+    """Make a pathspec relative to the repository root."""
+    if not prefix or path == ":":
+        return path
+    if path.startswith(":/"):
+        return path
+    if path.startswith(":("):
+        closing = path.find(")")
+        if closing != -1:
+            magic = path[2:closing].split(",")
+            if "top" in magic:
+                return path
+            return f"{path[:closing + 1]}{prefix}{path[closing + 1:]}"
+    if path.startswith(":!") or path.startswith(":^"):
+        return f"{path[:2]}{prefix}{path[2:]}"
+    if path.startswith(":"):
+        return path
+    return prefix + path
+
+
 def parse_args(argv: list[str]) -> Options:
     opts = Options()
     i = 0
@@ -2331,10 +2351,11 @@ class Copy:
         self.prepass()
 
         if not self.patched:
-            try:
-                os.unlink(self.state_file)
-            except OSError:
-                pass
+            if not self.opts.dry_run:
+                try:
+                    os.unlink(self.state_file)
+                except OSError:
+                    pass
             if self.new_declined:
                 self.print_declined_paths()
                 return 0
@@ -2387,6 +2408,7 @@ def main(argv: list[str]) -> int:
     cast(io.TextIOWrapper, sys.stdin).reconfigure(errors="surrogateescape")
     opts = parse_args(argv)
 
+    opts.destination = os.path.abspath(os.path.expanduser(opts.destination))
     if not os.path.isdir(opts.destination):
         die(f"destination is not a directory: {opts.destination}")
     if (
@@ -2400,7 +2422,6 @@ def main(argv: list[str]) -> int:
         != 0
     ):
         die(f"destination is not a git repository: {opts.destination}")
-    opts.destination = os.path.abspath(os.path.expanduser(opts.destination))
 
     if git("rev-parse", "--git-dir", stderr=subprocess.DEVNULL).returncode != 0:
         die("not in a git repository")
@@ -2409,10 +2430,10 @@ def main(argv: list[str]) -> int:
     ):
         die("source and destination are the same repository")
 
-    # git prints repository-root paths but reads pathspecs relative to the
-    # working directory, so copy from the root however deep the shell is.
+    source_prefix = git_out("rev-parse", "--show-prefix")
     toplevel = git_out("rev-parse", "--show-toplevel")
     if toplevel:
+        opts.paths = [root_pathspec(path, source_prefix) for path in opts.paths]
         os.chdir(toplevel)
 
     try:

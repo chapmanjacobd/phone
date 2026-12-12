@@ -12,7 +12,8 @@ move_existing='--add=skip --rename=existing --modify=existing'
 move_all='--add=skip --rename=include --modify=existing'
 
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+tilde_dst=
+trap 'rm -rf "$root" "$tilde_dst"' EXIT
 
 src=$root/src
 git -C "$root" init -q "$src"
@@ -35,6 +36,16 @@ new_dst_file () {
     printf '%s\n' "$content" >"$root/$name/$file"
     git -C "$root/$name" add "$file"
     git -C "$root/$name" commit -qm "add $file"
+}
+
+new_home_dst () {
+    tilde_dst=$(mktemp -d "$HOME/.git-copy-test.XXXXXX")
+    git -C "$tilde_dst" init -q
+    git -C "$tilde_dst" config user.email test@example.com
+    git -C "$tilde_dst" config user.name Test
+    echo base >"$tilde_dst/base"
+    git -C "$tilde_dst" add base
+    git -C "$tilde_dst" commit -qm base
 }
 
 fail () {
@@ -146,6 +157,17 @@ c4=$(git -C "$src" rev-parse HEAD)
 
 cd "$src"
 
+# The documented ~/destination form is accepted.
+new_home_dst
+tilde_path=${tilde_dst#"$HOME"/}
+if ! out=$(git copy "$c1" "~/$tilde_path" 2>&1); then
+    fail "tilde destination failed: $out"
+fi
+want='base
+add one'
+[ "$(subjects "$tilde_dst")" = "$want" ] ||
+    fail "tilde destination subjects: $(subjects "$tilde_dst")"
+
 # The last three commits include the empty one, which is dropped.
 new_dst last-three
 check_status 0 git copy -3 "$root/last-three"
@@ -237,6 +259,32 @@ want='base
 add tool and notes'
 [ "$(subjects "$root/subdir")" = "$want" ] ||
     fail "subdir subjects: $(subjects "$root/subdir")"
+
+# Pathspecs keep their meaning when copying from a nested source directory.
+mkdir -p "$src/pathspec/sub" "$src/pathspec/other"
+echo sub >"$src/pathspec/sub/file"
+echo other >"$src/pathspec/other/file"
+git -C "$src" add pathspec
+git -C "$src" commit -qm 'add pathspec files'
+pathspec_commit=$(git -C "$src" rev-parse HEAD)
+new_dst nested-pathspec
+if ! out=$(cd "$src/pathspec/sub" && \
+    git copy "$pathspec_commit" "$root/nested-pathspec" -- . 2>&1); then
+    fail "nested-pathspec failed: $out"
+fi
+[ -e "$root/nested-pathspec/pathspec/sub/file" ] ||
+    fail 'nested-pathspec did not copy the selected path'
+[ ! -e "$root/nested-pathspec/pathspec/other/file" ] ||
+    fail 'nested-pathspec copied a path outside the selected directory'
+
+# A dry run must preserve progress for an interrupted copy.
+new_dst dry-run-state
+progress_dir=$(git -C "$root/dry-run-state" rev-parse --absolute-git-dir)/git-copy
+mkdir -p "$progress_dir"
+printf 'sentinel\n' >"$progress_dir/progress"
+check_status 1 git copy -n "$mixed" "$root/dry-run-state" -- missing
+[ -f "$progress_dir/progress" ] ||
+    fail 'dry-run deleted resumable progress'
 
 # Skipping every kind applies changes to files the destination already has and
 # ignores the paths a commit adds.
