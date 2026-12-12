@@ -2,5 +2,5 @@
 function funccp --argument old new
     functions -c $old $new
     funcsave $new
-    r
+    fish.restart
 end

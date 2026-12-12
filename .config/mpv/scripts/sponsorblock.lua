@@ -7,7 +7,7 @@ local utils = require('mp.utils')
 
 function getranges()
     	local args = {
-		"/bin/sh", 'sponsorblock.sh', youtube_id
+		"/bin/sh", 'sponsorblock', youtube_id
 	}
     	local sponsors = mp.command_native({name = "subprocess", capture_stdout = true, playback_only = false, args = args})
 

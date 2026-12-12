@@ -16,7 +16,7 @@ function organize.fish
         end
 
         if string match -q -- '*.list' "$f"
-            s sorted "$f"
+            file.sub sorted "$f"
         end
 
         if string match -q -- '*/people.*list' "$f"
