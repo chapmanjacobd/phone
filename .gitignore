@@ -199,3 +199,4 @@ dmypy.json
 /bin/browse
 /.config/browse
 /.config/unli
+/.oci
