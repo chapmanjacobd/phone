@@ -1265,3 +1265,4 @@ abbr -a -- usb.reset.sh usb.reset
 abbr -a -- video.to.transparent.gif.sh video.to.transparent.gif
 abbr -a -- xcaliber.sh xcaliber
 abbr -a -- yt.channel.playlist.pl yt.channel.playlist
+abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
