@@ -40,11 +40,12 @@
 # "sha1 information is lacking". A commit that still conflicts opens
 # git conflicts on a terminal and continues once it is resolved; without a
 # terminal, or with --conflicts=skip, it is skipped and the remaining commits
-# are applied. Quitting the resolver with conflicts left aborts that commit and
-# skips it too; --conflicts=stop leaves the failed commit in place instead.
-# A resolution that leaves the destination as it was (the commit is already
-# applied) drops that commit and carries on. Ctrl-C aborts any am session and
-# stops without starting the next commit.
+# are applied. The skipped commits are listed at the end, and the exit status
+# is nonzero only when an option did not ask for the skip; quitting the
+# resolver with conflicts left exits 130. --conflicts=stop leaves the failed
+# commit in place instead. A resolution that leaves the destination as it was
+# (the commit is already applied) drops that commit and carries on. Ctrl-C
+# aborts any am session and stops without starting the next commit.
 #
 # Progress is saved after each answer and each commit that is applied, in
 # <destination>/.git/git-copy/progress. Re-running the same copy reuses those
@@ -153,10 +154,11 @@ Options:
       --conflicts=auto|open|skip|stop
                    when a commit does not apply: open git conflicts and
                    continue after it is resolved; quitting the resolver
-                   aborts that commit and skips it (auto opens on a terminal
-                   when git conflicts is available, otherwise skips). skip
-                   skips the commit outright; stop leaves it in place for
-                   git am --continue
+                   aborts that commit and skips it, and the copy exits 130
+                   when it finishes (auto opens on a terminal when git
+                   conflicts is available, otherwise skips). skip skips the
+                   commit outright, and exits 0 when every skip was asked
+                   for; stop leaves it in place for git am --continue
   -h, --help       show this help
 
 Examples:
@@ -508,7 +510,9 @@ class Copy:
         self.patched: list[str] = []
         self.attempted: set[str] = set()
         self.skip_reason: dict[str, str] = {}
+        self.expected_skips: set[str] = set()
         self.skipped: list[str] = []
+        self.resolver_quit = False
         self.dependency_handled: set[tuple[str, str]] = set()
 
         self.am_args = ["-3", "--empty=keep" if opts.keep_empty else "--empty=drop"]
@@ -1615,15 +1619,17 @@ class Copy:
                     "applying commits; answer this question again"
                 )
 
-    def add_synthetic_path(self, consumer: str, path: str, base: str) -> bool:
+    def add_synthetic_path(
+        self, consumer: str, path: str, base: str
+    ) -> tuple[str, bool] | None:
         """Add path at the copy's base, short of copying its introduction."""
         policy = self.policy_for("A")
         if path not in self.new_source:
             if policy == "skip":
                 note(f"git copy: --add=skip excludes adding {path}.")
-                return False
+                return (f"needs {path}, excluded by --add=skip", True)
             if policy == "ask" and not self.decide_applying_path(path, base):
-                return False
+                return (f"needs {path}, which was refused", True)
 
         if policy == "include":
             note(
@@ -1642,7 +1648,10 @@ class Copy:
                 f"git copy: cannot build a synthetic add of {path} "
                 f"at {short_sha(base)}"
             )
-            return False
+            return (
+                f"needs {path}; could not build an add at {short_sha(base)}",
+                False,
+            )
         with open(patch, "rb") as patch_file:
             applied = subprocess.run(
                 ["git", "-C", self.destination, "am", *self.am_args],
@@ -1651,7 +1660,7 @@ class Copy:
             )
         if applied.returncode == 0:
             note(f"git copy: added {path} as of {short_sha(base)}")
-            return True
+            return None
         git(
             "-C",
             self.destination,
@@ -1661,7 +1670,7 @@ class Copy:
             stderr=subprocess.DEVNULL,
         )
         note(f"git copy: could not add {path} as of {short_sha(base)}")
-        return False
+        return (f"needs {path}; could not add it as of {short_sha(base)}", False)
 
     def dest_has(self, path: str) -> bool:
         return (
@@ -1814,10 +1823,14 @@ class Copy:
         note(f"git copy: could not continue the am session in {self.destination}")
         return 1
 
-    def record_skip(self, sha: str, reason: str) -> None:
+    def record_skip(self, sha: str, reason: str, expected: bool = False) -> None:
         if sha not in self.skip_reason:
             self.skipped.append(sha)
         self.skip_reason[sha] = reason
+        if expected:
+            self.expected_skips.add(sha)
+        else:
+            self.expected_skips.discard(sha)
 
     def next_dependency(self, sha: str) -> tuple[str, str] | None:
         """The first changed path whose destination state differs from the pre-image."""
@@ -2015,8 +2028,10 @@ class Copy:
                 break
             path, kind = dependency
             existed = self.dest_has(path)
-            if not self.resolve_dependency(sha, path, kind, depth):
-                self.record_skip(sha, f"needs {path}")
+            failure = self.resolve_dependency(sha, path, kind, depth)
+            if failure is not None:
+                reason, expected = failure
+                self.record_skip(sha, reason, expected)
                 return 1
             # A path that was absent is checked again: the provider only adds
             # its first version, so the same path may still be behind and
@@ -2062,6 +2077,7 @@ class Copy:
                     f"git copy: skipped {short_desc(sha)} after quitting git conflicts"
                 )
                 self.record_skip(sha, "conflicts left unresolved")
+                self.resolver_quit = True
                 return 1
             note(f"git copy: stopping with the am session in {self.destination}")
             sys.exit(1)
@@ -2075,19 +2091,23 @@ class Copy:
             stderr=subprocess.DEVNULL,
         )
         note(f"git copy: skipped {short_desc(sha)}")
-        self.record_skip(sha, "did not apply cleanly")
+        self.record_skip(
+            sha,
+            "did not apply cleanly",
+            expected=self.opts.conflicts == "skip",
+        )
         return 1
 
     def resolve_dependency(
         self, consumer: str, path: str, kind: str, depth: int
-    ) -> bool:
+    ) -> tuple[str, bool] | None:
         """Make the destination agree with the consumer's pre-image for a path.
 
         Absent paths need the commit that introduces them, and skipping that
         commit blocks the consumer. A path with different content needs the
         commits between the destination's version and the source parent;
-        skipping those just leaves the consumer to merge. Returns False only
-        when the consumer cannot proceed.
+        skipping those just leaves the consumer to merge. Returns None when the
+        consumer can proceed, or a reason and whether the option asked for it.
         """
         consumer_desc = short_desc(consumer)
 
@@ -2096,7 +2116,7 @@ class Copy:
                 f"git copy: {consumer_desc} needs {path}, "
                 "but the dependency chain is too deep"
             )
-            return False
+            return (f"needs {path}; the dependency chain is too deep", False)
 
         dest = git(
             "-C",
@@ -2114,18 +2134,30 @@ class Copy:
                     f"git copy: {consumer_desc} needs {path}, "
                     "but no ancestor introduces it"
                 )
-                return False
+                return (f"needs {path}; no ancestor introduces it", False)
             base = self.base_for(consumer, provider)
             if base is not None:
                 return self.add_synthetic_path(consumer, path, base)
             short = short_desc(provider)
 
             if provider in self.attempted:
+                if provider in self.skip_reason:
+                    note(
+                        f"git copy: {consumer_desc} needs {path}, introduced by "
+                        f"{short}, which was already skipped"
+                    )
+                    return (
+                        f"needs {path}; {short_sha(provider)} was skipped",
+                        provider in self.expected_skips,
+                    )
                 note(
                     f"git copy: {consumer_desc} needs {path}, introduced by "
-                    f"{short}, which was already skipped"
+                    f"{short}, which was already tried"
                 )
-                return False
+                return (
+                    f"needs {path}; {short_sha(provider)} did not supply it",
+                    False,
+                )
 
             self.collect_changes(provider)
             if self.needs_path_filter():
@@ -2168,33 +2200,51 @@ class Copy:
                         f"so {short} cannot supply it."
                     )
                     note(f"Use --forget {path} to have it asked about again.")
-                elif supplied_policy == "ask":
+                    return (f"needs {path}, which was refused earlier", True)
+                if supplied_policy == "ask":
                     note(
                         f"git copy: the {flag} policy left {path} out, "
                         f"so {short} cannot supply it."
                     )
-                elif supplied_policy in ("skip", "existing"):
+                    return (f"needs {path}, left out by {flag}=ask", True)
+                if supplied_policy in ("skip", "existing"):
                     note(
                         f"git copy: the {flag} policy excludes "
                         f"{supplied_kind or 'these'} changes, "
                         f"so {short} cannot supply {path}."
                     )
-                else:
-                    note(
-                        f"git copy: the change that would supply {path} "
-                        "is not in the copy."
+                    return (
+                        f"needs {path}, excluded by {flag}={supplied_policy}",
+                        True,
                     )
-                return False
+                if self.refused_path_is_out(path):
+                    note(f"git copy: {path} was refused earlier.")
+                    return (f"needs {path}, which was refused earlier", True)
+                note(
+                    f"git copy: the change that would supply {path} "
+                    "is not in the copy."
+                )
+                return (
+                    f"needs {path}, which is not in the copy",
+                    bool(self.opts.paths) or self.needs_path_filter(),
+                )
 
             self.attempted.add(provider)
             status = self.apply_with_deps(provider, depth + 1)
             if status == 0:
-                return True
+                return None
             if status == 2:
                 note(
                     f"git copy: {short} has nothing to apply under the current policies"
                 )
-            return False
+                return (
+                    f"needs {path}; {short_sha(provider)} has nothing to apply",
+                    True,
+                )
+            return (
+                f"needs {path}; {short_sha(provider)} was skipped",
+                provider in self.expected_skips,
+            )
 
         # The destination has the path but with different content.
         src = git(
@@ -2207,7 +2257,7 @@ class Copy:
         src_blob = (src.stdout or "").rstrip("\n") if src.returncode == 0 else ""
         dest_blob = (dest.stdout or "").rstrip("\n")
         if src_blob and dest_blob == src_blob:
-            return True
+            return None
 
         # The destination already has this commit's result for the path, so
         # the change is already applied even if another file in it is not.
@@ -2219,7 +2269,7 @@ class Copy:
             stderr=subprocess.DEVNULL,
         )
         if post.returncode == 0 and dest_blob == (post.stdout or "").rstrip("\n"):
-            return True
+            return None
 
         basis = self.find_basis(consumer, path, dest_blob, f"{consumer}^")
         if basis is None:
@@ -2240,7 +2290,7 @@ class Copy:
                     "dropping the change."
                 )
                 self.drop_path_change(consumer, path)
-                return True
+                return None
             if elsewhere is not None:
                 if self.opts.verbose:
                     note(
@@ -2257,7 +2307,7 @@ class Copy:
                     "version is not in the source history; leaving it to the "
                     "merge."
                 )
-            return True
+            return None
 
         note(
             f"\n{consumer_desc} changes {path}, "
@@ -2269,10 +2319,13 @@ class Copy:
 
         if self.opts.catch_up == "skip":
             note(f"git copy: skipping {consumer_desc}; {path} is behind the source")
-            return False
+            return (
+                f"needs {path}, which is behind the source (--catch-up=skip)",
+                True,
+            )
         if self.opts.catch_up != "include" and not self.confirm_include():
             note(f"git copy: leaving {path} to the merge")
-            return True
+            return None
 
         in_copy = set(self.patched)
         out = git_out(
@@ -2292,7 +2345,7 @@ class Copy:
                     f"git copy: {short_sha(candidate)} was skipped earlier, "
                     f"so {path} cannot catch up"
                 )
-                return True
+                return None
             if candidate not in in_copy:
                 # Only the changes to this path may arrive from a commit that
                 # is replayed just to catch it up.
@@ -2316,8 +2369,8 @@ class Copy:
                     f"git copy: {short_sha(candidate)} did not apply; "
                     f"leaving {path} to the merge"
                 )
-                return True
-        return True
+                return None
+        return None
 
     # -- top level ---------------------------------------------------------
 
@@ -2378,15 +2431,11 @@ class Copy:
             note(f"\ngit copy: skipped {len(self.skipped)} commit(s):")
             for sha in self.skipped:
                 note(f"  {short_desc(sha)} ({self.skip_reason[sha]})")
-            note(
-                "Changes that depend on a skipped commit were likely skipped "
-                "too. Re-run the\n"
-                "copy with -- <path>... to narrow it, with --conflicts=stop "
-                "to resolve one,\n"
-                "or with --add=include/--catch-up=include to pull in needed history "
-                "automatically."
-            )
-            return 1
+            if self.resolver_quit:
+                return 130
+            if any(sha not in self.expected_skips for sha in self.skipped):
+                return 1
+            return 0
 
         try:
             os.unlink(self.state_file)

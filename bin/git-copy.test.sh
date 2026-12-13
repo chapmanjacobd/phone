@@ -514,7 +514,7 @@ new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/clash-skip/other"
 git -C "$root/clash-skip" add other
 git -C "$root/clash-skip" commit -qm 'add other'
-check_status 1 git copy --catch-up=skip --conflicts=skip $existing_all \
+check_status 0 git copy --catch-up=skip --conflicts=skip $existing_all \
     "$clash_commit^..$other_update" "$root/clash-skip"
 want='base
 add clash
@@ -622,7 +622,7 @@ new_dst_file conflicts-unresolved clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-unresolved/other"
 git -C "$root/conflicts-unresolved" add other
 git -C "$root/conflicts-unresolved" commit -qm 'add other'
-check_status 1 env PATH="$noopbin:$PATH" git copy --catch-up=skip \
+check_status 130 env PATH="$noopbin:$PATH" git copy --catch-up=skip \
     --conflicts=open $existing_all "$clash_commit^..$other_update" \
     "$root/conflicts-unresolved"
 [ ! -d "$(git -C "$root/conflicts-unresolved" rev-parse --absolute-git-dir)/rebase-apply" ] ||
@@ -796,9 +796,9 @@ snap v4 after base"
 
 # The kind policies still win: an addition they drop is not pulled in.
 new_dst missing-filtered
-if out=$(git copy --add=skip  "$dep_update" \
+if ! out=$(git copy --add=skip "$dep_update" \
     "$root/missing-filtered" 2>&1); then
-    fail 'missing-filtered copied an excluded addition'
+    fail "missing-filtered failed: $out"
 fi
 [ ! -e "$root/missing-filtered/dep" ] ||
     fail 'missing-filtered added dep'
@@ -967,7 +967,7 @@ want=$(printf 'one\ntwo\nthree\nfour\nFIVE\nsix')
 # --catch-up=skip is the strict form: a file behind the source blocks its commit.
 new_dst_file catchup-strict catchup "$(printf 'one\ntwo\nthree\nfour\nfive\nsix')"
 head_before=$(git -C "$root/catchup-strict" rev-parse HEAD)
-check_status 1 git copy --catch-up=skip "$catchup_v3" "$root/catchup-strict"
+check_status 0 git copy --catch-up=skip "$catchup_v3" "$root/catchup-strict"
 [ "$(git -C "$root/catchup-strict" rev-parse HEAD)" = "$head_before" ] ||
     fail 'catchup-strict changed the destination'
 want=$(printf 'one\ntwo\nthree\nfour\nfive\nsix')
@@ -1012,7 +1012,7 @@ printf 'v1\n' >"$root/late-catch-up-skip/late-f"
 printf 'h0\n' >"$root/late-catch-up-skip/late-h"
 git -C "$root/late-catch-up-skip" add late-f late-h
 git -C "$root/late-catch-up-skip" commit -qm 'add late files'
-check_status 1 git copy --catch-up=skip "$late_child" "$late_parent" \
+check_status 0 git copy --catch-up=skip "$late_child" "$late_parent" \
     "$root/late-catch-up-skip"
 [ "$(cat "$root/late-catch-up-skip/late-f")" = v2 ] ||
     fail 'late-catch-up-skip did not copy the parent alone'
@@ -1696,8 +1696,8 @@ state=$(git -C "$root/resume-progress" rev-parse --absolute-git-dir)/git-copy/pr
 got=0
 out=$(git copy -v --catch-up=skip --conflicts=skip \
     "$resume_first^..$resume_later" "$root/resume-progress" 2>&1) || got=$?
-[ "$got" -eq 1 ] ||
-    fail "resume-progress exited $got, want 1"
+[ "$got" -eq 0 ] ||
+    fail "resume-progress exited $got, want 0"
 want='base
 add resume files
 resume first
@@ -1748,7 +1748,7 @@ esac
 got=0
 out=$(git copy $ask_all --conflicts=skip \
     "$quoted_clash_base..HEAD" "$root/quoted-resume" </dev/null 2>&1) || got=$?
-[ "$got" -eq 1 ] || fail "quoted-resume resume exited $got: $out"
+[ "$got" -eq 0 ] || fail "quoted-resume resume exited $got: $out"
 case $out in
     *'Copy it?'*) fail 'quoted-resume asked again about the saved tab path' ;;
 esac
