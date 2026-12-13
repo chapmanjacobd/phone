@@ -1,4 +1,4 @@
-function line --description 'Print the Nth line from stdin or files'
+function line --description 'Print selected lines from stdin or files'
     for arg in $argv
         if not set -q options_done
             switch $arg
@@ -7,16 +7,21 @@ function line --description 'Print the Nth line from stdin or files'
                     continue
                 case -h --help
                     printf '%s\n' \
-                        'Usage: line LINE_NUMBER [FILE ...]' \
-                        '       line [FILE ...] LINE_NUMBER' \
+                        'Usage: line SELECTION [FILE ...]' \
+                        '       line [FILE ...] SELECTION' \
                         '' \
-                        'Print the LINE_NUMBER-th line from each FILE, or from standard input.' \
-                        'The line number may come before or after the file names.' \
+                        'Print the selected lines from each FILE, or from standard input.' \
+                        'A selection is a line number, a range, or a comma-separated list:' \
+                        '  3       line 3' \
+                        '  2-5     lines 2 through 5' \
+                        '  1,3-5   line 1 and lines 3 through 5' \
+                        '' \
+                        'The selection may come before or after the file names.' \
                         '' \
                         'Examples:' \
-                        '  cat notes.txt | line 3' \
+                        '  cat notes.txt | line 2-4' \
                         '  line 3 notes.txt' \
-                        '  line notes.txt 3'
+                        '  line notes.txt 1,3-5'
                     return 0
                 case '-?*'
                     if string match -qr '^-?[0-9]+$' -- $arg
@@ -27,28 +32,60 @@ function line --description 'Print the Nth line from stdin or files'
                     return 2
             end
 
-            if string match -qr '^[0-9]+$' -- $arg
-                if set -q number
-                    echo "line: more than one line number: $number $arg" >&2
+            if string match -qr '^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$' -- $arg
+                if set -q selection
+                    echo "line: more than one line selection: $selection $arg" >&2
                     return 2
                 end
-                set number $arg
+                set selection $arg
                 continue
+            end
+            if string match -qr '^[0-9,][0-9,-]*$' -- $arg
+                echo "line: invalid line selection: $arg" >&2
+                return 2
             end
         end
 
         set -a files $arg
     end
 
-    if not set -q number
+    if not set -q selection
         echo "line: missing line number" >&2
         echo "Try 'line --help' for usage." >&2
         return 2
     end
-    if not string match -qr '[1-9]' -- $number
-        echo "line: line number must be at least 1: $number" >&2
-        return 2
+
+    for item in (string split , -- $selection)
+        set -l bound (string split -m1 - $item)
+        set -l low $bound[1]
+        set -l high $bound[2]
+        test -n "$high"; or set high $low
+        if not string match -qr '[1-9]' -- $low; or not string match -qr '[1-9]' -- $high
+            echo "line: line numbers must be at least 1: $item" >&2
+            return 2
+        end
+        if test $low -gt $high
+            echo "line: invalid range: $item" >&2
+            return 2
+        end
     end
+
+    set -l extract '
+BEGIN {
+    n = split(sel, item, ",")
+    for (i = 1; i <= n; i++) {
+        split(item[i], bound, "-")
+        low[i] = bound[1] + 0
+        high[i] = bound[2] == "" ? low[i] : bound[2] + 0
+        if (high[i] > last) last = high[i]
+    }
+}
+NR > last { exit }
+{
+    for (i = 1; i <= n; i++)
+        if (NR >= low[i] && NR <= high[i]) { print; break }
+}
+'
 
     set -l result 0
 
@@ -56,14 +93,14 @@ function line --description 'Print the Nth line from stdin or files'
         if test -t 0
             echo "line: reading from the terminal; press Ctrl-D when done" >&2
         end
-        awk -v n=$number 'NR == n { print; exit }'
+        awk -v sel=$selection $extract
         or set result 1
         return $result
     end
 
     for file in $files
         if test "$file" = -
-            awk -v n=$number 'NR == n { print; exit }'
+            awk -v sel=$selection $extract
         else if not test -e "$file"
             echo "line: $file: No such file or directory" >&2
             set result 1
@@ -81,7 +118,7 @@ function line --description 'Print the Nth line from stdin or files'
             if string match -q -- '-*' $file
                 set target ./$file
             end
-            awk -v n=$number 'NR == n { print; exit }' $target
+            awk -v sel=$selection $extract $target
         end
         or set result 1
     end
