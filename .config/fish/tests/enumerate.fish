@@ -4,6 +4,6 @@ function enumerate_test_output
     enumerate $argv | string join '|'
 end
 
-@test "numbers arguments from one" (enumerate_test_output a b c) = '1 a|2 b|3 c'
-@test "keeps spaces inside an argument" (enumerate_test_output 'a b') = '1 a b'
+@test "numbers arguments from one" (enumerate_test_output a b c) = (printf '1\ta|2\tb|3\tc')
+@test "keeps spaces inside an argument" (enumerate_test_output 'a b') = (printf '1\ta b')
 @test "prints nothing without arguments" -z (enumerate_test_output)
