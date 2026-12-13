@@ -370,6 +370,7 @@ abbr -a -- cbf cb.file
 abbr -a -- syss timers.log
 abbr -a -- refreshLibrary lb.refresh
 abbr -a -- abspath lsd
+abbr -a -- args.verbose enumerate
 abbr -a -- mv-ln mvln
 abbr -a -- tmpdir tmp
 abbr -a -- file 'file -bi'
