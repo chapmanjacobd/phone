@@ -7,7 +7,7 @@
 set -l usage 'Usage: git files [options] [<commit>|<range>] [-- <pathspec>]
 
 Options:
-  --class=<letters>       Status letters to include (default: AM)
+  --class=<letters>       Status letters to include (default: AM); !! means ignored
   --field=old|new|both    Path for renames/copies (default: new)
   --staged                Match the index side of git status
   --unstaged              Match the worktree side of git status
@@ -106,7 +106,7 @@ if test $mode = auto
     end
 end
 
-if test $mode = history; and test "$class" = unmerged -o "$class" = '??'
+if test $mode = history; and test "$class" = unmerged -o "$class" = '??' -o "$class" = '!!'
     echo "git files: '$class' is only available in the working tree" >&2
     return 2
 end
@@ -162,7 +162,11 @@ if test $mode = history
     return
 end
 
-set -l entries (command git status -z $args | string split0)
+set -l ignored
+if string match -q -- '*!*' "$class"
+    set ignored --ignored
+end
+set -l entries (command git status -z $ignored $args | string split0)
 set -l i 1
 while test $i -le (count $entries)
     set -l entry $entries[$i]
@@ -171,7 +175,7 @@ while test $i -le (count $entries)
     set -l path (string sub -s 4 -- "$entry")
     set -l old ''
 
-    if test "$x" = R -o "$x" = C
+    if contains -- "$x" R C
         set -l next (math $i + 1)
         set old $entries[$next]
         set i (math $i + 1)

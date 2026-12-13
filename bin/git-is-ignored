@@ -1,0 +1,3 @@
+#!/usr/bin/env fish
+# Print the ignore rule that matches each path.
+exec git check-ignore -v $argv

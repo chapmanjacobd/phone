@@ -1,2 +1,5 @@
 #!/usr/bin/env fish
-git check-ignore -v $argv
+# Print ignored paths in the working tree. A directory that is ignored as a
+# whole is reported as one entry instead of every file inside it.
+set -l dir (dirname (status --current-filename))
+exec $dir/git-files --class='!!' --status $argv

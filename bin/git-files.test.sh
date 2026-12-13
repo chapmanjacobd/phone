@@ -109,6 +109,21 @@ check_sorted 'mod.txt
 staged-mod.txt
 staged.txt' git files
 
+# Ignored paths come from git status --ignored; whole ignored directories are
+# reported as one entry.
+printf 'ignored.txt\nignored-dir/\n' > .gitignore
+echo ignored > ignored.txt
+mkdir ignored-dir
+echo inside > ignored-dir/inside.txt
+check_sorted 'ignored-dir/
+ignored.txt' git ignored
+check 'ignored.txt' git ignored -- ignored.txt
+status=0
+git-files --class='!!' HEAD >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 2 ]; then
+    fail "git files --class=!! HEAD exited $status, want 2"
+fi
+
 # A range walks history, so renames that were later deleted are still found.
 git add -A
 git commit -qm 'working tree changes'
