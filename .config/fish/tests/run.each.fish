@@ -7,6 +7,9 @@ set -g run_each_test_count $run_each_test_dir/count
 set -g run_each_test_agent $run_each_test_dir/agent
 set -g run_each_test_writer $run_each_test_dir/writer
 set -g run_each_test_counter $run_each_test_dir/counter
+set -g run_each_test_opencode $run_each_test_dir/opencode
+set -g run_each_test_steer $run_each_test_dir/opencode.steer
+set -g run_each_test_steer_log $run_each_test_dir/steer.log
 
 # Logs the whole prompt, one line per call, with newlines shown as ⏎.
 printf '%s\n' \
@@ -30,7 +33,21 @@ printf '%s\n' \
     '#!/usr/bin/env fish' \
     'printf "x\n" >> $RUN_EACH_TEST_COUNT' >$run_each_test_counter
 
-chmod +x $run_each_test_agent $run_each_test_writer $run_each_test_counter
+# Fails if run.each calls the interactive opencode command directly.
+printf '%s\n' \
+    '#!/usr/bin/env fish' \
+    'echo direct >> $RUN_EACH_TEST_STEER_LOG' \
+    'exit 9' >$run_each_test_opencode
+
+# Records the prompt and the forwarded agent command for interactive tests.
+printf '%s\n' \
+    '#!/usr/bin/env fish' \
+    'string replace -a -- \n "⏎" $argv[1] >> $RUN_EACH_TEST_STEER_LOG' \
+    'printf "\n" >> $RUN_EACH_TEST_STEER_LOG' \
+    'string join "|" -- $argv[2..-1] >> $RUN_EACH_TEST_STEER_LOG' \
+    'printf "\n" >> $RUN_EACH_TEST_STEER_LOG' >$run_each_test_steer
+
+chmod +x $run_each_test_agent $run_each_test_writer $run_each_test_counter $run_each_test_opencode $run_each_test_steer
 
 mkdir -p $run_each_test_repo
 git -C $run_each_test_repo init -q
@@ -42,11 +59,12 @@ function run_each_test_run
     set -lx RUN_EACH_TEST_LOG $run_each_test_log
     set -lx RUN_EACH_TEST_REPO $run_each_test_repo
     set -lx RUN_EACH_TEST_COUNT $run_each_test_count
+    set -lx RUN_EACH_TEST_STEER_LOG $run_each_test_steer_log
     run.each $argv
 end
 
 function run_each_test_reset
-    rm -f $run_each_test_log $run_each_test_count
+    rm -f $run_each_test_log $run_each_test_count $run_each_test_steer_log
 end
 
 function run_each_test_calls
@@ -99,6 +117,17 @@ end
 
 @test "rejects a missing -- separator" (
     run_each_test_run 'do' ::: a 2>/dev/null
+    echo $status
+) = 1
+
+@test "routes interactive opencode through opencode.steer" (
+    run_each_test_reset
+    run_each_test_run 'do' -- $run_each_test_opencode mini --model m ::: a >/dev/null
+    string join '|' (string split \n -- (cat $run_each_test_steer_log))
+) = 'do⏎a|--|'$run_each_test_opencode'|mini|--model|m|'
+
+@test "rejects interactive opencode with multiple jobs" (
+    run_each_test_run -j 2 'do' -- $run_each_test_opencode mini ::: a b >/dev/null 2>/dev/null
     echo $status
 ) = 1
 

@@ -16,6 +16,11 @@ function __run_each_usage
         'on a new line. If the prompt contains {}, every {} is replaced by the' \
         'item instead.' \
         '' \
+        'Interactive OpenCode commands (opencode mini or opencode with no' \
+        'subcommand) run through opencode.steer: the prompt is passed with' \
+        '--prompt, the session stays interactive so you can steer it, and it' \
+        'exits automatically when idle so the next item starts.' \
+        '' \
         'Options:' \
         '  -j, --jobs N    Run up to N items at a time (default: 1)' \
         '      --commit    Commit after each successful item, using the item as' \
@@ -27,11 +32,12 @@ function __run_each_usage
         'Examples:' \
         '  run.each "Summarize this page" -- opencode run --auto ::: https://a https://b' \
         '  run.each "Extract recipes from {}" -- opencode run --auto ::: https://a https://b' \
+        '  run.each "Review this file" -- opencode mini ::: a.md b.md' \
         '  run.each -j 3 "Review this file" -- copilot --allow-all ::: a.md b.md c.md'
 end
 
-function __run_each_one --argument-names index total has_slot copilot prompt item
-    set -l agent_cmd $argv[7..-1]
+function __run_each_one --argument-names index total has_slot copilot interactive prompt item
+    set -l agent_cmd $argv[8..-1]
 
     set -l expanded $prompt
     if test "$has_slot" = 1
@@ -45,7 +51,10 @@ function __run_each_one --argument-names index total has_slot copilot prompt ite
     echo "==> [$index/$total] $item"
 
     set -l code 0
-    if test "$copilot" = 1
+    if test "$interactive" = 1
+        opencode.steer $expanded -- $agent_cmd
+        set code $status
+    else if test "$copilot" = 1
         $agent_cmd -p $expanded
         set code $status
     else
@@ -144,8 +153,30 @@ function run.each --description 'Run a prompt once per item through an agent'
     end
 
     set -l copilot 0
-    if test (basename -- $agent_cmd[1]) = copilot
+    set -l agent_name (basename -- $agent_cmd[1])
+    if test "$agent_name" = copilot
         set copilot 1
+    end
+
+    set -l interactive 0
+    if test "$agent_name" = opencode
+        if test (count $agent_cmd) -eq 1
+            set interactive 1
+        else if test "$agent_cmd[2]" = mini
+            set interactive 1
+        else if string match -q -- '-*' "$agent_cmd[2]"
+            set interactive 1
+        end
+    end
+    if test "$interactive" = 1
+        if test $jobs -ne 1
+            echo 'run.each: interactive OpenCode requires --jobs 1' >&2
+            return 1
+        end
+        if not command -q -- opencode.steer
+            echo 'run.each: opencode.steer is required for interactive OpenCode sessions' >&2
+            return 1
+        end
     end
 
     set -l repo
@@ -187,7 +218,7 @@ function run.each --description 'Run a prompt once per item through an agent'
         for item in $items
             set processed (math $processed + 1)
 
-            __run_each_one $processed $total $has_slot $copilot $prompt $item $agent_cmd
+            __run_each_one $processed $total $has_slot $copilot $interactive $prompt $item $agent_cmd
             set -l code $status
 
             if test $code -ne 0
@@ -245,7 +276,7 @@ function run.each --description 'Run a prompt once per item through an agent'
             for i in (seq $start $stop)
                 env RUN_EACH_STATUS="$tmp/$i.status" \
                     fish -c 'source $argv[1]; __run_each_one $argv[2..-1]' -- \
-                    $self $i $total $has_slot $copilot $prompt $items[$i] $agent_cmd &
+                    $self $i $total $has_slot $copilot $interactive $prompt $items[$i] $agent_cmd &
                 set -a pids $last_pid
             end
 
