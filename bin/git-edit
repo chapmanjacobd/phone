@@ -111,6 +111,11 @@ def tree_entry(tree, path, env):
     return b""
 
 
+def chunks(items, size=500):
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
 def drop_empty_additions(paths, env, empty_blob):
     """Remove intent-to-add entries that were left completely unselected."""
     if not paths:
@@ -124,11 +129,7 @@ def drop_empty_additions(paths, env, empty_blob):
                 continue
             meta, _, name = entry.partition(b"\t")
             fields = meta.split(b" ")
-            if (
-                len(fields) >= 2
-                and fields[1] == empty_blob
-                and os.fsdecode(name) in wanted
-            ):
+            if len(fields) >= 2 and fields[1] == empty_blob and os.fsdecode(name) in wanted:
                 stale.append(os.fsdecode(name))
     if stale:
         git_run(
@@ -136,11 +137,6 @@ def drop_empty_additions(paths, env, empty_blob):
             env=env,
             input=join_z(stale),
         )
-
-
-def chunks(items, size=500):
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 def git_path(marker, env):
@@ -177,6 +173,19 @@ def sync_index(env):
     except AmeditError:
         return False
     return True
+
+
+def rev_parse_optional(ref, env):
+    proc = _git(
+        ["rev-parse", "--verify", "--quiet", ref],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    return value.decode() if value else None
 
 
 def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
@@ -228,8 +237,7 @@ def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
                 file=sys.stderr,
             )
         print(
-            f"{PROG}: then run 'git rebase --continue' to keep the edit, "
-            f"or 'git rebase --abort' to discard it",
+            f"{PROG}: then run 'git rebase --continue' to keep the edit, " f"or 'git rebase --abort' to discard it",
             file=sys.stderr,
         )
     elif amended:
@@ -244,19 +252,6 @@ def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
     else:
         print(f"{PROG}: interrupted; nothing changed", file=sys.stderr)
     report_stash()
-
-
-def rev_parse_optional(ref, env):
-    proc = _git(
-        ["rev-parse", "--verify", "--quiet", ref],
-        env=env,
-        capture=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    value = proc.stdout.strip()
-    return value.decode() if value else None
 
 
 def is_commit(ref, env):
@@ -274,11 +269,7 @@ def path_commits(path, env, limit=1):
     """Return up to *limit* commits that touched *path*, newest first."""
     literal_env = env.copy()
     literal_env["GIT_LITERAL_PATHSPECS"] = "1"
-    return (
-        git_out(["rev-list", "-n", str(limit), "HEAD", "--", path], env=literal_env)
-        .decode()
-        .split()
-    )
+    return git_out(["rev-list", "-n", str(limit), "HEAD", "--", path], env=literal_env).decode().split()
 
 
 def split_ancestry(token):
@@ -314,8 +305,7 @@ def diff_has_changes(args, env):
 def report_dropped(commit, path):
     scope = f"changes to {path}" if path is not None else "changes"
     print(
-        f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} "
-        "(left in the working tree)",
+        f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} " "(left in the working tree)",
         file=sys.stderr,
     )
 
@@ -396,25 +386,18 @@ def main(argv):
     pathspec_file = None
 
     try:
-        if (
-            git_out(["rev-parse", "--is-inside-work-tree"], env=real_env).strip()
-            != b"true"
-        ):
+        if git_out(["rev-parse", "--is-inside-work-tree"], env=real_env).strip() != b"true":
             raise AmeditError("not inside a git work tree")
 
         invocation_cwd = os.getcwd()
-        toplevel = os.fsdecode(
-            git_out(["rev-parse", "--show-toplevel"], env=real_env).strip()
-        )
+        toplevel = os.fsdecode(git_out(["rev-parse", "--show-toplevel"], env=real_env).strip())
         os.chdir(toplevel)
         baseline_stash = rev_parse_optional("refs/stash", real_env)
         pathspec_env = real_env.copy()
         pathspec_env["GIT_LITERAL_PATHSPECS"] = "1"
 
         def repo_path(name):
-            absolute = (
-                name if os.path.isabs(name) else os.path.join(invocation_cwd, name)
-            )
+            absolute = name if os.path.isabs(name) else os.path.join(invocation_cwd, name)
             relative = os.path.relpath(absolute, toplevel)
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise AmeditError(f"path is outside the repository: {name}")
@@ -422,9 +405,7 @@ def main(argv):
 
         if lookup is not None:
             base, steps = split_ancestry(lookup)
-            if is_commit(lookup, real_env) or (
-                steps and is_commit(base, real_env)
-            ):
+            if is_commit(lookup, real_env) or (steps and is_commit(base, real_env)):
                 commit = lookup
             else:
                 base, sep, maybe_path = lookup.partition(":")
@@ -451,15 +432,10 @@ def main(argv):
                     commits = path_commits(path, real_env, steps + 1)
                 if len(commits) <= steps:
                     if lookup is not None and not steps:
-                        raise AmeditError(
-                            f"not a commit or a path with history: {lookup}"
-                        )
+                        raise AmeditError(f"not a commit or a path with history: {lookup}")
                     if not commits:
                         raise AmeditError(f"no commits touch path: {path}")
-                    raise AmeditError(
-                        f"only {len(commits)} commit(s) touch {path}; "
-                        f"cannot go back {steps}"
-                    )
+                    raise AmeditError(f"only {len(commits)} commit(s) touch {path}; " f"cannot go back {steps}")
             commit = commits[steps]
         elif path is not None:
             path = repo_path(path)
@@ -477,9 +453,7 @@ def main(argv):
 
         if diff_has_changes(["--quiet", "--ignore-submodules", "--"], real_env):
             raise AmeditError("working tree and index must be clean")
-        if diff_has_changes(
-            ["--cached", "--quiet", "--ignore-submodules", "--"], real_env
-        ):
+        if diff_has_changes(["--cached", "--quiet", "--ignore-submodules", "--"], real_env):
             raise AmeditError("working tree and index must be clean")
 
         try:
@@ -509,15 +483,9 @@ def main(argv):
             is_root = False
         else:
             is_root = True
-            parent = (
-                git_out(["hash-object", "-t", "tree", "/dev/null"], env=real_env)
-                .strip()
-                .decode()
-            )
+            parent = git_out(["hash-object", "-t", "tree", "/dev/null"], env=real_env).strip().decode()
 
-        parent_line = git_out(
-            ["rev-list", "--parents", "-n", "1", target], env=real_env
-        ).split()
+        parent_line = git_out(["rev-list", "--parents", "-n", "1", target], env=real_env).split()
         if len(parent_line) > 2:
             raise AmeditError("merge commits are not supported")
 
@@ -553,24 +521,16 @@ def main(argv):
                 raise AmeditError(f"cannot hunk-select a binary path: {path}")
 
         if target != head:
-            if not git_ok(
-                ["merge-base", "--is-ancestor", target, "HEAD"], env=real_env
-            ):
+            if not git_ok(["merge-base", "--is-ancestor", target, "HEAD"], env=real_env):
                 raise AmeditError(f"{commit} is not an ancestor of HEAD")
             first_parent = set(
-                git_out(["rev-list", "--first-parent", "HEAD", "--"], env=real_env)
-                .decode()
-                .splitlines()
+                git_out(["rev-list", "--first-parent", "HEAD", "--"], env=real_env).decode().splitlines()
             )
             if target not in first_parent:
-                raise AmeditError(
-                    f"{commit} is not on the first-parent history of HEAD"
-                )
+                raise AmeditError(f"{commit} is not on the first-parent history of HEAD")
             rebasing = True
 
-        real_index = (
-            git_out(["rev-parse", "--git-path", "index"], env=real_env).strip().decode()
-        )
+        real_index = git_out(["rev-parse", "--git-path", "index"], env=real_env).strip().decode()
         if not real_index:
             raise AmeditError("could not locate the index")
         real_index_env = real_env.copy()
@@ -598,10 +558,7 @@ def main(argv):
             raise AmeditError(f"cannot edit a skip-worktree path: {path}")
 
         if rebasing:
-            editor = (
-                f"{shlex.quote(sys.executable)} "
-                f"{shlex.quote(str(Path(__file__).resolve()))} --sequence-editor"
-            )
+            editor = f"{shlex.quote(sys.executable)} " f"{shlex.quote(str(Path(__file__).resolve()))} --sequence-editor"
             rebase_env = real_env.copy()
             rebase_env["GIT_SEQUENCE_EDITOR"] = editor
             rebase_args = [
@@ -675,9 +632,7 @@ def main(argv):
 
             if skip_paths:
                 for chunk in chunks(skip_paths):
-                    entries = git_out(
-                        ["ls-files", "-s", "-z", "--", *chunk], env=real_index_env
-                    )
+                    entries = git_out(["ls-files", "-s", "-z", "--", *chunk], env=real_index_env)
                     if entries:
                         git_run(
                             ["update-index", "-z", "--index-info"],
@@ -712,10 +667,7 @@ def main(argv):
                     capture=True,
                     check=False,
                 )
-                if (
-                    sparse_proc.returncode == 0
-                    and sparse_proc.stdout.strip() == b"true"
-                ):
+                if sparse_proc.returncode == 0 and sparse_proc.stdout.strip() == b"true":
                     try:
                         rules = git_out(
                             ["sparse-checkout", "check-rules", "-z"],
@@ -763,12 +715,8 @@ def main(argv):
         if path is not None:
             empty_additions = [] if path_in_parent else [path]
         else:
-            empty_additions = [
-                added_path for added_path in added if added_path not in skip_set
-            ]
-        empty_blob = git_out(
-            ["hash-object", "-t", "blob", "--stdin"], env=real_env, input=b""
-        ).strip()
+            empty_additions = [added_path for added_path in added if added_path not in skip_set]
+        empty_blob = git_out(["hash-object", "-t", "blob", "--stdin"], env=real_env, input=b"").strip()
         drop_empty_additions(empty_additions, temp_env, empty_blob)
 
         unchanged = (
@@ -818,8 +766,7 @@ def main(argv):
         except AmeditError as exc:
             if rebasing:
                 raise AmeditError(
-                    "amended the commit but could not sync the index; "
-                    "the rebase is still in progress"
+                    "amended the commit but could not sync the index; " "the rebase is still in progress"
                 ) from exc
             raise
 
@@ -829,16 +776,12 @@ def main(argv):
             return 0
 
         newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
-        affected = split_z(
-            git_out(["diff", "--name-only", "-z", newhead, target], env=real_env)
-        )
+        affected = split_z(git_out(["diff", "--name-only", "-z", newhead, target], env=real_env))
         stash_sha = None
         if affected:
             old_stash = rev_parse_optional("refs/stash", real_env)
             try:
-                with tempfile.NamedTemporaryFile(
-                    prefix="amend-hunks-pathspec-", delete=False
-                ) as handle:
+                with tempfile.NamedTemporaryFile(prefix="amend-hunks-pathspec-", delete=False) as handle:
                     handle.write(join_z(affected))
                     pathspec_file = handle.name
                 git_run(
@@ -854,10 +797,7 @@ def main(argv):
                     env=real_env,
                 )
             except AmeditError as exc:
-                raise AmeditError(
-                    "could not stash unselected changes; "
-                    "the rebase is still in progress"
-                ) from exc
+                raise AmeditError("could not stash unselected changes; " "the rebase is still in progress") from exc
             finally:
                 if pathspec_file:
                     try:
@@ -869,11 +809,7 @@ def main(argv):
             if new_stash and new_stash != old_stash:
                 stash_sha = new_stash
 
-        dirty = (
-            git_out(["status", "--porcelain", "--untracked-files=no"], env=real_env)
-            .strip()
-            .decode()
-        )
+        dirty = git_out(["status", "--porcelain", "--untracked-files=no"], env=real_env).strip().decode()
         if dirty:
             keep_rebase = True
             print(
@@ -898,8 +834,7 @@ def main(argv):
             )
             if stash_sha:
                 print(
-                    f"{PROG}: then restore unselected changes with: "
-                    f"git stash apply {stash_sha}",
+                    f"{PROG}: then restore unselected changes with: " f"git stash apply {stash_sha}",
                     file=sys.stderr,
                 )
             return 1
@@ -910,13 +845,11 @@ def main(argv):
                 git_run(["stash", "apply", stash_sha], env=real_env)
             except AmeditError:
                 print(
-                    f"{PROG}: rebase finished, but the unselected changes "
-                    "did not apply cleanly",
+                    f"{PROG}: rebase finished, but the unselected changes " "did not apply cleanly",
                     file=sys.stderr,
                 )
                 print(
-                    f"{PROG}: resolve the conflicts; the stash is still "
-                    f"available as {stash_sha}",
+                    f"{PROG}: resolve the conflicts; the stash is still " f"available as {stash_sha}",
                     file=sys.stderr,
                 )
                 return 1

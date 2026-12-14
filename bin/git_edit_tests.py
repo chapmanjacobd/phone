@@ -28,11 +28,7 @@ def numbered() -> str:
 
 def two_hunks() -> str:
     """Return :func:`numbered` with its third and thirty-fifth lines changed."""
-    return (
-        numbered()
-        .replace("line 3\n", "first-change\n")
-        .replace("line 35\n", "second-change\n")
-    )
+    return numbered().replace("line 3\n", "first-change\n").replace("line 35\n", "second-change\n")
 
 
 def first_hunk_only() -> str:
@@ -88,9 +84,7 @@ def interrupt_at_add_p(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "run", run)
 
 
-def interrupt_after(
-    monkeypatch: pytest.MonkeyPatch, module, expected_args: list[str]
-) -> None:
+def interrupt_after(monkeypatch: pytest.MonkeyPatch, module, expected_args: list[str]) -> None:
     """Run the matching git command for real, then raise KeyboardInterrupt."""
     real_run = module.git_run
 
@@ -140,11 +134,7 @@ def test_drop_empty_additions_removes_only_intent_to_add(
 ) -> None:
     """Intent-to-add entries are removed while real blobs remain staged."""
     git_repo.commit_file("kept.txt", "keep\n", "base")
-    empty_blob = (
-        git_repo.run_git("hash-object", "-t", "blob", "--stdin", input="")
-        .stdout.strip()
-        .encode()
-    )
+    empty_blob = git_repo.run_git("hash-object", "-t", "blob", "--stdin", input="").stdout.strip().encode()
 
     git_repo.file("new.txt").write_text("new\n")
     git_repo.run_git("add", "-N", "--", "new.txt")
@@ -194,15 +184,11 @@ def test_diff_has_changes_detects_worktree_and_index_edits(git_repo) -> None:
 def test_edit_todo_marks_only_the_first_pick(tmp_path: Path) -> None:
     """The first pick becomes edit and the remaining todo lines are untouched."""
     todo = tmp_path / "todo"
-    todo.write_text(
-        "# comment\npick aaaaaaaa first\npick bbbbbbbb second\nexec echo done\n"
-    )
+    todo.write_text("# comment\npick aaaaaaaa first\npick bbbbbbbb second\nexec echo done\n")
 
     ge.edit_todo(todo)
 
-    assert todo.read_text() == (
-        "# comment\nedit aaaaaaaa first\npick bbbbbbbb second\nexec echo done\n"
-    )
+    assert todo.read_text() == ("# comment\nedit aaaaaaaa first\npick bbbbbbbb second\nexec echo done\n")
 
 
 def test_edit_todo_without_a_pick_fails(tmp_path: Path) -> None:
@@ -214,9 +200,7 @@ def test_edit_todo_without_a_pick_fails(tmp_path: Path) -> None:
         ge.edit_todo(todo)
 
 
-def test_editing_head_keeps_one_of_two_hunks(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_editing_head_keeps_one_of_two_hunks(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Accepting the first hunk leaves the second change unstaged."""
     repo = git_repo
     base = repo.commit_file("file.txt", numbered(), "base commit")
@@ -239,9 +223,7 @@ def test_editing_head_keeps_one_of_two_hunks(
 
 
 @pytest.mark.parametrize("form", ["colon", "space", "dashdash"])
-def test_path_limited_edit_leaves_other_files_alone(
-    git_repo, monkeypatch: pytest.MonkeyPatch, form: str
-) -> None:
+def test_path_limited_edit_leaves_other_files_alone(git_repo, monkeypatch: pytest.MonkeyPatch, form: str) -> None:
     """<commit>:<path>, <commit> <path>, and <commit> -- <path> all work."""
     repo = git_repo
     repo.commit_file("a.txt", numbered(), "base a")
@@ -263,17 +245,12 @@ def test_path_limited_edit_leaves_other_files_alone(
 
     assert repo.run_git("show", "HEAD:a.txt").stdout == first_hunk_only()
     assert repo.run_git("show", "HEAD:b.txt").stdout == "target b\n"
-    assert (
-        repo.run_git("show", "HEAD:a.txt").stdout
-        != repo.run_git("show", f"{target}:a.txt").stdout
-    )
+    assert repo.run_git("show", "HEAD:a.txt").stdout != repo.run_git("show", f"{target}:a.txt").stdout
     assert repo.output("log", "-1", "--format=%B").strip() == "target"
     repo.assert_no_transient_state()
 
 
-def test_editing_an_older_commit_replays_later_commits(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_editing_an_older_commit_replays_later_commits(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """The rewritten commit is replayed under later commits and the rest is stashed."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
@@ -343,9 +320,7 @@ def test_merge_commit_is_refused(git_repo, capsys: pytest.CaptureFixture[str]) -
 
 
 @pytest.mark.parametrize("kind", ["unstaged", "staged"])
-def test_dirty_worktree_or_index_is_refused(
-    git_repo, capsys: pytest.CaptureFixture[str], kind: str
-) -> None:
+def test_dirty_worktree_or_index_is_refused(git_repo, capsys: pytest.CaptureFixture[str], kind: str) -> None:
     """Neither unstaged nor staged changes may be present."""
     repo = git_repo
     repo.commit_file("file.txt", "base\n", "base")
@@ -374,9 +349,7 @@ def test_binary_path_is_refused(git_repo, capsys: pytest.CaptureFixture[str]) ->
     repo.assert_no_transient_state()
 
 
-def test_path_unchanged_in_target_is_refused(
-    git_repo, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_path_unchanged_in_target_is_refused(git_repo, capsys: pytest.CaptureFixture[str]) -> None:
     """A path that the commit did not change is refused."""
     repo = git_repo
     repo.commit_file("a.txt", "base a\n", "base a")
@@ -390,9 +363,7 @@ def test_path_unchanged_in_target_is_refused(
     repo.assert_no_transient_state()
 
 
-def test_path_outside_repository_is_refused(
-    git_repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_path_outside_repository_is_refused(git_repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Paths resolving above the work tree are refused."""
     repo = git_repo
     repo.commit_file("file.txt", "base\n", "base")
@@ -407,9 +378,7 @@ def test_path_outside_repository_is_refused(
     repo.assert_no_transient_state()
 
 
-def test_skip_worktree_path_is_refused(
-    git_repo, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_skip_worktree_path_is_refused(git_repo, capsys: pytest.CaptureFixture[str]) -> None:
     """Skip-worktree paths are not editable."""
     repo = git_repo
     repo.commit_file("file.txt", "base\n", "base")
@@ -508,9 +477,7 @@ def test_selecting_nothing_drops_all_changes_from_head(
     repo.assert_no_transient_state()
 
 
-def test_selecting_nothing_drops_older_path_changes(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_selecting_nothing_drops_older_path_changes(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Declining every hunk rewrites the older commit and replays later commits."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
@@ -532,9 +499,7 @@ def test_selecting_nothing_drops_older_path_changes(
     repo.assert_no_transient_state()
 
 
-def test_selecting_nothing_drops_an_added_file_from_head(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_selecting_nothing_drops_an_added_file_from_head(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Declining a new file's hunks removes it from the commit, not the disk."""
     repo = git_repo
     repo.commit_file("base.txt", "base\n", "base")
@@ -549,9 +514,7 @@ def test_selecting_nothing_drops_an_added_file_from_head(
     repo.assert_no_transient_state()
 
 
-def test_path_is_relative_to_invocation_directory(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_path_is_relative_to_invocation_directory(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Running from a subdirectory resolves the path from that directory."""
     repo = git_repo
     repo.commit_file("sub/a.txt", numbered(), "base a")
@@ -603,9 +566,7 @@ def test_interrupt_after_amend_keeps_edit_and_resumable_rebase(
     repo.commit_file("later.txt", "later\n", "later")
 
     answer_add_p(monkeypatch, "y\nn\n\n")
-    interrupt_after(
-        monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"]
-    )
+    interrupt_after(monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"])
     assert ge.main([target]) == 130
 
     err = capsys.readouterr().err
@@ -661,9 +622,7 @@ def test_interrupt_after_amend_in_head_edit_leaves_changes_unstaged(
     repo.commit_file("file.txt", two_hunks(), "target")
 
     answer_add_p(monkeypatch, "y\nn\n\n")
-    interrupt_after(
-        monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"]
-    )
+    interrupt_after(monkeypatch, ge, ["commit", "--amend", "--allow-empty", "-C", "HEAD"])
     assert ge.main(["HEAD"]) == 130
 
     err = capsys.readouterr().err

@@ -88,9 +88,7 @@ def test_path_only_edits_latest_commit_touching_it(repo: Path) -> None:
         ("~2", "2", "B"),
     ],
 )
-def test_path_suffix_walks_back_through_path_history(
-    repo: Path, suffix: str, line2: str, line8: str
-) -> None:
+def test_path_suffix_walks_back_through_path_history(repo: Path, suffix: str, line2: str, line8: str) -> None:
     lines = [f"{n}\n" for n in range(1, 21)]
     commit_file(repo, "f", "".join(lines), "add f")
     lines[1] = "A\n"

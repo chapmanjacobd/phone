@@ -16,9 +16,7 @@ def create_stack(repo):
     return main, a, b, c
 
 
-def test_stacked_branches_are_rebased_and_pointers_preserved(
-    git_repo, run_fish
-) -> None:
+def test_stacked_branches_are_rebased_and_pointers_preserved(git_repo, run_fish) -> None:
     """The current branch is flattened onto main while the stacks stay put."""
     repo = git_repo
     main, a, b, c = create_stack(repo)
@@ -29,10 +27,7 @@ def test_stacked_branches_are_rebased_and_pointers_preserved(
     assert repo.rev_parse("a") == a
     assert repo.rev_parse("b") == b
     assert repo.rev_parse("c") != c
-    assert (
-        repo.run_git("merge-base", "--is-ancestor", "main", "c", check=False).returncode
-        == 0
-    )
+    assert repo.run_git("merge-base", "--is-ancestor", "main", "c", check=False).returncode == 0
     assert repo.output("log", "--format=%s", "main..c").splitlines() == ["c"]
     assert repo.file("c.txt").exists()
     assert not repo.file("a.txt").exists()

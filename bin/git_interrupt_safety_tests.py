@@ -40,18 +40,14 @@ def fake_command(repo, tmp_path: Path, name: str, body: str) -> dict[str, str]:
     return env
 
 
-def test_ignore_get_keeps_the_old_file_when_the_download_fails(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_ignore_get_keeps_the_old_file_when_the_download_fails(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """A failed or interrupted download must not truncate .gitignore."""
     repo = git_repo
     repo.file(".gitignore").write_text("old\n")
 
     env = fake_command(repo, tmp_path, "curl", FAKE_CURL)
     env["XDG_CONFIG_HOME"] = fish_env["XDG_CONFIG_HOME"]
-    result = run_fish(
-        "git-ignore-get", "Python", cwd=repo.path, env=env | {"FAKE_CURL_FAIL": "1"}
-    )
+    result = run_fish("git-ignore-get", "Python", cwd=repo.path, env=env | {"FAKE_CURL_FAIL": "1"})
 
     assert result.returncode != 0
     assert repo.file(".gitignore").read_text() == "old\n"
@@ -63,9 +59,7 @@ def test_ignore_get_keeps_the_old_file_when_the_download_fails(
     assert list(repo.path.glob(".gitignore.*")) == []
 
 
-def test_applyhead_commits_the_patch_and_syncs_the_index(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_applyhead_commits_the_patch_and_syncs_the_index(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """The patch becomes HEAD and git status is clean afterwards."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -83,9 +77,7 @@ def test_applyhead_commits_the_patch_and_syncs_the_index(
     assert not (repo.git_dir() / "temp-index").exists()
 
 
-def test_applyhead_rejects_a_bad_patch_without_touching_the_repo(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_applyhead_rejects_a_bad_patch_without_touching_the_repo(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """A patch that does not apply leaves HEAD, the index, and the worktree alone."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -100,9 +92,7 @@ def test_applyhead_rejects_a_bad_patch_without_touching_the_repo(
     assert not (repo.git_dir() / "temp-index").exists()
 
 
-def test_applyhead_works_from_a_subdirectory(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_applyhead_works_from_a_subdirectory(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """The temporary index and the index reset are independent of the cwd."""
     repo = git_repo
     repo.commit_file("sub/f.txt", "one\n", "base")
@@ -111,18 +101,14 @@ def test_applyhead_works_from_a_subdirectory(
     patch.write_text(repo.run_git("diff").stdout)
     repo.run_git("checkout", "--", "sub/f.txt")
 
-    result = run_fish(
-        "git-applyhead", str(patch), cwd=repo.path / "sub", env=fish_env
-    )
+    result = run_fish("git-applyhead", str(patch), cwd=repo.path / "sub", env=fish_env)
 
     assert result.returncode == 0, result.stderr
     assert repo.run_git("show", "HEAD:sub/f.txt").stdout == "two\n"
     assert repo.output("status", "--porcelain") == ""
 
 
-def test_applyhead_keeps_unrelated_staged_changes(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_applyhead_keeps_unrelated_staged_changes(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """Committing the patch must not unstage work on other files."""
     repo = git_repo
     repo.commit_file("patched.txt", "one\n", "base")
@@ -142,9 +128,7 @@ def test_applyhead_keeps_unrelated_staged_changes(
     assert repo.run_git("diff", "--cached", "--", "staged.txt").stdout != ""
 
 
-def test_applyhead_reports_a_failed_commit(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_applyhead_reports_a_failed_commit(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """A failed commit-tree is an error, not a silent success."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -168,10 +152,7 @@ def test_applyhead_reports_a_failed_commit(
     assert not (repo.git_dir() / "temp-index").exists()
 
 
-
-def test_index_reset_rebuilds_the_index_without_leaving_a_backup(
-    git_repo, run_fish, fish_env
-) -> None:
+def test_index_reset_rebuilds_the_index_without_leaving_a_backup(git_repo, run_fish, fish_env) -> None:
     """A normal run replaces the index and marks modified files skip-worktree."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -185,9 +166,7 @@ def test_index_reset_rebuilds_the_index_without_leaving_a_backup(
     assert repo.output("ls-files", "-t", "--", "f.txt").startswith("S ")
 
 
-def test_index_reset_restores_the_index_when_reset_fails(
-    git_repo, run_fish, fish_env, tmp_path: Path
-) -> None:
+def test_index_reset_restores_the_index_when_reset_fails(git_repo, run_fish, fish_env, tmp_path: Path) -> None:
     """A failing rebuild puts the previous index back instead of leaving none."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -237,9 +216,7 @@ def test_checkpoint_names_the_stash_it_creates(git_repo, run_fish, fish_env) -> 
     assert repo.output("diff", "--cached", "--name-only") == "f.txt"
 
 
-def test_pop_prints_the_command_that_resumes_an_interrupted_reset(
-    git_repo, run_fish, fish_env
-) -> None:
+def test_pop_prints_the_command_that_resumes_an_interrupted_reset(git_repo, run_fish, fish_env) -> None:
     """The commit is kept on its own branch and the resume command is shown."""
     repo = git_repo
     repo.commit_file("f.txt", "one\n", "base")
@@ -263,21 +240,15 @@ def fish_env(git_repo, tmp_path: Path) -> dict[str, str]:
     config = tmp_path.parent / f"{tmp_path.name}-fish-config"
     functions = config / "fish" / "functions"
     functions.mkdir(parents=True)
-    (functions / "commit.fish").write_text(
-        "function commit\n    git commit -q -m $argv[1]\nend\n"
-    )
+    (functions / "commit.fish").write_text("function commit\n    git commit -q -m $argv[1]\nend\n")
     (functions / "confirm.fish").write_text("function confirm\n    return 0\nend\n")
-    (functions / "added.fish").write_text(
-        "function added\n    git diff --cached --name-only\nend\n"
-    )
+    (functions / "added.fish").write_text("function added\n    git diff --cached --name-only\nend\n")
     env = git_repo.env
     env["XDG_CONFIG_HOME"] = str(config)
     return env
 
 
-def test_untrack_reports_the_stash_used_around_the_pull(
-    git_repo, run_fish, fish_env
-) -> None:
+def test_untrack_reports_the_stash_used_around_the_pull(git_repo, run_fish, fish_env) -> None:
     """The file is untracked and the stash holding it during the pull is named."""
     repo = git_repo
     repo.commit_file("keep.txt", "keep\n", "base")
@@ -312,7 +283,6 @@ def test_untrack_leaves_an_unrelated_stash_alone(git_repo, run_fish, fish_env) -
     assert repo.file("keep.txt").read_text() == "keep\n"
 
 
-
 def test_rebranch_commits_prints_the_rewind_before_resetting_the_source(
     git_repo, run_fish, fish_env, tmp_path: Path
 ) -> None:
@@ -332,9 +302,7 @@ def test_rebranch_commits_prints_the_rewind_before_resetting_the_source(
     env["XDG_CONFIG_HOME"] = fish_env["XDG_CONFIG_HOME"]
     env["FAKE_SELECTION"] = f"{moving} B"
 
-    result = run_fish(
-        "git-rebranch-commits", cwd=repo.path, env=env, input="moved\ny\n"
-    )
+    result = run_fish("git-rebranch-commits", cwd=repo.path, env=env, input="moved\ny\n")
 
     assert result.returncode == 0, result.stderr
     assert f"undo with: git reset --hard {kept}" in result.stderr

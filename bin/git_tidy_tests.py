@@ -8,12 +8,7 @@ from pathlib import Path
 
 def branch_exists(repo, name: str) -> bool:
     """Return whether a local branch exists."""
-    return (
-        repo.run_git(
-            "show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=False
-        ).returncode
-        == 0
-    )
+    return repo.run_git("show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode == 0
 
 
 def create_branches(repo) -> None:
@@ -33,10 +28,7 @@ def install_confirm(repo) -> None:
     functions = Path(repo.env["XDG_CONFIG_HOME"]) / "fish" / "functions"
     functions.mkdir(parents=True)
     (functions / "confirm.fish").write_text(
-        "function confirm\n"
-        '    read -P "$argv> " response\n'
-        "    contains $response y Y yes YES\n"
-        "end\n"
+        "function confirm\n" '    read -P "$argv> " response\n' "    contains $response y Y yes YES\n" "end\n"
     )
 
 
@@ -45,9 +37,7 @@ def test_merged_branches_are_deleted_and_unmerged_kept(git_repo, run_fish) -> No
     repo = git_repo
     create_branches(repo)
 
-    result = run_fish(
-        "git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert not branch_exists(repo, "merged")
@@ -64,9 +54,7 @@ def test_dry_run_changes_nothing(git_repo, run_fish) -> None:
     repo = git_repo
     create_branches(repo)
 
-    result = run_fish(
-        "git-tidy", "main", "--dry-run", "--no-fetch", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-tidy", "main", "--dry-run", "--no-fetch", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert branch_exists(repo, "merged")
@@ -83,9 +71,7 @@ def test_no_fetch_works_without_a_remote(git_repo, run_fish) -> None:
     create_branches(repo)
     assert repo.output("remote") == ""
 
-    result = run_fish(
-        "git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert not branch_exists(repo, "merged")
@@ -99,9 +85,7 @@ def test_interactive_refusal_keeps_branches(git_repo, run_fish) -> None:
     create_branches(repo)
     install_confirm(repo)
 
-    result = run_fish(
-        "git-tidy", "main", "--no-fetch", cwd=repo.path, env=repo.env, input="n\n"
-    )
+    result = run_fish("git-tidy", "main", "--no-fetch", cwd=repo.path, env=repo.env, input="n\n")
 
     assert result.returncode == 0, result.stderr
     assert branch_exists(repo, "merged")

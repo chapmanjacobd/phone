@@ -66,9 +66,7 @@ def test_amends_a_commit_into_its_parent(amend, git_repo, later_count: int) -> N
 
     assert amend.main([parent, child, "--yes"]) == 0
 
-    assert subjects(git_repo, base) == ["parent"] + [
-        f"later {index}" for index in range(later_count)
-    ]
+    assert subjects(git_repo, base) == ["parent"] + [f"later {index}" for index in range(later_count)]
     amended = git_repo.rev_parse(f"HEAD~{later_count}")
     assert git_repo.output("diff", "--stat", child, amended) == ""
     assert git_repo.output("diff", "--stat", old_head, "HEAD") == ""
@@ -260,9 +258,7 @@ def test_staged_amend_leaves_unstaged_changes_alone(amend, git_repo) -> None:
     assert git_repo.output("diff", "--name-only") == "b.txt"
 
 
-def test_staged_changes_with_an_explicit_target_are_refused(
-    amend, git_repo, capsys
-) -> None:
+def test_staged_changes_with_an_explicit_target_are_refused(amend, git_repo, capsys) -> None:
     """The staged shortcut applies only to the default HEAD into HEAD^ amend."""
     parent = git_repo.commit_file("a.txt", "a\n", "parent")
     git_repo.commit_file("b.txt", "b\n", "child")
@@ -360,9 +356,7 @@ def test_no_backup_skips_the_backup_branch(amend, git_repo, capsys) -> None:
     assert "none (--no-backup)" in capsys.readouterr().out
 
 
-def test_single_elided_commit_skips_confirmation(
-    amend, git_repo, monkeypatch, capsys
-) -> None:
+def test_single_elided_commit_skips_confirmation(amend, git_repo, monkeypatch, capsys) -> None:
     """Folding one commit needs no prompt, even without a terminal."""
     git_repo.commit_file("a.txt", "a\n", "parent")
     git_repo.commit_file("b.txt", "b\n", "child")
@@ -377,9 +371,7 @@ def test_single_elided_commit_skips_confirmation(
     assert "Undo: git reset --soft" in out
 
 
-def test_declining_confirmation_exits_zero(
-    amend, git_repo, monkeypatch, capsys
-) -> None:
+def test_declining_confirmation_exits_zero(amend, git_repo, monkeypatch, capsys) -> None:
     """Answering no leaves history alone and exits successfully."""
     git_repo.commit_file("a.txt", "a\n", "base")
     git_repo.commit_file("b.txt", "b\n", "parent")
@@ -393,9 +385,7 @@ def test_declining_confirmation_exits_zero(
     assert "Aborted" in capsys.readouterr().out
 
 
-def test_confirmation_is_required_without_a_terminal(
-    amend, git_repo, monkeypatch, capsys
-) -> None:
+def test_confirmation_is_required_without_a_terminal(amend, git_repo, monkeypatch, capsys) -> None:
     """A non-interactive stdin cannot silently rewrite a multi-commit range."""
     git_repo.commit_file("a.txt", "a\n", "base")
     git_repo.commit_file("b.txt", "b\n", "parent")

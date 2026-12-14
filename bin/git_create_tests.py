@@ -16,10 +16,7 @@ FUNCTIONS = ROOT.parent / ".config" / "fish" / "functions"
 
 def worktree_count(repo) -> int:
     """Return the number of registered worktrees."""
-    return sum(
-        line.startswith("worktree ")
-        for line in repo.output("worktree", "list", "--porcelain").splitlines()
-    )
+    return sum(line.startswith("worktree ") for line in repo.output("worktree", "list", "--porcelain").splitlines())
 
 
 def add_linked_worktree(repo, branch: str) -> Path:

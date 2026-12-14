@@ -129,19 +129,6 @@ def ensure_repo() -> None:
         raise DropError("not inside a Git worktree")
 
 
-def ensure_clean() -> None:
-    """Fail if a rewrite is in progress or tracked files have changes."""
-    marker = in_progress_operation()
-    if marker is not None:
-        raise DropError(f"{marker} is in progress; finish it before rewriting history")
-
-    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
-    if status.strip():
-        raise DropError(
-            "worktree has staged or unstaged changes; commit or stash them first"
-        )
-
-
 def in_progress_operation() -> str | None:
     """Return the marker of an unfinished merge, pick, or rebase, if any."""
     result = git(["rev-parse", "--absolute-git-dir"], check=False)
@@ -153,6 +140,17 @@ def in_progress_operation() -> str | None:
         if (git_dir / marker).exists():
             return marker
     return None
+
+
+def ensure_clean() -> None:
+    """Fail if a rewrite is in progress or tracked files have changes."""
+    marker = in_progress_operation()
+    if marker is not None:
+        raise DropError(f"{marker} is in progress; finish it before rewriting history")
+
+    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
+    if status.strip():
+        raise DropError("worktree has staged or unstaged changes; commit or stash them first")
 
 
 def plan_targets(revisions: Sequence[str]) -> tuple[str, list[str]]:
@@ -168,20 +166,15 @@ def plan_targets(revisions: Sequence[str]) -> tuple[str, list[str]]:
         target_parents = parents(sha)
         if not target_parents:
             raise DropError(
-                f"{abbrev(sha)} {subject(sha)} is a root commit; "
-                "drop it with an interactive rebase using --root"
+                f"{abbrev(sha)} {subject(sha)} is a root commit; " "drop it with an interactive rebase using --root"
             )
         if len(target_parents) > 1:
-            raise DropError(
-                f"{abbrev(sha)} {subject(sha)} is a merge commit; "
-                "drop it with an interactive rebase"
-            )
+            raise DropError(f"{abbrev(sha)} {subject(sha)} is a merge commit; " "drop it with an interactive rebase")
         if not is_ancestor(sha, head):
             raise DropError(f"{abbrev(sha)} is not an ancestor of HEAD")
         if sha not in first_parent:
             raise DropError(
-                f"{abbrev(sha)} is not on the first-parent history of HEAD; "
-                "drop it with an interactive rebase"
+                f"{abbrev(sha)} is not on the first-parent history of HEAD; " "drop it with an interactive rebase"
             )
         targets.append(sha)
 

@@ -29,9 +29,7 @@ def staged_args(**overrides):
 
 def test_track_moved_pure_moves() -> None:
     """Identical added and removed lines are reported as moves."""
-    added, removed, modified, moved = wip.track_moved(
-        ["same line", "another"], ["same line", "another"]
-    )
+    added, removed, modified, moved = wip.track_moved(["same line", "another"], ["same line", "another"])
     assert (added, removed, modified) == ([], [], [])
     assert moved == ["same line", "another"]
 
@@ -45,9 +43,7 @@ def test_track_moved_near_identical_edits() -> None:
 
 def test_track_moved_unrelated_lines() -> None:
     """Unrelated lines stay added and removed."""
-    added, removed, modified, moved = wip.track_moved(
-        ["completely new"], ["unrelated old"]
-    )
+    added, removed, modified, moved = wip.track_moved(["completely new"], ["unrelated old"])
     assert added == ["completely new"]
     assert removed == ["unrelated old"]
     assert (modified, moved) == ([], [])
@@ -146,12 +142,7 @@ def test_get_diff_stats_binary(git_repo) -> None:
 
 def test_get_diff_stats_failure() -> None:
     """A failed git command returns an empty mapping."""
-    assert (
-        wip.get_diff_stats(
-            staged_args(staged=False, commit_hash="does-not-exist"), "file.txt"
-        )
-        == {}
-    )
+    assert wip.get_diff_stats(staged_args(staged=False, commit_hash="does-not-exist"), "file.txt") == {}
 
 
 def test_get_diff_line_added_and_deleted(git_repo) -> None:
@@ -161,9 +152,7 @@ def test_get_diff_line_added_and_deleted(git_repo) -> None:
     repo.file("file.txt").write_text("alpha\nBETA changed\ngamma\ndelta\n")
     repo.run_git("add", "file.txt")
 
-    assert wip.get_diff_line(staged_args(), "file.txt") == (
-        "Added text 'BETA changed⏎delta'; Deleted text 'beta'"
-    )
+    assert wip.get_diff_line(staged_args(), "file.txt") == ("Added text 'BETA changed⏎delta'; Deleted text 'beta'")
 
 
 def test_get_diff_line_moved(git_repo) -> None:
@@ -171,9 +160,7 @@ def test_get_diff_line_moved(git_repo) -> None:
     repo = git_repo
     base = "one\n" + "".join(f"line {number}\n" for number in range(2, 20))
     repo.commit_file("file.txt", base, "base")
-    repo.file("file.txt").write_text(
-        "".join(f"line {number}\n" for number in range(2, 20)) + "one\n"
-    )
+    repo.file("file.txt").write_text("".join(f"line {number}\n" for number in range(2, 20)) + "one\n")
     repo.run_git("add", "file.txt")
 
     assert wip.get_diff_line(staged_args(), "file.txt") == "Moved text 'one'"
@@ -186,19 +173,12 @@ def test_get_diff_line_modified(git_repo) -> None:
     repo.file("file.txt").write_text("hello worlds\n")
     repo.run_git("add", "file.txt")
 
-    assert wip.get_diff_line(staged_args(), "file.txt") == (
-        "Modified text to 'hello worlds'"
-    )
+    assert wip.get_diff_line(staged_args(), "file.txt") == ("Modified text to 'hello worlds'")
 
 
 def test_get_diff_line_failure() -> None:
     """A failed git command returns None."""
-    assert (
-        wip.get_diff_line(
-            staged_args(staged=False, commit_hash="does-not-exist"), "file.txt"
-        )
-        is None
-    )
+    assert wip.get_diff_line(staged_args(staged=False, commit_hash="does-not-exist"), "file.txt") is None
 
 
 @pytest.mark.parametrize(
@@ -217,9 +197,7 @@ def test_get_diff_line_failure() -> None:
         (None, {}, "plain.txt", "plain.txt"),
     ],
 )
-def test_format_single_file_message(
-    monkeypatch, diff_line, stats, filename, expected
-) -> None:
+def test_format_single_file_message(monkeypatch, diff_line, stats, filename, expected) -> None:
     """Single-file messages prefer a short diff line, then stats, then the name."""
     monkeypatch.setattr(wip, "get_diff_line", lambda args, path: diff_line)
     monkeypatch.setattr(wip, "get_diff_stats", lambda args, path: stats)
@@ -229,17 +207,10 @@ def test_format_single_file_message(
 def test_format_files_for_message_groups_large_folders() -> None:
     """Up to three names are listed; larger folders are summarized."""
     assert wip.format_files_for_message([]) == ""
-    assert wip.format_files_for_message(["a/x.py", "a/y.py", "a/z.py"]) == (
-        "x.py, y.py, z.py"
-    )
-    assert (
-        wip.format_files_for_message(["a/1.py", "a/2.py", "a/3.py", "a/4.py"])
-        == "4 files in a"
-    )
+    assert wip.format_files_for_message(["a/x.py", "a/y.py", "a/z.py"]) == ("x.py, y.py, z.py")
+    assert wip.format_files_for_message(["a/1.py", "a/2.py", "a/3.py", "a/4.py"]) == "4 files in a"
     assert wip.format_files_for_message(["a/x.py", "b/y.py"]) == "x.py, y.py"
-    assert wip.format_files_for_message(["1.py", "2.py", "3.py", "4.py"]) == (
-        "4 files in ."
-    )
+    assert wip.format_files_for_message(["1.py", "2.py", "3.py", "4.py"]) == ("4 files in .")
 
 
 def test_build_commit_message_covers_all_statuses(monkeypatch) -> None:

@@ -8,10 +8,7 @@ from pathlib import Path
 
 def worktree_count(repo) -> int:
     """Return the number of registered worktrees."""
-    return sum(
-        line.startswith("worktree ")
-        for line in repo.output("worktree", "list", "--porcelain").splitlines()
-    )
+    return sum(line.startswith("worktree ") for line in repo.output("worktree", "list", "--porcelain").splitlines())
 
 
 def unmerged(repo, path: str) -> bool:
@@ -27,9 +24,7 @@ def test_fast_forward_merge_wins(git_repo, run_fish) -> None:
     target = repo.commit_file("target.txt", "target\n", "target")
     repo.run_git("checkout", "-q", "main")
 
-    result = run_fish(
-        "git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert "Merge applies cleanly" in result.stdout
@@ -48,9 +43,7 @@ def test_clean_divergent_merge_wins(git_repo, run_fish) -> None:
     repo.run_git("checkout", "-q", "main")
     repo.commit_file("main.txt", "main\n", "main")
 
-    result = run_fish(
-        "git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert "Merge applies cleanly" in result.stdout
@@ -72,21 +65,14 @@ def test_conflicting_merge_but_clean_rebase_chooses_rebase(git_repo, run_fish) -
     repo.commit_file("f.txt", "A\n", "main A")
     repo.commit_file("f.txt", "B\n", "main B")
 
-    result = run_fish(
-        "git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-merge-or-rebase", "target", "--no-fetch", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert "Merge conflicts" in result.stderr
     assert "rebase applies cleanly" in result.stdout
     assert repo.file("f.txt").read_text() == "B\n"
     assert repo.rev_parse("target") == target
-    assert (
-        repo.run_git(
-            "merge-base", "--is-ancestor", "target", "HEAD", check=False
-        ).returncode
-        == 0
-    )
+    assert repo.run_git("merge-base", "--is-ancestor", "target", "HEAD", check=False).returncode == 0
     for line in repo.output("rev-list", "--parents", "HEAD").splitlines():
         assert len(line.split()) <= 2
     assert worktree_count(repo) == 1
@@ -133,9 +119,7 @@ def test_no_fetch_does_not_contact_a_remote(git_repo, run_fish) -> None:
     repo.run_git("update-ref", "refs/remotes/origin/main", target)
     repo.run_git("remote", "add", "origin", "file:///nonexistent/opencode-missing-repo")
 
-    result = run_fish(
-        "git-merge-or-rebase", "origin/main", "--no-fetch", cwd=repo.path, env=repo.env
-    )
+    result = run_fish("git-merge-or-rebase", "origin/main", "--no-fetch", cwd=repo.path, env=repo.env)
 
     assert result.returncode == 0, result.stderr
     assert "Fetching" not in result.stdout

@@ -246,9 +246,7 @@ def test_multiline_message_and_author_are_preserved(repo: Path) -> None:
     assert metadata(repo, rev_parse(repo, "HEAD")) == expected
 
 
-def test_dry_run_leaves_history_alone(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_leaves_history_alone(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """--dry-run prints a plan and changes nothing."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -275,9 +273,7 @@ def test_build_plan_leaves_history_alone(repo: Path) -> None:
     assert backup_refs(repo) == []
 
 
-def test_apply_plan_rolls_back_when_verification_fails(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_apply_plan_rolls_back_when_verification_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A post-move verification failure restores the original HEAD."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -338,9 +334,7 @@ def test_target_below_head_replays_later_commits(repo: Path) -> None:
     assert rev_parse(repo, backup_refs(repo)[0]) == later
 
 
-def test_source_must_be_an_ancestor(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_source_must_be_an_ancestor(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A source outside the target's history is refused."""
     base = commit(repo, "base")
     commit(repo, "main")
@@ -355,9 +349,7 @@ def test_source_must_be_an_ancestor(
     assert rev_parse(repo, "HEAD") == target
 
 
-def test_source_and_target_must_differ(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_source_and_target_must_differ(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Refuse to absorb a commit into itself."""
     commit(repo, "base")
     target = commit(repo, "target")
@@ -367,9 +359,7 @@ def test_source_and_target_must_differ(
     assert "same" in capsys.readouterr().err
 
 
-def test_dirty_worktree_is_refused(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dirty_worktree_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Staged or unstaged changes are not folded into the rewrite."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -409,9 +399,7 @@ def test_non_adjacent_endpoints_absorb_the_between_commits(repo: Path) -> None:
     ]
 
 
-def test_merge_target_is_refused(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_merge_target_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Rewriting a merge commit is refused."""
     base = commit(repo, "base")
     main = commit(repo, "main")
@@ -427,9 +415,7 @@ def test_merge_target_is_refused(
     assert rev_parse(repo, "HEAD") == merge
 
 
-def test_side_branch_source_is_refused(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_side_branch_source_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A commit merged from a side branch is not on the first-parent chain."""
     base = commit(repo, "base")
     commit(repo, "main")
@@ -445,9 +431,7 @@ def test_side_branch_source_is_refused(
     assert rev_parse(repo, "HEAD") == target
 
 
-def test_merge_between_endpoints_is_refused(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_merge_between_endpoints_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A merge inside a non-adjacent pair is refused before anything moves."""
     base = commit(repo, "base")
     main = commit(repo, "main")
@@ -542,9 +526,7 @@ def test_existing_backup_gets_a_timestamped_name(repo: Path) -> None:
     assert rev_parse(repo, created) == target
 
 
-def test_dry_run_is_allowed_on_a_dirty_worktree(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_is_allowed_on_a_dirty_worktree(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A preview needs no clean worktree and changes nothing."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -558,9 +540,7 @@ def test_dry_run_is_allowed_on_a_dirty_worktree(
     assert backup_refs(repo) == []
 
 
-def test_single_elided_commit_skips_confirmation(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_single_elided_commit_skips_confirmation(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Folding one commit needs no prompt, even without a terminal."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -574,9 +554,7 @@ def test_single_elided_commit_skips_confirmation(
     assert "Undo: git reset --soft" in out
 
 
-def test_declining_confirmation_exits_zero(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_declining_confirmation_exits_zero(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Answering no is a no-op, not a failure."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -589,9 +567,7 @@ def test_declining_confirmation_exits_zero(
     assert backup_refs(repo) == []
 
 
-def test_confirmation_required_without_a_terminal(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_confirmation_required_without_a_terminal(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Without --yes and without a terminal a multi-commit rewrite is refused."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -615,9 +591,7 @@ def test_no_backup_skips_the_backup_branch(repo: Path) -> None:
     assert backup_refs(repo) == []
 
 
-def test_verbose_logs_git_commands(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_verbose_logs_git_commands(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """--verbose reports the git commands used."""
     commit(repo, "base")
     source = commit(repo, "middle")
@@ -652,15 +626,11 @@ def test_parse_raw_commit_preserves_message(message: str) -> None:
 @pytest.mark.parametrize("date", ["1700000000 +0000", "0 -0530", "-1 +0000"])
 def test_parse_identity_accepts_raw_dates(date: str) -> None:
     """Timestamp with timezone, including negative epochs, is parsed."""
-    name, email, parsed = ga.parse_identity(
-        f"Alice <alice@example.com> {date}", "author"
-    )
+    name, email, parsed = ga.parse_identity(f"Alice <alice@example.com> {date}", "author")
     assert (name, email, parsed) == ("Alice", "alice@example.com", date)
 
 
-@pytest.mark.parametrize(
-    "date", ["1700000000", "1700000000 +00", "soon +0000", "1700000000 +00000"]
-)
+@pytest.mark.parametrize("date", ["1700000000", "1700000000 +00", "soon +0000", "1700000000 +00000"])
 def test_parse_identity_rejects_malformed_dates(date: str) -> None:
     """Anything that is not a raw timestamp is refused."""
     with pytest.raises(ga.AbsorbError, match="cannot parse author date"):

@@ -11,7 +11,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -29,20 +28,6 @@ def make_remote(repo: GitRepo, tmp_path: Path) -> Path:
     return remote
 
 
-def remote_head(remote: Path, branch: str = "main") -> str:
-    """Return the commit at *branch* in the bare *remote*."""
-    result = repo_git(remote, "rev-parse", f"refs/heads/{branch}")
-    return result.stdout.strip()
-
-
-def remote_subjects(remote: Path, base: str, branch: str = "main") -> list[str]:
-    """Return the subjects added to the remote branch after *base*."""
-    result = repo_git(
-        remote, "log", "--reverse", "--format=%s", f"{base}..refs/heads/{branch}"
-    )
-    return result.stdout.splitlines()
-
-
 def repo_git(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git in *path* and return the completed process."""
     return subprocess.run(
@@ -52,6 +37,18 @@ def repo_git(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         check=True,
     )
+
+
+def remote_head(remote: Path, branch: str = "main") -> str:
+    """Return the commit at *branch* in the bare *remote*."""
+    result = repo_git(remote, "rev-parse", f"refs/heads/{branch}")
+    return result.stdout.strip()
+
+
+def remote_subjects(remote: Path, base: str, branch: str = "main") -> list[str]:
+    """Return the subjects added to the remote branch after *base*."""
+    result = repo_git(remote, "log", "--reverse", "--format=%s", f"{base}..refs/heads/{branch}")
+    return result.stdout.splitlines()
 
 
 def review(gr, monkeypatch: pytest.MonkeyPatch, keys: str, *args: str) -> int:
@@ -87,26 +84,18 @@ def lines_base(git_repo: GitRepo, tmp_path: Path) -> None:
     git_repo.run_git("push", "-q", "-u", "origin", "main")
 
 
-def lines_repo(
-    git_repo: GitRepo, tmp_path: Path, target_line: int, later_line: int
-) -> None:
+def lines_repo(git_repo: GitRepo, tmp_path: Path, target_line: int, later_line: int) -> None:
     """Commit a target line change followed by a later line change."""
     lines_base(git_repo, tmp_path)
-    replace_line(
-        git_repo.file("lines.txt"), target_line, f"line{target_line:02d} target"
-    )
+    replace_line(git_repo.file("lines.txt"), target_line, f"line{target_line:02d} target")
     git_repo.run_git("add", "--", "lines.txt")
     git_repo.run_git("commit", "-m", "target")
-    replace_line(
-        git_repo.file("lines.txt"), later_line, f"line{later_line:02d} changed"
-    )
+    replace_line(git_repo.file("lines.txt"), later_line, f"line{later_line:02d} changed")
     git_repo.run_git("add", "--", "lines.txt")
     git_repo.run_git("commit", "-m", "later")
 
 
-def assistant_editing_line(
-    number: int, calls: list[str]
-) -> Callable[[str, str, str], int]:
+def assistant_editing_line(number: int, calls: list[str]) -> Callable[[str, str, str], int]:
     """Make the fake assistant replace a numbered line in lines.txt."""
 
     def fake_assistant(root: str, name: str, prompt: str) -> int:
@@ -193,9 +182,7 @@ def test_tracked_changes_are_staged_but_untracked_files_stay(
     assert review(gr, monkeypatch, "y\n") == 0
 
     assert remote_subjects(remote, base) == ["wip: tracked change"]
-    assert git_repo.output("status", "--porcelain", "--", "notes.txt") == (
-        "?? notes.txt"
-    )
+    assert git_repo.output("status", "--porcelain", "--", "notes.txt") == ("?? notes.txt")
 
 
 def test_only_staged_changes_are_committed(
@@ -252,7 +239,6 @@ def test_untracked_files_alone_leave_nothing_to_push(
 
     assert git_repo.rev_parse() == base
     assert "Nothing to push" in capsys.readouterr().out
-
 
 
 def test_approving_then_pushing_queues_only_that_commit(
@@ -415,9 +401,7 @@ def test_i_reorders_approved_first_and_keeps_approvals(
     # Approve A, skip B, approve C, reorder approved first, then push A and C.
     assert review(gr, monkeypatch, "y\n]\ny\ni\np\nq\n") == 0
 
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "C", "B", "D"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "C", "B", "D"]
     assert remote_subjects(remote, base) == ["A", "C"]
 
 
@@ -425,10 +409,7 @@ def test_i_reorders_approved_first_and_keeps_approvals(
 def test_approved_first_never_shortens_the_prefix(gr, mask: int) -> None:
     """Moving approved units forward never loses an approved prefix entry."""
     subjects = ["A", "B", "C", "D"]
-    units = [
-        gr.RebaseUnit([f"pick {i} # {subject}\n"], [str(i)], subject)
-        for i, subject in enumerate(subjects)
-    ]
+    units = [gr.RebaseUnit([f"pick {i} # {subject}\n"], [str(i)], subject) for i, subject in enumerate(subjects)]
     approved = {str(i) for i in range(len(subjects)) if mask & (1 << i)}
 
     def prefix(ordered):
@@ -457,9 +438,7 @@ def test_i_auto_aborts_when_the_reorder_conflicts(
     assert review(gr, monkeypatch, "]\ny\ni\nq\n") == 0
 
     assert not git_repo.has_rebase_state()
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "B", "C"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "B", "C"]
     assert remote_head(remote) == base
 
 
@@ -489,9 +468,7 @@ def test_dry_run_prints_the_push_without_pushing(
     assert "git push" in capsys.readouterr().out
 
 
-def test_i_autosquashes_fixups(
-    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_i_autosquashes_fixups(gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """i still folds fixup commits and returns to the review."""
     _, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("file.txt", "one\n", "change the file")
@@ -506,9 +483,7 @@ def test_i_autosquashes_fixups(
     assert git_repo.output("log", "-1", "--format=%s") == "change the file"
 
 
-def test_e_edits_the_whole_commit(
-    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_e_edits_the_whole_commit(gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """e edits the displayed commit with git edit."""
     pushed_base(git_repo, tmp_path)
     sha = git_repo.commit_file("file.txt", "one\n", "change the file")
@@ -688,9 +663,7 @@ def test_ai_assistant_rebases_an_older_target_programmatically(
 
     assert review(gr, monkeypatch, "o\nq\n") == 0
 
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["target", "later"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["target", "later"]
     assert git_repo.file("file.txt").read_text() == "after\n"
     assert git_repo.file("later.txt").read_text() == "later\n"
 
@@ -729,9 +702,7 @@ def test_A_amends_the_displayed_commit_into_its_parent(
 
     assert review(gr, monkeypatch, "]\nA\nq\n") == 0
 
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A"]
     assert git_repo.file("a.txt").read_text() == "a\n"
     assert git_repo.file("b.txt").read_text() == "b\n"
     git_repo.assert_no_transient_state()
@@ -748,9 +719,7 @@ def test_A_replays_the_later_commits_onto_the_amended_parent(
 
     assert review(gr, monkeypatch, "]\nA\nq\n") == 0
 
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "C"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "C"]
     # The amended parent has the tree of the commit that was folded into it.
     assert git_repo.output("diff", "--stat", second, "HEAD^") == ""
     assert git_repo.file("c.txt").read_text() == "c\n"
@@ -770,9 +739,7 @@ def test_A_refuses_the_oldest_commit(
 
     assert review(gr, monkeypatch, "A\nq\n") == 0
 
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", f"{base}..HEAD"
-    ).splitlines() == ["A", "B"]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "B"]
     assert "no parent" in capsys.readouterr().out.lower()
 
 
@@ -1082,9 +1049,7 @@ def test_pushing_forgets_the_saved_approvals(
     assert not gr.approvals_path(git_repo.path).exists()
 
 
-def test_dry_run_keeps_no_approvals(
-    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_dry_run_keeps_no_approvals(gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A dry run must not leave a queue that changes a later real run."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")

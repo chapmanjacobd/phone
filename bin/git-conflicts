@@ -121,11 +121,7 @@ def parse_conflicts(lines):
         ours = []
         base = None
         theirs = []
-        while (
-            j < n
-            and not base_re.match(bare(lines[j]))
-            and not sep_re.match(bare(lines[j]))
-        ):
+        while j < n and not base_re.match(bare(lines[j])) and not sep_re.match(bare(lines[j])):
             ours.append(lines[j])
             j += 1
         if j < n and base_re.match(bare(lines[j])):
@@ -156,37 +152,6 @@ def blank_only(lines):
     return all(not bare(line).strip() for line in lines)
 
 
-def suggestion(conf):
-    """git-mediate's trivial cases: name the side that is a no-op, else merge."""
-    if not conf.ours and not conf.theirs:
-        return "n", "both sides removed the lines"
-    if blank_only(conf.ours) and blank_only(conf.theirs):
-        return "n", "both sides only leave empty lines"
-    if conf.ours == conf.theirs:
-        return "o", "both sides are identical"
-    if conf.base is not None:
-        if conf.ours == conf.base:
-            return "t", "only theirs changed"
-        if conf.theirs == conf.base:
-            return "o", "only ours changed"
-        if merge_error(conf) is None:
-            if overlapping_deletions(conf.base, conf.ours, conf.theirs):
-                return "m", "both sides delete overlapping lines"
-            return "m", "both sides changed different lines"
-    if not conf.base and conf.ours and conf.theirs:
-        if (
-            len(conf.ours) < len(conf.theirs)
-            and conf.theirs[: len(conf.ours)] == conf.ours
-        ):
-            return "t", "theirs only adds lines to ours"
-        if (
-            len(conf.theirs) < len(conf.ours)
-            and conf.ours[: len(conf.theirs)] == conf.theirs
-        ):
-            return "o", "ours only adds lines to theirs"
-    return None, ""
-
-
 class MergeConflict(Exception):
     """Both sides rewrote the same base lines, so neither change can be applied."""
 
@@ -194,22 +159,14 @@ class MergeConflict(Exception):
 def edit_script(base, side):
     """Return the (start, end, replacement) edits that turn *base* into *side*."""
     matcher = difflib.SequenceMatcher(None, base, side, autojunk=False)
-    return [
-        (i1, i2, list(side[j1:j2]))
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
-        if tag != "equal"
-    ]
+    return [(i1, i2, list(side[j1:j2])) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
 
 
 def overlapping_deletions(base, ours, theirs):
     """Return whether both sides delete lines from a common base range."""
     left = edit_script(base, ours)
     right = edit_script(base, theirs)
-    return any(
-        not a[2] and not b[2] and a[0] < b[1] and b[0] < a[1]
-        for a in left
-        for b in right
-    )
+    return any(not a[2] and not b[2] and a[0] < b[1] and b[0] < a[1] for a in left for b in right)
 
 
 def combine_edits(ours, theirs):
@@ -254,9 +211,7 @@ def combine_edits(ours, theirs):
                     j += 1
                 else:
                     break
-            if (i < len(ours) and ours[i][0] < end) or (
-                j < len(theirs) and theirs[j][0] < end
-            ):
+            if (i < len(ours) and ours[i][0] < end) or (j < len(theirs) and theirs[j][0] < end):
                 raise MergeConflict("both sides changed the same lines")
             merged.append((start, end, []))
         else:
@@ -308,6 +263,31 @@ def merge_error(conf):
     return None
 
 
+def suggestion(conf):
+    """git-mediate's trivial cases: name the side that is a no-op, else merge."""
+    if not conf.ours and not conf.theirs:
+        return "n", "both sides removed the lines"
+    if blank_only(conf.ours) and blank_only(conf.theirs):
+        return "n", "both sides only leave empty lines"
+    if conf.ours == conf.theirs:
+        return "o", "both sides are identical"
+    if conf.base is not None:
+        if conf.ours == conf.base:
+            return "t", "only theirs changed"
+        if conf.theirs == conf.base:
+            return "o", "only ours changed"
+        if merge_error(conf) is None:
+            if overlapping_deletions(conf.base, conf.ours, conf.theirs):
+                return "m", "both sides delete overlapping lines"
+            return "m", "both sides changed different lines"
+    if not conf.base and conf.ours and conf.theirs:
+        if len(conf.ours) < len(conf.theirs) and conf.theirs[: len(conf.ours)] == conf.ours:
+            return "t", "theirs only adds lines to ours"
+        if len(conf.theirs) < len(conf.ours) and conf.ours[: len(conf.theirs)] == conf.theirs:
+            return "o", "ours only adds lines to theirs"
+    return None, ""
+
+
 def merge_status(conf, style):
     """Say in the header whether `m` can merge this conflict."""
     if conf.base is None:
@@ -331,11 +311,6 @@ def merge_refusal(conf, error):
 class Style:
     def __init__(self, enabled):
         self.enabled = enabled
-
-    def __call__(self, code, text):
-        if not self.enabled:
-            return text
-        return f"\033[{code}m{text}\033[0m"
 
     def ours(self, t):
         return self("36", t)
@@ -370,109 +345,14 @@ class Style:
     def hunk(self, t):
         return self("36", t)
 
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
 
 def width():
     return shutil.get_terminal_size((80, 24)).columns
-
-
-def show(conf, display_path, index, total, full, diff_view, style):
-    w = min(width(), 100)
-    print(style.dim("─" * w))
-    first = conf.start + 1
-    last = conf.end + 1
-    print(
-        f"{style.bold(f'conflict {index}/{total}')}  "
-        f"{display_path}:{first}-{last}"
-        f"  {style.dim(f'{last - first + 1} lines')}"
-    )
-
-    def labelled(side):
-        label = display_label(conf, side)
-        return f" ({label})" if label and label.lower() != side else ""
-
-    ours_label = labelled("ours")
-    theirs_label = labelled("theirs")
-    base_label = labelled("base")
-    parts = [
-        style.ours(f"ours{ours_label}: {len(conf.ours)}"),
-        style.theirs(f"theirs{theirs_label}: {len(conf.theirs)}"),
-    ]
-    if conf.base is not None:
-        parts.insert(1, style.base(f"base{base_label}: {len(conf.base)}"))
-    print("  ".join(parts) + "  " + merge_status(conf, style))
-
-    if diff_view:
-        print()
-        show_diffs(conf, style, full, display_path)
-        return
-
-    # Fold identical context. An empty side (common with stash/diff3 bases)
-    # does not take part in the comparison.
-    bodies = [b for b in (conf.ours, conf.base, conf.theirs) if b]
-    pre = suf = 0
-    if len(bodies) >= 2:
-        while (
-            all(len(b) > pre for b in bodies)
-            and len({bare(b[pre]) for b in bodies}) == 1
-        ):
-            pre += 1
-        while (
-            all(len(b) > pre + suf for b in bodies)
-            and len({bare(b[-1 - suf]) for b in bodies}) == 1
-        ):
-            suf += 1
-    hidden = 0 if full else pre + suf
-    if hidden:
-        print(style.dim(f"… {hidden} line(s) identical in every version (v to show)"))
-
-    def body(lines, style_fn):
-        shown = (
-            lines
-            if not hidden
-            else lines[pre : len(lines) - suf if suf else len(lines)]
-        )
-        for line in shown:
-            print(style_fn("│ ") + bare(line))
-
-    print(style.marker(f"<<<<<<< ours{ours_label}"))
-    body(conf.ours, style.ours)
-    if conf.base is not None:
-        print(style.marker(f"||||||| base{base_label}"))
-        body(conf.base, style.base)
-    print(style.marker("======="))
-    body(conf.theirs, style.theirs)
-    print(style.marker(f">>>>>>> theirs{theirs_label}"))
-
-
-RESULT_LABELS = {
-    "o": "ours",
-    "t": "theirs",
-    "b": "both (ours then theirs)",
-    "B": "both (theirs then ours)",
-    "m": "merged changes",
-    "n": "neither (remove the lines)",
-    "a": "base",
-}
-
-
-def show_result(conf, key, style):
-    """Preview the hunk that *key* would leave behind."""
-    try:
-        result = resolution(conf, key)
-    except MergeConflict as exc:
-        print()
-        print(style.bold(merge_refusal(conf, exc)))
-        return
-    print()
-    print(
-        f"{style.bold('result')} — take {style.bold(RESULT_LABELS[key])} "
-        f"{style.dim(f'({key})')}: {len(result)} line(s)"
-    )
-    if not result:
-        print(style.dim("  (the conflict disappears)"))
-        return
-    for line in result:
-        print(style.add("+ ") + bare(line))
 
 
 INTRA_TOKEN = re.compile(r"\w+|\s+|[^\w\s]")
@@ -515,9 +395,7 @@ def inline_segments(old, new):
 
 def render_segments(parts, plain, changed):
     """Render (text, changed) pairs with the matching style function."""
-    return "".join(
-        (changed if is_changed else plain)(text) for text, is_changed in parts
-    )
+    return "".join((changed if is_changed else plain)(text) for text, is_changed in parts)
 
 
 FAKE_ANCESTOR_LABEL = "constructed fake ancestor"
@@ -622,14 +500,8 @@ def show_diff(from_name, old_lines, to_name, new_lines, style, full, path=""):
                 new = added[k] if k < len(added) else None
                 if old is not None and new is not None:
                     old_parts, new_parts = inline_segments(old, new)
-                    print(
-                        style.delete("- ")
-                        + render_segments(old_parts, style.delete, style.delete_hl)
-                    )
-                    print(
-                        style.add("+ ")
-                        + render_segments(new_parts, style.add, style.add_hl)
-                    )
+                    print(style.delete("- ") + render_segments(old_parts, style.delete, style.delete_hl))
+                    print(style.add("+ ") + render_segments(new_parts, style.add, style.add_hl))
                 elif old is not None:
                     print(style.delete("- " + old))
                 elif new is not None:
@@ -676,6 +548,96 @@ def show_diffs(conf, style, full=False, path=""):
             full,
             path,
         )
+
+
+def show(conf, display_path, index, total, full, diff_view, style):
+    w = min(width(), 100)
+    print(style.dim("─" * w))
+    first = conf.start + 1
+    last = conf.end + 1
+    print(
+        f"{style.bold(f'conflict {index}/{total}')}  "
+        f"{display_path}:{first}-{last}"
+        f"  {style.dim(f'{last - first + 1} lines')}"
+    )
+
+    def labelled(side):
+        label = display_label(conf, side)
+        return f" ({label})" if label and label.lower() != side else ""
+
+    ours_label = labelled("ours")
+    theirs_label = labelled("theirs")
+    base_label = labelled("base")
+    parts = [
+        style.ours(f"ours{ours_label}: {len(conf.ours)}"),
+        style.theirs(f"theirs{theirs_label}: {len(conf.theirs)}"),
+    ]
+    if conf.base is not None:
+        parts.insert(1, style.base(f"base{base_label}: {len(conf.base)}"))
+    print("  ".join(parts) + "  " + merge_status(conf, style))
+
+    if diff_view:
+        print()
+        show_diffs(conf, style, full, display_path)
+        return
+
+    # Fold identical context. An empty side (common with stash/diff3 bases)
+    # does not take part in the comparison.
+    bodies = [b for b in (conf.ours, conf.base, conf.theirs) if b]
+    pre = suf = 0
+    if len(bodies) >= 2:
+        while all(len(b) > pre for b in bodies) and len({bare(b[pre]) for b in bodies}) == 1:
+            pre += 1
+        while all(len(b) > pre + suf for b in bodies) and len({bare(b[-1 - suf]) for b in bodies}) == 1:
+            suf += 1
+    hidden = 0 if full else pre + suf
+    if hidden:
+        print(style.dim(f"… {hidden} line(s) identical in every version (v to show)"))
+
+    def body(lines, style_fn):
+        shown = lines if not hidden else lines[pre : len(lines) - suf if suf else len(lines)]
+        for line in shown:
+            print(style_fn("│ ") + bare(line))
+
+    print(style.marker(f"<<<<<<< ours{ours_label}"))
+    body(conf.ours, style.ours)
+    if conf.base is not None:
+        print(style.marker(f"||||||| base{base_label}"))
+        body(conf.base, style.base)
+    print(style.marker("======="))
+    body(conf.theirs, style.theirs)
+    print(style.marker(f">>>>>>> theirs{theirs_label}"))
+
+
+RESULT_LABELS = {
+    "o": "ours",
+    "t": "theirs",
+    "b": "both (ours then theirs)",
+    "B": "both (theirs then ours)",
+    "m": "merged changes",
+    "n": "neither (remove the lines)",
+    "a": "base",
+}
+
+
+def show_result(conf, key, style):
+    """Preview the hunk that *key* would leave behind."""
+    try:
+        result = resolution(conf, key)
+    except MergeConflict as exc:
+        print()
+        print(style.bold(merge_refusal(conf, exc)))
+        return
+    print()
+    print(
+        f"{style.bold('result')} — take {style.bold(RESULT_LABELS[key])} "
+        f"{style.dim(f'({key})')}: {len(result)} line(s)"
+    )
+    if not result:
+        print(style.dim("  (the conflict disappears)"))
+        return
+    for line in result:
+        print(style.add("+ ") + bare(line))
 
 
 # ---------------------------------------------------------------------- git io
@@ -812,9 +774,7 @@ def edit_file(path, line_no):
 
 def key_legend(previewing=False):
     """Return the key legend, naming what Enter does in the current state."""
-    enter = (
-        "Enter confirms selection" if previewing else "Enter previews the suggestion"
-    )
+    enter = "Enter confirms selection" if previewing else "Enter previews the suggestion"
     return (
         " [o]urs   [t]heirs   [b]oth   [B]oth-reversed"
         "   [m]erge   [n]either   [a] base\n"
@@ -947,12 +907,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                 else:
                     preview = opts.last_action
             else:
-                print(
-                    style.dim(
-                        "no suggested side and no previous choice:"
-                        " pick o/t/b/B/m/n/a or e to edit"
-                    )
-                )
+                print(style.dim("no suggested side and no previous choice:" " pick o/t/b/B/m/n/a or e to edit"))
                 redraw = False
             continue
 
@@ -981,12 +936,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
                 lines, cursor = undo.pop()
                 opts.last_action = previous_last_action
                 write_text(abs_path, "".join(lines))
-                print(
-                    style.delete(
-                        f"editor exited with status {editor_status};"
-                        " preview discarded"
-                    )
-                )
+                print(style.delete(f"editor exited with status {editor_status};" " preview discarded"))
                 redraw = False
                 continue
             new_text = read_text(abs_path)
@@ -1041,10 +991,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
             print(f"{style.bold(display)}: resolved and staged{head_note(root, rel)}")
             return resolved, False, 0, True
         return resolved, False, 0, False
-    print(
-        f"{style.bold(display)}: resolved"
-        f"{' (not staged)' if not opts.stage else ''}{head_note(root, rel)}"
-    )
+    print(f"{style.bold(display)}: resolved" f"{' (not staged)' if not opts.stage else ''}{head_note(root, rel)}")
     return resolved, False, 0, False
 
 
@@ -1055,12 +1002,8 @@ def main(argv):
         epilog=KEYS,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "paths", nargs="*", help="files to resolve (default: all unmerged)"
-    )
-    parser.add_argument(
-        "--no-stage", action="store_true", help="do not git add resolved files"
-    )
+    parser.add_argument("paths", nargs="*", help="files to resolve (default: all unmerged)")
+    parser.add_argument("--no-stage", action="store_true", help="do not git add resolved files")
     parser.add_argument(
         "--diff",
         action="store_true",
@@ -1090,9 +1033,7 @@ def main(argv):
             print("No unmerged files.")
             return 0
 
-    style = Style(
-        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-    )
+    style = Style(not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
     settings = Options(not opts.no_stage, opts.full, not opts.raw)
 
     resolved = staged = skipped = 0
@@ -1110,9 +1051,7 @@ def main(argv):
             print(f"{display}: binary file, use 'git mergetool' instead")
             skipped += 1
             continue
-        got, quit_now, left, did_stage = resolve_file(
-            root, abs_path, rel, display, settings, style
-        )
+        got, quit_now, left, did_stage = resolve_file(root, abs_path, rel, display, settings, style)
         resolved += got
         skipped += left
         staged += int(did_stage)
@@ -1120,10 +1059,7 @@ def main(argv):
             break
 
     if resolved or skipped:
-        print(
-            f"\n{resolved} conflict(s) resolved, "
-            f"{staged} file(s) staged, {skipped} conflict(s) left"
-        )
+        print(f"\n{resolved} conflict(s) resolved, " f"{staged} file(s) staged, {skipped} conflict(s) left")
     return 1 if skipped else 0
 
 

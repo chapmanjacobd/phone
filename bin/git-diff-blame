@@ -9,7 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 HUNK_RE = re.compile(
     r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? "
     r"\+(?P<new_start>\d+)(?:,(?P<new_count>\d+))? @@"

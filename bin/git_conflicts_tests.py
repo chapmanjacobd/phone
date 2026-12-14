@@ -122,13 +122,7 @@ def test_parse_two_way_conflict() -> None:
 def test_parse_diff3_conflict_with_base() -> None:
     """A diff3 conflict keeps the base section."""
     conflicts = parse(
-        "<<<<<<< ours\n"
-        "ours\n"
-        "||||||| base label\n"
-        "base\n"
-        "=======\n"
-        "theirs\n"
-        ">>>>>>> theirs\n"
+        "<<<<<<< ours\n" "ours\n" "||||||| base label\n" "base\n" "=======\n" "theirs\n" ">>>>>>> theirs\n"
     )
     assert len(conflicts) == 1
     conflict = conflicts[0]
@@ -169,13 +163,7 @@ def test_parse_multiple_conflicts() -> None:
 def test_parse_wide_markers_and_labels() -> None:
     """Markers wider than seven characters keep their width and labels."""
     conflicts = parse(
-        "<<<<<<<<< left side\n"
-        "a\n"
-        "||||||||| common ancestor\n"
-        "b\n"
-        "=========\n"
-        "c\n"
-        ">>>>>>>>> right side\n"
+        "<<<<<<<<< left side\n" "a\n" "||||||||| common ancestor\n" "b\n" "=========\n" "c\n" ">>>>>>>>> right side\n"
     )
     assert len(conflicts) == 1
     conflict = conflicts[0]
@@ -290,9 +278,7 @@ def test_suggestion_covers_trivial_cases(ours, theirs, base, expected) -> None:
         (["x\n"], ["y\n"], ["base\n"], (None, "")),
     ],
 )
-def test_suggestion_merges_when_both_sides_changed_different_lines(
-    ours, theirs, base, expected
-) -> None:
+def test_suggestion_merges_when_both_sides_changed_different_lines(ours, theirs, base, expected) -> None:
     """A deletion on one side and an addition on the other are merged, not sided."""
     assert gc.suggestion(make_conflict(ours, theirs, base)) == expected
 
@@ -369,9 +355,7 @@ def test_merge_applies_a_deletion_and_an_insertion_independently() -> None:
         (["a\n", "b\n"], [], ["a\n", "b\n"], []),
     ],
 )
-def test_merge_combines_edits_that_touch_different_lines(
-    ours, theirs, base, expected
-) -> None:
+def test_merge_combines_edits_that_touch_different_lines(ours, theirs, base, expected) -> None:
     """Non-overlapping changes from both sides are both kept."""
     assert gc.resolution(make_conflict(ours, theirs, base), "m") == expected
 
@@ -476,9 +460,7 @@ def test_resolution_changing_head_has_no_note(
     assert "matches HEAD" not in capsys.readouterr().out
 
 
-def resolve_path(
-    tmp_path: Path, text: str, keys: list[str], monkeypatch: pytest.MonkeyPatch
-):
+def resolve_path(tmp_path: Path, text: str, keys: list[str], monkeypatch: pytest.MonkeyPatch):
     """Run resolve_file on a scratch file and return its result and the file."""
     path = tmp_path / "conflict.txt"
     path.write_text(text)
@@ -508,9 +490,7 @@ def test_action_key_only_previews_until_enter_confirms(
     assert "result — take theirs (t): 1 line(s)" in capsys.readouterr().out
 
 
-def test_preview_can_change_before_confirming(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preview_can_change_before_confirming(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the side previewed when Enter is pressed gets written."""
     repo = git_repo
     conflicted_repo(repo)
@@ -521,9 +501,7 @@ def test_preview_can_change_before_confirming(
     assert repo.file("conflict.txt").read_text() == "main\n"
 
 
-def test_preview_prompt_keeps_the_full_legend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preview_prompt_keeps_the_full_legend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A preview keeps the merge key and the other actions in the legend."""
     text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
     path = tmp_path / "conflict.txt"
@@ -545,9 +523,7 @@ def test_preview_prompt_keeps_the_full_legend(
     assert "[m]erge" in prompts[1]
 
 
-def test_notice_is_followed_by_a_bare_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_notice_is_followed_by_a_bare_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A notice re-asks immediately, without adding a blank line first."""
     text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
     path = tmp_path / "conflict.txt"
@@ -706,9 +682,7 @@ def test_delta_renders_the_diff_when_available(
     assert "+new" in out
 
 
-def test_builtin_diff_is_the_fallback(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_builtin_diff_is_the_fallback(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Without delta, the built-in renderer still colors the diff."""
     monkeypatch.setattr(gc.shutil, "which", lambda name: None)
 
@@ -737,9 +711,7 @@ def test_failed_delta_falls_back_to_the_builtin_renderer(
     assert "\033[32m+ " in out
 
 
-def test_undo_cancels_a_preview_without_undoing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_undo_cancels_a_preview_without_undoing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first u after a preview only clears it; the earlier choice stays."""
     text = (
         "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
@@ -747,17 +719,13 @@ def test_undo_cancels_a_preview_without_undoing(
         "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
     )
 
-    (_, _, left, _), path = resolve_path(
-        tmp_path, text, ["o", "", "t", "u", "o", ""], monkeypatch
-    )
+    (_, _, left, _), path = resolve_path(tmp_path, text, ["o", "", "t", "u", "o", ""], monkeypatch)
 
     assert left == 0
     assert path.read_text() == "one\nmiddle\nthree\n"
 
 
-def test_edit_opens_the_previewed_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_edit_opens_the_previewed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """e applies the preview before handing the file to the editor."""
     text = "<<<<<<< ours\nmain\n=======\nside\n>>>>>>> theirs\n"
     seen = {}
@@ -789,9 +757,7 @@ def test_no_prompt_after_the_last_resolution(
     assert "resolution(s) applied" not in capsys.readouterr().out
 
 
-def test_recommended_suggestion_needs_enter_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_recommended_suggestion_needs_enter_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first Enter previews the suggested side and the second writes it."""
     text = "<<<<<<< ours\nline\n=======\nline\nextra\n>>>>>>> theirs\n"
 
@@ -799,16 +765,12 @@ def test_recommended_suggestion_needs_enter_twice(
     assert (resolved, left) == (0, 1)
     assert "<<<<<<<" in path.read_text()
 
-    (resolved, _, left, _), path = resolve_path(
-        tmp_path, text, ["", "", "q"], monkeypatch
-    )
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["", "", "q"], monkeypatch)
     assert (resolved, left) == (1, 0)
     assert path.read_text() == "line\nextra\n"
 
 
-def test_enter_reuses_the_previous_choice_without_a_suggestion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_enter_reuses_the_previous_choice_without_a_suggestion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With nothing suggested, the first Enter previews the previous side."""
     text = (
         "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
@@ -816,9 +778,7 @@ def test_enter_reuses_the_previous_choice_without_a_suggestion(
         "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
     )
 
-    (resolved, _, left, _), path = resolve_path(
-        tmp_path, text, ["o", "", "", "", "q"], monkeypatch
-    )
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["o", "", "", "", "q"], monkeypatch)
 
     assert (resolved, left) == (2, 0)
     assert path.read_text() == "one\nmiddle\nthree\n"
@@ -830,17 +790,13 @@ def test_enter_without_a_suggestion_or_previous_choice_asks_for_a_side(
     """A bare first Enter cannot preview anything and re-prompts."""
     text = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
 
-    (resolved, _, left, _), path = resolve_path(
-        tmp_path, text, ["", "o", "", "q"], monkeypatch
-    )
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["", "o", "", "q"], monkeypatch)
 
     assert (resolved, left) == (1, 0)
     assert path.read_text() == "one\n"
 
 
-def test_no_stage_leaves_the_resolution_unstaged(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_stage_leaves_the_resolution_unstaged(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """--no-stage writes the chosen side but leaves the path unmerged."""
     repo = git_repo
     conflicted_repo(repo)
@@ -867,9 +823,7 @@ def test_skip_leaves_the_conflict_in_place(
     assert "left" in capsys.readouterr().out
 
 
-def test_quit_leaves_the_conflict_in_place(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_quit_leaves_the_conflict_in_place(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Quitting stops without changing the file."""
     repo = git_repo
     conflicted_repo(repo)
@@ -881,9 +835,7 @@ def test_quit_leaves_the_conflict_in_place(
     assert unmerged(repo, "conflict.txt")
 
 
-def test_undo_restores_the_previous_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_undo_restores_the_previous_conflict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo restores the last resolution, and the conflict can be resolved again."""
     text = (
         "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n"
@@ -891,9 +843,7 @@ def test_undo_restores_the_previous_conflict(
         "<<<<<<< ours\nthree\n=======\nfour\n>>>>>>> theirs\n"
     )
 
-    (_, _, left, _), path = resolve_path(
-        tmp_path, text, ["o", "", "u", "t", "", "t", ""], monkeypatch
-    )
+    (_, _, left, _), path = resolve_path(tmp_path, text, ["o", "", "u", "t", "", "t", ""], monkeypatch)
 
     assert left == 0
     assert path.read_text() == "two\nmiddle\nfour\n"
@@ -916,9 +866,7 @@ def test_m_key_writes_the_merged_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """m keeps the additions of the side that did not delete the lines."""
-    text = (
-        "<<<<<<< ours\n||||||| base\none\ntwo\n=======\nnew\none\ntwo\n>>>>>>> theirs\n"
-    )
+    text = "<<<<<<< ours\n||||||| base\none\ntwo\n=======\nnew\none\ntwo\n>>>>>>> theirs\n"
 
     (resolved, _, left, _), path = resolve_path(tmp_path, text, ["m", ""], monkeypatch)
 
@@ -933,9 +881,7 @@ def test_m_key_explains_overlapping_changes(
     """m declines instead of guessing when both sides rewrote the same line."""
     text = "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
 
-    (resolved, _, left, _), path = resolve_path(
-        tmp_path, text, ["m", "o", "", "q"], monkeypatch
-    )
+    (resolved, _, left, _), path = resolve_path(tmp_path, text, ["m", "o", "", "q"], monkeypatch)
 
     assert (resolved, left) == (1, 0)
     assert path.read_text() == "ours\n"
@@ -948,9 +894,7 @@ def test_failed_merge_clears_the_preview(
     """After m refuses, Enter cannot silently confirm the earlier preview."""
     text = "<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
 
-    (_, _, left, _), path = resolve_path(
-        tmp_path, text, ["b", "m", "", "q"], monkeypatch
-    )
+    (_, _, left, _), path = resolve_path(tmp_path, text, ["b", "m", "", "q"], monkeypatch)
     out = capsys.readouterr().out
 
     assert left == 1
@@ -960,9 +904,7 @@ def test_failed_merge_clears_the_preview(
     assert "preview cleared" in out
 
 
-def test_m_resolves_a_modify_delete_conflict(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_m_resolves_a_modify_delete_conflict(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """The tmux case end to end: ours deletes the block, theirs adds to it."""
     repo = git_repo
     conflicted_repo(repo, base="a\nb\n", main="", side="new\na\nb\n", style="diff3")
@@ -974,9 +916,7 @@ def test_m_resolves_a_modify_delete_conflict(
     assert not unmerged(repo, "conflict.txt")
 
 
-def test_m_reads_a_two_way_base_from_the_index(
-    git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_m_reads_a_two_way_base_from_the_index(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """m works when the file has no base section, using index stage 1."""
     repo = git_repo
     conflicted_repo(repo, base="a\nb\n", main="", side="new\na\nb\n")
@@ -1030,9 +970,7 @@ def test_binary_conflict_is_reported_and_skipped(
     assert unmerged(repo, "data.bin")
 
 
-def test_markerless_unmerged_file_is_not_staged(
-    git_repo, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_markerless_unmerged_file_is_not_staged(git_repo, capsys: pytest.CaptureFixture[str]) -> None:
     """A modify/delete conflict needs an explicit resolution outside this tool."""
     repo = git_repo
     repo.commit_file("conflict.txt", "base\n", "base")
@@ -1050,9 +988,7 @@ def test_markerless_unmerged_file_is_not_staged(
     assert "no conflict markers" in capsys.readouterr().out
 
 
-def test_explicit_path_must_stay_inside_the_worktree(
-    git_repo, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_explicit_path_must_stay_inside_the_worktree(git_repo, capsys: pytest.CaptureFixture[str]) -> None:
     """Explicit paths outside the worktree and symlinks are rejected."""
     repo = git_repo
     outside = repo.path.parent / "outside-conflict.txt"
@@ -1071,9 +1007,7 @@ def test_explicit_path_must_stay_inside_the_worktree(
     assert capsys.readouterr().out == ""
 
 
-def test_failed_editor_restores_the_preview(
-    git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
-) -> None:
+def test_failed_editor_restores_the_preview(git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
     """A failed editor must not silently accept the preview it was given."""
     repo = git_repo
     conflicted_repo(repo)

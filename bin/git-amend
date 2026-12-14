@@ -40,9 +40,7 @@ ABSORB_PATH = Path(__file__).resolve().with_name("git-absorb")
 
 def load_absorb() -> ModuleType:
     """Load the sibling git-absorb script as a module."""
-    loader = importlib.machinery.SourceFileLoader(
-        "_git_absorb_for_amend", str(ABSORB_PATH)
-    )
+    loader = importlib.machinery.SourceFileLoader("_git_absorb_for_amend", str(ABSORB_PATH))
     spec = importlib.util.spec_from_loader(loader.name, cast(Any, loader))
     if spec is None:
         raise RuntimeError(f"cannot load {ABSORB_PATH}")

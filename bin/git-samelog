@@ -13,6 +13,7 @@ rebased or cherry-picked commits count as the same content. Otherwise it shows
 the lines added and removed against the target, e.g. +12/-3.
 AHEAD/BEHIND counts commits unique to the entry (+) or to the target (-).
 """
+
 from __future__ import annotations
 
 import os
@@ -126,7 +127,7 @@ def parse_args(argv: list[str]) -> tuple[int, str, bool, str, int | None, list[s
             sys.stdout.write(USAGE)
             raise SystemExit(0)
         elif arg == "--":
-            targets.extend(argv[i + 1:])
+            targets.extend(argv[i + 1 :])
             break
         elif arg.startswith("-"):
             die(f"unknown option '{arg}'")
@@ -165,11 +166,7 @@ def use_color(color: str) -> bool:
         return False
     if color != "auto":
         die(f"invalid color mode '{color}' (want auto, always, or never)")
-    return bool(
-        sys.stdout.isatty()
-        and not os.environ.get("NO_COLOR")
-        and os.environ.get("TERM") != "dumb"
-    )
+    return bool(sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb")
 
 
 def default_workers() -> int:
@@ -205,8 +202,7 @@ class Entry:
     line: str
 
 
-def show(limit: int, reflog_ref: str, header: bool, color: str,
-         workers: int | None, targets: list[str]) -> int:
+def show(limit: int, reflog_ref: str, header: bool, color: str, workers: int | None, targets: list[str]) -> int:
     if len(targets) > 1:
         die("expected at most one target commit")
     target = targets[0] if targets else "HEAD"

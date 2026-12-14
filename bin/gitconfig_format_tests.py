@@ -9,9 +9,7 @@ from hypothesis import strategies as st
 SECTION = st.from_regex(r"[A-Za-z][A-Za-z0-9-]{0,8}", fullmatch=True)
 SUBSECTION = st.from_regex(r"[A-Za-z0-9 ._-]{0,10}", fullmatch=True)
 KEY = st.from_regex(r"[A-Za-z][A-Za-z0-9-]{0,8}", fullmatch=True)
-PLAIN_TEXT = st.text(
-    alphabet=st.characters(categories=("L", "N", "P", "S", "Zs")), max_size=12
-)
+PLAIN_TEXT = st.text(alphabet=st.characters(categories=("L", "N", "P", "S", "Zs")), max_size=12)
 HEADER = st.one_of(
     SECTION.map(lambda name: f"[{name}]"),
     st.builds(lambda name, sub: f'[{name} "{sub}"]', SECTION, SUBSECTION),
@@ -127,9 +125,7 @@ def test_main_check_leaves_already_formatted_file_alone(gitconfig, tmp_path, cap
     assert path.read_text() == "[core]\n\tkey = value\n"
 
 
-def test_main_formats_representation_without_changing_semantics(
-    gitconfig, tmp_path, capsys
-):
+def test_main_formats_representation_without_changing_semantics(gitconfig, tmp_path, capsys):
     path = tmp_path / "config"
     path.write_text("[Core]\nKey=Value\n")
     before = gitconfig.semantic_dump(path)
