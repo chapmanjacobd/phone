@@ -3,6 +3,10 @@
 # This file replaces the built-in defaults when present.
 # Blank lines and comments are ignored. Override path with GIT_REVIEW_IGNORE.
 
+# Data
+*.json
+*.jsonl
+
 # Graphics and media
 *.svg
 *.svgz
