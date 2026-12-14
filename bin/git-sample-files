@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Print random tracked text files that have not been sampled before.
+
+Each sampled path is recorded in the repository's git directory, so later runs
+pick different files until the repository is exhausted. Media, graphics,
+binary, lock, snapshot, and minified files are skipped by default.
+
+    git sample-files                   # up to 10 unseen files
+    git sample-files --count 5         # up to 5 unseen files
+    git sample-files --count 100 --exclude '*.md'
+    git sample-files --dry-run         # print without recording
+    git sample-files --reset           # forget all recorded files
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import logging
+import os
+import random
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PROG = "git sample-files"
+LOG = logging.getLogger("git-sample-files")
+STATE_DIR = "git-sample-files"
+SEEN_FILE = "seen.json"
+REGULAR_MODES = frozenset({"100644", "100755"})
+BINARY_PROBE_BYTES = 8192
+
+EXCLUDED_EXTENSIONS = frozenset(
+    {
+        # Graphics and media
+        ".svg",
+        ".svgz",
+        ".png",
+        ".apng",
+        ".jpg",
+        ".jpeg",
+        ".jfif",
+        ".gif",
+        ".webp",
+        ".avif",
+        ".ico",
+        ".cur",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".psd",
+        ".xcf",
+        ".ai",
+        ".eps",
+        ".pdf",
+        ".ps",
+        ".heic",
+        ".heif",
+        ".mp3",
+        ".wav",
+        ".flac",
+        ".ogg",
+        ".opus",
+        ".m4a",
+        ".aac",
+        ".mp4",
+        ".m4v",
+        ".mov",
+        ".mkv",
+        ".webm",
+        ".avi",
+        ".wmv",
+        # Fonts
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        # Archives, binaries, and generated files
+        ".bin",
+        ".exe",
+        ".so",
+        ".dylib",
+        ".dll",
+        ".o",
+        ".a",
+        ".class",
+        ".jar",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".rar",
+        ".wasm",
+        ".lock",
+        ".map",
+        ".snap",
+    }
+)
+EXCLUDED_NAMES = frozenset(
+    {
+        "bun.lockb",
+        "cargo.lock",
+        "composer.lock",
+        "deno.lock",
+        "flake.lock",
+        "gemfile.lock",
+        "go.sum",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pipfile.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "yarn.lock",
+    }
+)
+EXCLUDED_GLOBS = ("*.min.js", "*.min.css")
+
+
+class SampleError(Exception):
+    """A problem that should end the command with a message, not a traceback."""
+
+
+def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run git in *cwd* and return the completed process."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+
+
+def repo_root() -> Path:
+    """Return the top of the current work tree."""
+    result = git(["rev-parse", "--show-toplevel"], Path.cwd())
+    if result.returncode != 0:
+        raise SampleError("not inside a git repository")
+    return Path(result.stdout.strip())
+
+
+def seen_path(root: Path) -> Path:
+    """Return the state file inside the repository's git directory."""
+    result = git(["rev-parse", "--absolute-git-dir"], root)
+    if result.returncode != 0:
+        raise SampleError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / STATE_DIR / SEEN_FILE
+
+
+def load_seen(path: Path) -> set[str]:
+    """Return the recorded sampled paths."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise SampleError(f"could not read {path}: {exc}") from exc
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, list) or not all(isinstance(item, str) for item in seen):
+        raise SampleError(f"invalid state in {path}")
+    return set(seen)
+
+
+def save_seen(path: Path, seen: set[str]) -> None:
+    """Atomically write the recorded sampled paths."""
+    if not seen:
+        path.unlink(missing_ok=True)
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"version": 1, "seen": sorted(seen)}) + "\n"
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".seen-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def is_excluded(path: str, extra_patterns: list[str]) -> bool:
+    """Return whether *path* matches the default or extra exclusions."""
+    name = path.rsplit("/", 1)[-1].lower()
+    if name in EXCLUDED_NAMES:
+        return True
+    if os.path.splitext(name)[1] in EXCLUDED_EXTENSIONS:
+        return True
+    lowered = path.lower()
+    patterns = (*EXCLUDED_GLOBS, *extra_patterns)
+    return any(fnmatch.fnmatchcase(lowered, pattern.lower()) for pattern in patterns)
+
+
+def is_binary_file(path: Path) -> bool:
+    """Return whether a file starts with bytes that look binary."""
+    try:
+        with path.open("rb") as handle:
+            prefix = handle.read(BINARY_PROBE_BYTES)
+    except OSError:
+        return True
+    return b"\0" in prefix
+
+
+def eligible_files(root: Path, extra_patterns: list[str]) -> list[str]:
+    """Return existing tracked regular text files not excluded by type."""
+    result = git(["ls-files", "--stage", "-z"], root)
+    if result.returncode != 0:
+        raise SampleError(result.stderr.strip() or "git ls-files failed")
+    paths = []
+    for record in result.stdout.split("\0"):
+        if not record:
+            continue
+        meta, separator, path = record.partition("\t")
+        if not separator:
+            continue
+        fields = meta.split()
+        if len(fields) != 3:
+            continue
+        mode, _oid, stage = fields
+        if stage != "0" or mode not in REGULAR_MODES:
+            continue
+        if is_excluded(path, extra_patterns):
+            continue
+        full = root / path
+        if full.is_symlink() or not full.is_file():
+            continue
+        if is_binary_file(full):
+            continue
+        paths.append(path)
+    paths.sort()
+    return paths
+
+
+def positive_int(value: str) -> int:
+    """Parse a positive integer command line argument."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid count: {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("count must be at least 1")
+    return number
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Print random tracked text files that have not been sampled before.",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="print files without recording them",
+    )
+    parser.add_argument(
+        "--count",
+        type=positive_int,
+        default=10,
+        metavar="N",
+        help="maximum number of files to print (default: 10)",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="skip paths matching an additional glob (repeatable)",
+    )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="forget all recorded files and exit",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="increase diagnostic output (repeatable)",
+    )
+    opts = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.WARNING if opts.verbose == 0 else logging.INFO,
+        format=f"{PROG}: %(message)s",
+    )
+
+    try:
+        root = repo_root()
+        state = seen_path(root)
+        LOG.debug("repository root: %s", root)
+        LOG.debug("state file: %s", state)
+
+        if opts.reset:
+            save_seen(state, set())
+            print(f"{PROG}: cleared sampled file history", file=sys.stderr)
+            return 0
+
+        eligible = eligible_files(root, opts.exclude)
+        if not eligible:
+            print(f"{PROG}: no eligible tracked files found", file=sys.stderr)
+            return 0
+
+        seen = load_seen(state)
+        unseen = [path for path in eligible if path not in seen]
+        LOG.info(
+            "eligible=%d sampled=%d unseen=%d",
+            len(eligible),
+            len(eligible) - len(unseen),
+            len(unseen),
+        )
+        if not unseen:
+            print(
+                f"{PROG}: no unsampled files remain "
+                f"(all {len(eligible)} eligible tracked files sampled)",
+                file=sys.stderr,
+            )
+            return 0
+
+        chosen = sorted(
+            random.SystemRandom().sample(unseen, k=min(opts.count, len(unseen)))
+        )
+        if not opts.dry_run:
+            save_seen(state, seen | set(chosen))
+        for path in chosen:
+            print(path)
+        return 0
+    except SampleError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
