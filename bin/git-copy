@@ -95,6 +95,7 @@
 
 from __future__ import annotations
 
+import argparse
 import atexit
 import io
 import json
@@ -107,89 +108,6 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from typing import NoReturn, cast
-
-USAGE = """\
-usage: git copy [options] <commit-or-range>... <destination> [-- <path>...]
-       git copy --fill=state [<rev>] <destination> [-- <path>...]
-
-Copy commits from the current repository into <destination>. The last
-argument before -- is the destination git repository; the earlier arguments
-are commits or ranges, applied in the order given. A bare commit copies only
-that commit and a range such as A..B copies the commits after A through B.
-
-Paths after -- are matched against the source repository, like git log --
-<path>. Only changes under them are copied, and a commit that touches none of
-them is skipped.
-
-Arguments:
-  -N               the last N non-merge commits of HEAD, e.g. -3
-
-Options:
-  -n, --dry-run    list the commits and files without copying them
-  -v, --verbose    show the files each commit changes in a dry run, and why a
-                   divergent file cannot be caught up while copying
-      --keep-empty keep commits whose changes are empty or already applied
-      --add=POLICY
-                   policy for added files. POLICY is include (default), ask,
-                   or skip. An addition has no pre-image, so there is no
-                   existing policy
-      --rename=POLICY
-                   policy for renames. ask applies a rename whose source the
-                   destination has without asking, existing does the same but
-                   skips renames whose source it lacks, and skip leaves all
-                   renames out
-      --modify=POLICY
-                   policy for modifications and type changes. ask prompts when
-                   the path is absent; existing applies them only to paths the
-                   destination has, and skip leaves them all out
-      --delete=include|skip
-                   whether to copy deletions (default: include). A deletion of
-                   an absent path is always a no-op
-      --catch-up=ask|include|skip
-                   when the destination has an older version of a path than
-                   the source commit needs: replay the source commits that
-                   would catch it up (default), ask before replaying them, or
-                   skip the commit. A commit replayed to catch an existing path
-                   up contributes only that path. Paths the destination lacks
-                   are handled by the --add policy instead
-      --forget=PATH
-                   forget a path refused by an ask policy and ask about it
-                   again; may be repeated
-      --forget-all forget every remembered refusal
-      --history=base|full
-                   what to do when a needed path was introduced before the
-                   copy's base (default: base). base adds the path's content
-                   at the base in one synthetic commit and copies only the
-                   changes from the base onward; full reaches back to the
-                   commit that introduced it and replays its history
-      --base=REV     use REV as the copy's base instead of the parents of the
-                   earliest copied commits; implies --history=base
-      --conflicts=auto|open|skip|stop
-                   when a commit does not apply: open git conflicts and
-                   continue after it is resolved; quitting the resolver
-                   aborts that commit and skips it, and the copy exits 130
-                   when it finishes (auto opens on a terminal when git
-                   conflicts is available, otherwise skips). skip skips the
-                   commit outright, and exits 0 when every skip was asked
-                   for; stop leaves it in place for git am --continue
-  -h, --help       show this help
-
-Examples:
-  git copy -3 ~/phone
-  git copy main~2..main ~/phone
-  git copy 1f3fc4f 574b430b ~/phone
-  git copy 574b430b ~/phone -- bin
-  git copy --add=skip -3 ~/phone
-  git copy --add=skip --rename=existing --modify=existing -3 ~/phone
-  git copy --rename=skip -3 ~/phone
-  git copy --add=ask --rename=ask --modify=ask -3 ~/phone
-  git copy --add=ask --rename=ask --modify=ask --forget bin/tool -3 ~/phone
-  git copy --add=skip --modify=skip --delete=skip -3 ~/phone
-  git copy --catch-up=skip -3 ~/phone
-  git copy --history=full main~2..main ~/phone
-  git copy --base=main~20 main ~/phone
-"""
-
 
 POLICIES = ("include", "ask", "skip", "existing")
 ADD_POLICIES = ("include", "ask", "skip")
@@ -350,145 +268,170 @@ def root_pathspec(path: str, prefix: str) -> str:
     return prefix + path
 
 
-def parse_args(argv: list[str]) -> Options:
-    opts = Options()
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg in ("-n", "--dry-run"):
-            opts.dry_run = True
-        elif arg in ("-v", "--verbose"):
-            opts.verbose = True
-        elif arg == "--keep-empty":
-            opts.keep_empty = True
-        elif arg.startswith("--add="):
-            opts.add_policy = arg[len("--add=") :]
-        elif arg == "--add":
-            if i + 1 >= len(argv):
-                die("--add needs a value")
-            opts.add_policy = argv[i + 1]
-            i += 1
-        elif arg.startswith("--rename="):
-            opts.rename_policy = arg[len("--rename=") :]
-        elif arg == "--rename":
-            if i + 1 >= len(argv):
-                die("--rename needs a value")
-            opts.rename_policy = argv[i + 1]
-            i += 1
-        elif arg.startswith("--modify="):
-            opts.modify_policy = arg[len("--modify=") :]
-        elif arg == "--modify":
-            if i + 1 >= len(argv):
-                die("--modify needs a value")
-            opts.modify_policy = argv[i + 1]
-            i += 1
-        elif arg.startswith("--delete="):
-            opts.delete_policy = arg[len("--delete=") :]
-        elif arg == "--delete":
-            if i + 1 >= len(argv):
-                die("--delete needs a value")
-            opts.delete_policy = argv[i + 1]
-            i += 1
-        elif arg.startswith("--catch-up="):
-            opts.catch_up = arg[len("--catch-up=") :]
-        elif arg == "--catch-up":
-            if i + 1 >= len(argv):
-                die("--catch-up needs a value")
-            opts.catch_up = argv[i + 1]
-            i += 1
-        elif arg.startswith("--forget="):
-            opts.forget.append(arg[len("--forget=") :])
-        elif arg == "--forget":
-            if i + 1 >= len(argv):
-                die("--forget needs a value")
-            opts.forget.append(argv[i + 1])
-            i += 1
-        elif arg == "--forget-all":
-            opts.forget_all = True
-        elif arg.startswith("--fill="):
-            opts.fill = arg[len("--fill=") :]
-        elif arg == "--fill":
-            if i + 1 >= len(argv):
-                die("--fill needs a value")
-            opts.fill = argv[i + 1]
-            i += 1
-        elif arg.startswith("--fill-path="):
-            opts.fill_paths.append(arg[len("--fill-path=") :])
-        elif arg == "--fill-path":
-            if i + 1 >= len(argv):
-                die("--fill-path needs a value")
-            opts.fill_paths.append(argv[i + 1])
-            i += 1
-        elif arg.startswith("--conflicts="):
-            opts.conflicts = arg[len("--conflicts=") :]
-        elif arg == "--conflicts":
-            if i + 1 >= len(argv):
-                die("--conflicts needs a value")
-            opts.conflicts = argv[i + 1]
-            i += 1
-        elif arg.startswith("--history="):
-            opts.history = arg[len("--history=") :]
-        elif arg == "--history":
-            if i + 1 >= len(argv):
-                die("--history needs a value")
-            opts.history = argv[i + 1]
-            i += 1
-        elif arg.startswith("--base="):
-            opts.base = arg[len("--base=") :]
-        elif arg == "--base":
-            if i + 1 >= len(argv):
-                die("--base needs a value")
-            opts.base = argv[i + 1]
-            i += 1
-        elif arg in ("-h", "--help"):
-            sys.stdout.write(USAGE)
-            sys.exit(0)
-        elif arg == "--":
-            opts.paths = argv[i + 1 :]
-            break
-        elif re.match(r"-\d", arg):
-            opts.revs.append(arg)
-        elif arg.startswith("-"):
-            die(f"unknown option '{arg}'")
-        else:
-            opts.revs.append(arg)
-        i += 1
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="git copy",
+        description=(
+            "Copy commits from the current repository into a destination "
+            "repository. Options may be mixed with revisions."
+        ),
+        epilog="""\
+Examples:
+  git copy -3 ~/phone
+  git copy main~2..main ~/phone
+  git copy 1f3fc4f 574b430b ~/phone
+  git copy 574b430b ~/phone -- bin
+  git copy --add=ask --rename=ask --modify=ask -3 ~/phone
 
-    if len(opts.revs) < 2 and not opts.fill:
-        die("expected at least one commit or range and a destination")
-    if opts.add_policy not in ADD_POLICIES:
-        die(f"invalid --add: {opts.add_policy} (want {', '.join(ADD_POLICIES)})")
-    for flag, policy in (
-        ("--rename", opts.rename_policy),
-        ("--modify", opts.modify_policy),
-    ):
-        if policy not in POLICIES:
-            die(f"invalid {flag}: {policy} (want {', '.join(POLICIES)})")
-    if opts.delete_policy not in ("include", "skip"):
-        die(f"invalid --delete: {opts.delete_policy} (want include or skip)")
-    if opts.catch_up not in ("ask", "include", "skip"):
-        die(f"invalid --catch-up: {opts.catch_up} (want ask, include, or skip)")
-    if opts.history not in ("base", "full"):
-        die(f"invalid --history: {opts.history} (want base or full)")
+The last argument before -- is the destination; paths after -- limit the
+changes copied from the selected commits. A negative numeric argument such
+as -3 selects that many recent non-merge commits.""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "revs",
+        nargs="+",
+        metavar="REV|DEST",
+        help="commit/range arguments followed by the destination repository",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="list the commits and files without copying",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="show more detail in a dry run and while catching up files",
+    )
+    parser.add_argument(
+        "--keep-empty",
+        action="store_true",
+        help="keep commits whose changes are empty or already applied",
+    )
+    parser.add_argument(
+        "--add",
+        dest="add_policy",
+        choices=ADD_POLICIES,
+        default="include",
+        metavar="{include,ask,skip}",
+        help="policy for added files (default: include)",
+    )
+    parser.add_argument(
+        "--rename",
+        dest="rename_policy",
+        choices=POLICIES,
+        default="include",
+        metavar="{include,ask,skip,existing}",
+        help="policy for renames (default: include)",
+    )
+    parser.add_argument(
+        "--modify",
+        dest="modify_policy",
+        choices=POLICIES,
+        default="include",
+        metavar="{include,ask,skip,existing}",
+        help="policy for modifications and type changes (default: include)",
+    )
+    parser.add_argument(
+        "--delete",
+        dest="delete_policy",
+        choices=("include", "skip"),
+        default="include",
+        metavar="{include,skip}",
+        help="whether to copy deletions (default: include)",
+    )
+    parser.add_argument(
+        "--catch-up",
+        dest="catch_up",
+        choices=("ask", "include", "skip"),
+        default="include",
+        metavar="{ask,include,skip}",
+        help="how to handle an older destination path (default: include)",
+    )
+    parser.add_argument(
+        "--forget",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="forget a remembered refusal; may be repeated",
+    )
+    parser.add_argument(
+        "--forget-all",
+        action="store_true",
+        help="forget every remembered refusal",
+    )
+    parser.add_argument(
+        "--history",
+        choices=("base", "full"),
+        default="base",
+        metavar="{base,full}",
+        help="how to handle history before the copy base (default: base)",
+    )
+    parser.add_argument(
+        "--base",
+        default="",
+        metavar="REV",
+        help="use REV as the copy base; implies --history=base",
+    )
+    parser.add_argument(
+        "--conflicts",
+        choices=("auto", "open", "skip", "stop"),
+        default="auto",
+        metavar="{auto,open,skip,stop}",
+        help="what to do when a commit does not apply (default: auto)",
+    )
+    parser.add_argument(
+        "--fill",
+        choices=("state",),
+        default="",
+        metavar="state",
+        help="set left-out paths from saved state instead of replaying commits",
+    )
+    parser.add_argument(
+        "--fill-path",
+        dest="fill_paths",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="path to fill; may be repeated and requires --fill=state",
+    )
+    return parser
+
+
+def parse_args(argv: list[str]) -> Options:
+    parser = build_parser()
+    try:
+        separator = argv.index("--")
+    except ValueError:
+        before_paths, paths = argv, []
+    else:
+        before_paths, paths = argv[:separator], argv[separator + 1 :]
+    args = parser.parse_intermixed_args(before_paths)
+    opts = Options(**vars(args))
+    opts.paths = paths
+
     if opts.base and opts.history == "full":
-        die("--base cannot be combined with --history=full")
-    if opts.conflicts not in ("auto", "open", "skip", "stop"):
-        die(f"invalid --conflicts: {opts.conflicts} (want auto, open, skip, or stop)")
+        parser.error("--base cannot be combined with --history=full")
     if opts.fill:
-        if opts.fill != "state":
-            die(f"invalid --fill: {opts.fill} (want state)")
         if not opts.revs:
-            die("expected a destination")
+            parser.error("--fill=state needs a destination")
         opts.destination = opts.revs.pop()
         if len(opts.revs) > 1:
-            die("--fill takes at most one source revision")
+            parser.error("--fill=state takes at most one source revision")
         if opts.revs:
             opts.fill_rev = opts.revs[0]
         if opts.fill_paths and opts.paths:
-            die("use --fill-path or paths after --, not both")
+            parser.error("use --fill-path or paths after --, not both")
         return opts
+
+    if len(opts.revs) < 2:
+        parser.error("expected at least one commit or range and a destination")
     if opts.fill_paths:
-        die("--fill-path needs --fill=state")
+        parser.error("--fill-path needs --fill=state")
     opts.destination = opts.revs.pop()
     return opts
 
