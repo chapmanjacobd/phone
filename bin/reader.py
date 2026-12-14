@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""reader -- read a tree of text files in a pager without losing your place.
+"""reader -- read text files in a pager without losing your place.
 
-The queue is the tree's text files in a stable (natural) sort order; progress
-is a plain-text list of relative paths under
+The queue is a root directory's text files in a stable (natural) sort order;
+progress is a plain-text list of relative paths under
 
     $XDG_STATE_HOME/reader/<root-name>-<hash>/
         root    absolute root path
@@ -163,10 +163,10 @@ class State:
 
     def prune(self, root: Path) -> None:
         """Drop entries whose files vanished, but only while the root is readable."""
-        kept = [rel for rel in self.seen if (root / rel).exists()]
+        kept = [rel for rel in self.seen if _target_path(root, rel).exists()]
         missing = len(self.seen) - len(kept)
         self.seen = kept
-        if self.cursor and not (root / self.cursor).exists():
+        if self.cursor and not _target_path(root, self.cursor).exists():
             self.cursor = None
             with _locked(self.paths.lock):
                 _write_lines(self.paths.cursor, [])
@@ -212,6 +212,16 @@ def _matches(rel: str, pattern: str) -> bool:
     return "/" not in pattern and fnmatch.fnmatchcase(Path(rel).name, pattern)
 
 
+def _nonnegative_int(value: str, label: str = "value") -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{label} must be an integer") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"{label} must be non-negative")
+    return parsed
+
+
 @dataclass(frozen=True)
 class QueueOptions:
     includes: tuple[str, ...] = ()
@@ -219,6 +229,7 @@ class QueueOptions:
     sort: str = "path"
     reverse: bool = False
     default_skips: bool = True
+    depth: int | None = None
 
 
 def _selected(rel: str, options: QueueOptions) -> bool:
@@ -238,9 +249,30 @@ def _is_binary(path: Path) -> bool:
 def build_queue(root: Path, options: QueueOptions) -> list[str]:
     queue: list[str] = []
     stats: dict[str, os.stat_result] = {}
+    if root.is_file():
+        rel = root.name
+        if not _selected(rel, options):
+            return queue
+        try:
+            info = root.stat()
+        except OSError:
+            log.debug("skipping unreadable %s", rel)
+            return queue
+        if _is_binary(root):
+            log.debug("skipping %s", rel)
+            return queue
+        queue.append(rel)
+        stats[rel] = info
+    elif not root.is_dir():
+        return queue
+
     for dirpath, dirnames, filenames in os.walk(root):
         if options.default_skips:
             dirnames[:] = [name for name in dirnames if name not in DEFAULT_SKIP_DIRS]
+        relative_dir = Path(dirpath).relative_to(root)
+        current_depth = len(relative_dir.parts)
+        if options.depth is not None and current_depth >= options.depth:
+            dirnames[:] = []
         for name in filenames:
             full = Path(dirpath) / name
             rel = full.relative_to(root).as_posix()
@@ -288,7 +320,7 @@ def _overlap_lines(root: Path, seen: Sequence[str], rel: str, count: int) -> lis
     if previous is None:
         return []
     try:
-        with open(root / previous, "r", errors="replace") as handle:
+        with open(_target_path(root, previous), "r", errors="replace") as handle:
             lines = handle.readlines()
     except OSError:
         return []
@@ -349,6 +381,7 @@ def _queue_options(args: argparse.Namespace) -> QueueOptions:
         sort=args.sort,
         reverse=args.reverse,
         default_skips=not args.no_default_skips,
+        depth=args.depth,
     )
 
 
@@ -378,11 +411,15 @@ def pager_for_file(
     return [*pager, "-M", f"--prompt=M{label}"]
 
 
+def _target_path(root: Path, rel: str) -> Path:
+    return root if root.is_file() else root / rel
+
+
 def _read_root(
     root: Path, args: argparse.Namespace, start_override: str | None = None
 ) -> tuple[int, bool]:
-    if not root.is_dir():
-        print(f"reader: not a directory: {root}", file=sys.stderr)
+    if not root.is_dir() and not root.is_file():
+        print(f"reader: not a file or directory: {root}", file=sys.stderr)
         return 2, False
 
     paths = Paths.for_root(root, args.state_dir)
@@ -405,7 +442,7 @@ def _read_root(
     start_index = queue.index(start)
 
     if args.print:
-        print(str((root / start).resolve()))
+        print(str(_target_path(root, start).resolve()))
         return 0, False
 
     pager = pager_command(args)
@@ -430,7 +467,8 @@ def _read_root(
         if rel in state.seen and not is_start:
             continue
         opened_start = True
-        if not os.access(root / rel, os.R_OK):
+        target = _target_path(root, rel)
+        if not os.access(target, os.R_OK):
             print(f"reader: cannot read {rel}; leaving it pending", file=sys.stderr)
             continue
 
@@ -439,7 +477,7 @@ def _read_root(
         print(f"reader: [{opened}/{pending}] {rel}", file=sys.stderr)
         overlap = _overlap_lines(root, state.seen, rel, args.overlap)
         command = pager_for_file(pager, rel, opened, pending, percent=not overlap)
-        code = _run_pager(command, root / rel, overlap)
+        code = _run_pager(command, target, overlap)
 
         if code == 0:
             state.mark_seen(rel)
@@ -455,8 +493,8 @@ def _read_root(
 
 
 def _list_root(root: Path, args: argparse.Namespace) -> int:
-    if not root.is_dir():
-        print(f"reader: not a directory: {root}", file=sys.stderr)
+    if not root.is_dir() and not root.is_file():
+        print(f"reader: not a file or directory: {root}", file=sys.stderr)
         return 2
     options = _queue_options(args)
     state = State.load(Paths.for_root(root, args.state_dir), root)
@@ -486,16 +524,19 @@ def _mutate_root(root: Path, args: argparse.Namespace) -> int:
 def _last_target(root: Path, args: argparse.Namespace) -> str | None:
     state = State.load(Paths.for_root(root, args.state_dir), root)
     candidates = [rel for rel in (state.cursor, *reversed(state.seen)) if rel]
-    return next((rel for rel in candidates if (root / rel).exists()), None)
+    return next((rel for rel in candidates if _target_path(root, rel).exists()), None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="reader",
-        description="Read a tree of text files in a pager without losing your place.",
+        description="Read text files in a pager without losing your place.",
     )
     parser.add_argument(
-        "roots", nargs="+", metavar="ROOT", help="directory (or directories) to read"
+        "roots",
+        nargs="+",
+        metavar="ROOT",
+        help="file or directory (or files/directories) to read",
     )
     parser.add_argument(
         "--state-dir",
@@ -531,6 +572,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--no-default-skips",
         action="store_true",
         help="descend into .git, node_modules, etc.",
+    )
+    parser.add_argument(
+        "--depth",
+        type=lambda value: _nonnegative_int(value, "depth"),
+        default=None,
+        metavar="N",
+        help="maximum directory depth below each root (0 = direct files only)",
     )
     parser.add_argument(
         "--overlap",

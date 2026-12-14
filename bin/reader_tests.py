@@ -184,6 +184,34 @@ def test_default_queue_is_sorted_skips_binary_and_vendored(tree, state, capsys):
     assert all(line[0] == " " for line in out[1:])
 
 
+def test_depth_limits_recursive_queue(tree, state, capsys):
+    nested = tree / "nested"
+    nested.mkdir()
+    (nested / "one.md").write_text("one\n")
+    deeper = nested / "deeper"
+    deeper.mkdir()
+    (deeper / "two.md").write_text("two\n")
+
+    out = queue_lines(tree, state, capsys, "--depth", "0")
+    assert [line[2:] for line in out] == [
+        "ch1.md",
+        "ch2.md",
+        "ch10.md",
+        "draft.md",
+        "notes.txt",
+    ]
+
+    out = queue_lines(tree, state, capsys, "--depth", "1")
+    assert [line[2:] for line in out] == [
+        "ch1.md",
+        "ch2.md",
+        "ch10.md",
+        "draft.md",
+        "nested/one.md",
+        "notes.txt",
+    ]
+
+
 def test_include_and_exclude_globs(tree, state, capsys):
     out = queue_lines(tree, state, capsys, "--include", "*.md", "--exclude", "draft*")
     assert [line[2:] for line in out] == ["ch1.md", "ch2.md", "ch10.md"]
@@ -375,3 +403,33 @@ def test_two_roots_seen_lists_are_independent(tree, state, tmp_path, capsys):
     assert run(other, state, "--pager", pager) == 0
     assert reader.main([str(other), "--state-dir", str(state), "--list"]) == 0
     assert capsys.readouterr().out.splitlines() == ["✓ one.md", "✓ two.md"]
+
+
+def test_direct_filenames_are_read_independently(tree, state, tmp_path):
+    pager, log = pager_log(tmp_path)
+    assert (
+        reader.main(
+            [
+                str(tree / "ch2.md"),
+                str(tree / "ch1.md"),
+                "--state-dir",
+                str(state),
+                "--pager",
+                pager,
+            ]
+        )
+        == 0
+    )
+    assert opened(log) == ["ch2.md", "ch1.md"]
+
+
+def test_direct_filename_state_tracks_the_file(tree, state, tmp_path, capsys):
+    pager, _ = pager_log(tmp_path)
+    filename = tree / "ch2.md"
+    assert run(filename, state, "--pager", pager) == 0
+    paths = Paths.for_root(filename, state)
+    assert paths.seen.read_text().splitlines() == ["ch2.md"]
+    assert paths.root_file.read_text().strip() == str(filename.resolve())
+
+    assert run(filename, state, "--list") == 0
+    assert capsys.readouterr().out.splitlines() == ["✓ ch2.md"]
