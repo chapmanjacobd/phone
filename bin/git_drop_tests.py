@@ -146,6 +146,20 @@ def test_dry_run_prints_plan_and_changes_nothing(drop, git_repo, capsys) -> None
     assert "Dry run" in out
 
 
+def test_reflog_names_each_dropped_commit(drop, git_repo) -> None:
+    """The branch reflog records dropped commits by hash and subject."""
+    git_repo.commit_file("base.txt", "base\n", "base")
+    first = git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("middle.txt", "middle\n", "middle")
+    second = git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert drop.main([first, second]) == 0
+
+    messages = git_repo.output("reflog", "--format=%gs").splitlines()
+    assert any(line.startswith(f"drop {first[:7]} first") for line in messages)
+    assert any(line.startswith(f"drop {second[:7]} second") for line in messages)
+
+
 def test_root_commit_is_refused(drop, git_repo, capsys) -> None:
     """A root commit has no parent to replay later commits onto."""
     git_repo.commit_file("base.txt", "base\n", "base")

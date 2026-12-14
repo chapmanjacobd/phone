@@ -18,13 +18,18 @@ with ``git rebase --continue``, or run ``git abort`` to restore the branch.
 
 The old tip is printed before anything changes. It stays reachable through
 the reflog, ORIG_HEAD, and that printed ``git reset --hard`` command, so no
-backup branch is created.
+backup branch is created. The reflog entries for the rewrite are named
+``drop COMMIT SUBJECT`` so ``git reflog`` shows which commit went away.
+
+Dropped commits are not stash entries: the stash records uncommitted work,
+and ``git stash store`` only accepts stash-shaped merge commits.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import shlex
 import subprocess
 import sys
@@ -58,6 +63,7 @@ def git(
     *,
     check: bool = True,
     capture: bool = True,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a git command, optionally letting it inherit the terminal."""
     command = ["git", *args]
@@ -68,6 +74,7 @@ def git(
         encoding="utf-8",
         errors="surrogateescape",
         capture_output=capture,
+        env=env,
         check=False,
     )
     if check and result.returncode != 0:
@@ -206,6 +213,9 @@ def drop(revisions: Sequence[str], *, dry_run: bool) -> int:
 
     for sha in targets:
         parent = resolve(f"{sha}^")
+        # Name the rewrite after the dropped commit so the reflog entry says
+        # what went away instead of only "rebase (finish)".
+        action = f"drop {abbrev(sha)} {subject(sha)}"
         sys.stdout.flush()
         result = git(
             [
@@ -218,6 +228,7 @@ def drop(revisions: Sequence[str], *, dry_run: bool) -> int:
             ],
             capture=False,
             check=False,
+            env={**os.environ, "GIT_REFLOG_ACTION": action},
         )
         if result.returncode != 0:
             message = f"{PROG}: stopped while dropping {abbrev(sha)} {subject(sha)}"
