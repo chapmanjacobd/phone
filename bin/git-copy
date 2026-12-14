@@ -2200,7 +2200,8 @@ class Copy:
                     f"{short}, which was already tried"
                 )
                 return Failure(
-                    f"needs {path}; {short_sha(provider)} did not supply it"
+                    f"needs {path}; {short_sha(provider)} did not supply it",
+                    left_out=True,
                 )
 
             self.collect_changes(provider)
@@ -2298,6 +2299,7 @@ class Copy:
                 return Failure(
                     f"needs {path}; {short_sha(provider)} has nothing to apply",
                     expected=True,
+                    left_out=True,
                 )
             return (
                 f"needs {path}; {short_sha(provider)} was skipped",

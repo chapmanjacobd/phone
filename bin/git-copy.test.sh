@@ -1599,6 +1599,44 @@ case $out in
     *'skipped'*) fail "apply-time-skip skipped a commit: $out" ;;
 esac
 
+# A provider that already applied can fail to supply a path because the change
+# that would create it was itself left out. The consumer's other paths must
+# still apply instead of the whole commit being skipped.
+printf 'orig\n' >"$src/provider-orig"
+git -C "$src" add provider-orig
+git -C "$src" commit -qm 'add provider-orig'
+provider_orig_add=$(git -C "$src" rev-parse HEAD)
+printf 'keep\n' >"$src/provider-kept"
+git -C "$src" add provider-kept
+git -C "$src" commit -qm 'add provider-kept'
+printf 'keep v2\n' >"$src/provider-kept"
+git -C "$src" mv provider-orig provider-moved
+git -C "$src" add provider-kept
+git -C "$src" commit -qm 'rename provider-orig and change provider-kept'
+provider_rename=$(git -C "$src" rev-parse HEAD)
+printf 'keep v3\n' >"$src/provider-kept"
+printf 'moved v2\n' >"$src/provider-moved"
+git -C "$src" add provider-kept provider-moved
+git -C "$src" commit -qm 'change provider-moved and provider-kept'
+provider_change=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file provider-mixed provider-kept keep
+if ! out=$(printf 'n\n' | git copy --add=ask "$provider_orig_add" \
+    "$root/provider-mixed" 2>&1); then
+    fail "provider-mixed setup failed: $out"
+fi
+if ! out=$(git copy --add=ask "$provider_rename" "$provider_change" \
+    "$root/provider-mixed" 2>&1); then
+    fail "provider-mixed failed: $out"
+fi
+[ "$(cat "$root/provider-mixed/provider-kept")" = 'keep v3' ] ||
+    fail 'provider-mixed did not copy the wanted changes'
+[ -e "$root/provider-mixed/provider-moved" ] &&
+    fail 'provider-mixed copied the unsupplied path'
+case $out in
+    *'skipped'*) fail "provider-mixed skipped a commit: $out" ;;
+esac
+
 # --forget asks about the path again, and a yes clears the memory.
 if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then
