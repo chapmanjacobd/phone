@@ -525,6 +525,55 @@ def test_e_edits_the_whole_commit(
     assert calls == [sha]
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_e_explains_dirty_changes_instead_of_running_git_edit(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    staged: bool,
+) -> None:
+    """e names the clean-tree requirement instead of git edit's own error."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("file.txt", "one\n", "change the file")
+    git_repo.file("base.txt").write_text("dirty\n")
+    if staged:
+        git_repo.run_git("add", "--", "base.txt")
+    calls: list[str] = []
+
+    def fake_edit(root, commit):
+        calls.append(commit)
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "e\nq\n") == 0
+
+    assert calls == []
+    assert "git edit needs a clean worktree and index" in capsys.readouterr().out
+
+
+def test_e_runs_git_edit_with_only_untracked_files(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untracked files do not stop git edit, so e still runs."""
+    pushed_base(git_repo, tmp_path)
+    sha = git_repo.commit_file("file.txt", "one\n", "change the file")
+    git_repo.file("notes.txt").write_text("scratch\n")
+    calls: list[str] = []
+
+    def fake_edit(root, commit):
+        calls.append(commit)
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "e\nq\n") == 0
+
+    assert calls == [sha]
+
+
 @pytest.mark.parametrize(
     ("key", "assistant"),
     [

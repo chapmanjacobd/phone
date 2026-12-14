@@ -320,6 +320,22 @@ def review_commit_kind(root):
     return "tracked" if tracked == 1 else None
 
 
+def local_changes_block_edit(root):
+    """Return whether tracked changes would make git edit refuse to start."""
+    for args in (
+        ["diff", "--quiet", "--ignore-submodules", "--"],
+        ["diff", "--cached", "--quiet", "--ignore-submodules", "--"],
+    ):
+        result = git(root, args)
+        if result.returncode == 1:
+            return True
+        if result.returncode != 0:
+            raise ReviewError(
+                result.stderr.strip() or "could not inspect the worktree"
+            )
+    return False
+
+
 def wip_message_command():
     """Build the command that names the staged changes."""
     sibling = Path(__file__).resolve().with_name("git-wip-message")
@@ -1207,6 +1223,18 @@ class Reviewer:
 
     def edit_current(self):
         """Edit the displayed commit with git edit."""
+        try:
+            blocked = local_changes_block_edit(self.root)
+        except ReviewError as exc:
+            self.notice(str(exc))
+            return False
+        if blocked:
+            self.notice(
+                "git edit needs a clean worktree and index; "
+                "stash or commit your changes first"
+            )
+            return False
+
         approved_subjects = {self.subject(sha) for sha in self.approved}
         result = edit_commit(self.root, self.current)
         if result != 0:
