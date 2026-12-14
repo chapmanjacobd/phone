@@ -1670,6 +1670,142 @@ case $out in
     *) fail "skip-provider did not skip both commits: $out" ;;
 esac
 
+# --fill=state sets a named path at the source revision in one new commit.
+printf 'fill me\n' >"$src/fill-me"
+git -C "$src" add fill-me
+git -C "$src" commit -qm 'add fill-me'
+fill_named_tip=$(git -C "$src" rev-parse HEAD)
+new_dst fill-named
+if ! out=$(git copy --fill=state --fill-path=fill-me \
+    "$fill_named_tip" "$root/fill-named" 2>&1); then
+    fail "fill-named failed: $out"
+fi
+[ "$(cat "$root/fill-named/fill-me")" = 'fill me' ] ||
+    fail 'fill-named did not set the path'
+[ "$(git -C "$root/fill-named" rev-list --count HEAD)" -eq 2 ] ||
+    fail 'fill-named did not make exactly one commit'
+case $out in
+    *'Copy it?'*) fail 'fill-named prompted under the include policy' ;;
+esac
+
+# A named path is overwritten even when the destination version is not in the
+# source history, because naming it is the request.
+new_dst_file fill-update fill-target old
+printf 'fill target v2\n' >"$src/fill-target"
+git -C "$src" add fill-target
+git -C "$src" commit -qm 'change fill-target'
+fill_update_tip=$(git -C "$src" rev-parse HEAD)
+if ! out=$(git copy --fill=state --fill-path=fill-target \
+    "$fill_update_tip" "$root/fill-update" 2>&1); then
+    fail "fill-update failed: $out"
+fi
+[ "$(cat "$root/fill-update/fill-target")" = 'fill target v2' ] ||
+    fail 'fill-update did not update the path'
+
+# --modify=skip leaves an existing path alone, and a fill never deletes.
+printf 'fill target v3\n' >"$src/fill-target"
+git -C "$src" commit -qam 'change fill-target again'
+fill_skip_tip=$(git -C "$src" rev-parse HEAD)
+if ! out=$(git copy --fill=state --fill-path=fill-target --modify=skip \
+    "$fill_skip_tip" "$root/fill-update" 2>&1); then
+    fail "fill-update skip failed: $out"
+fi
+[ "$(cat "$root/fill-update/fill-target")" = 'fill target v2' ] ||
+    fail 'fill-update changed the path under --modify=skip'
+
+# Without --fill-path, --fill=state takes the paths an earlier copy left out
+# from the progress ledger. A refused path stays out, and the tip version of
+# the rest arrives in one commit.
+printf 'old\n' >"$src/fill-old"
+git -C "$src" add fill-old
+git -C "$src" commit -qm 'add fill-old'
+fill_old_add=$(git -C "$src" rev-parse HEAD)
+printf 'keep\n' >"$src/fill-kept"
+git -C "$src" add fill-kept
+git -C "$src" commit -qm 'add fill-kept'
+git -C "$src" mv fill-old fill-new
+printf 'keep v2\n' >"$src/fill-kept"
+git -C "$src" add fill-kept
+git -C "$src" commit -qm 'rename fill-old and change fill-kept'
+fill_rename=$(git -C "$src" rev-parse HEAD)
+printf 'old again\n' >"$src/fill-old"
+git -C "$src" add fill-old
+git -C "$src" commit -qm 'add fill-old again'
+fill_again=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file fill-ledger fill-kept keep
+if ! out=$(printf 'n\n' | git copy --add=ask "$fill_old_add" \
+    "$root/fill-ledger" 2>&1); then
+    fail "fill-ledger setup failed: $out"
+fi
+if ! out=$(git copy --add=ask "$fill_rename" "$fill_again" \
+    "$root/fill-ledger" 2>&1); then
+    fail "fill-ledger copy failed: $out"
+fi
+git -C "$root/fill-ledger" rev-parse HEAD >"$root/fill-ledger-head"
+if ! out=$(git copy -n --fill=state --add=ask "$fill_again" \
+    "$root/fill-ledger" </dev/null 2>&1); then
+    fail "fill-ledger dry run failed: $out"
+fi
+case $out in
+    *'Would fill 1 path'*'fill-new'*) ;;
+    *) fail "fill-ledger dry run did not list fill-new: $out" ;;
+esac
+[ "$(git -C "$root/fill-ledger" rev-parse HEAD)" = \
+    "$(cat "$root/fill-ledger-head")" ] ||
+    fail 'fill-ledger dry run changed the destination'
+if ! out=$(printf 'y\n' | git copy --fill=state --add=ask "$fill_again" \
+    "$root/fill-ledger" 2>&1); then
+    fail "fill-ledger failed: $out"
+fi
+[ "$(cat "$root/fill-ledger/fill-new")" = 'old' ] ||
+    fail 'fill-ledger did not add the left-out path at the tip'
+[ -e "$root/fill-ledger/fill-old" ] &&
+    fail 'fill-ledger added the refused path'
+case $out in
+    *'fill-new'*'Copy it?'*) ;;
+    *) fail "fill-ledger did not ask about fill-new: $out" ;;
+esac
+
+# A destination version the source history never had is left alone, unless the
+# path is named.
+printf 'guard src\n' >"$src/guard-src"
+git -C "$src" add guard-src
+git -C "$src" commit -qm 'add guard-src'
+guard_src_add=$(git -C "$src" rev-parse HEAD)
+printf 'keep\n' >"$src/guard-kept"
+git -C "$src" add guard-kept
+git -C "$src" commit -qm 'add guard-kept'
+git -C "$src" mv guard-src guard
+printf 'keep v2\n' >"$src/guard-kept"
+git -C "$src" add guard-kept
+git -C "$src" commit -qm 'rename guard-src and change guard-kept'
+guard_rename=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file fill-guard guard-kept keep
+printf 'phone only\n' >"$root/fill-guard/guard"
+git -C "$root/fill-guard" add guard
+git -C "$root/fill-guard" commit -qm 'phone guard'
+if ! out=$(printf 'n\n' | git copy --add=ask "$guard_src_add" \
+    "$root/fill-guard" 2>&1); then
+    fail "fill-guard setup failed: $out"
+fi
+if ! out=$(git copy --add=ask "$guard_rename" "$root/fill-guard" 2>&1); then
+    fail "fill-guard copy failed: $out"
+fi
+if ! out=$(git copy --fill=state --add=ask "$guard_rename" \
+    "$root/fill-guard" 2>&1); then
+    fail "fill-guard failed: $out"
+fi
+[ "$(cat "$root/fill-guard/guard")" = 'phone only' ] ||
+    fail 'fill-guard overwrote the destination version'
+if ! out=$(git copy --fill=state --fill-path=guard "$guard_rename" \
+    "$root/fill-guard" 2>&1); then
+    fail "fill-guard named failed: $out"
+fi
+[ "$(cat "$root/fill-guard/guard")" = 'guard src' ] ||
+    fail 'fill-guard named did not overwrite the path'
+
 # --forget asks about the path again, and a yes clears the memory.
 if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then

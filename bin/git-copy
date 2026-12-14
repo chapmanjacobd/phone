@@ -82,6 +82,16 @@
 # --catch-up=include|skip decides without a prompt when the destination has an
 # older version of a path: replay the gap commits (the default), or skip the
 # commit. --catch-up=ask prompts first.
+#
+# --fill=state sets paths to their version in a source revision (default HEAD)
+# in one new commit, instead of replaying commits. It fills the paths named
+# with --fill-path, or, when none are named, the paths the progress ledger
+# shows a copy changed in a commit but left out of the commit it landed. Paths
+# after -- narrow that list like a pathspec. A path the source no longer has is
+# skipped, so a fill never deletes. A destination version the source history
+# never had is left alone unless the path is named, --modify=skip leaves
+# existing paths alone, and a refused path stays out unless --add=include or
+# --forget overrides the memory.
 
 from __future__ import annotations
 
@@ -100,6 +110,7 @@ from typing import NoReturn, cast
 
 USAGE = """\
 usage: git copy [options] <commit-or-range>... <destination> [-- <path>...]
+       git copy --fill=state [<rev>] <destination> [-- <path>...]
 
 Copy commits from the current repository into <destination>. The last
 argument before -- is the destination git repository; the earlier arguments
@@ -260,6 +271,9 @@ class Options:
     paths: list[str] = field(default_factory=list)
     forget: list[str] = field(default_factory=list)
     forget_all: bool = False
+    fill: str = ""
+    fill_rev: str = "HEAD"
+    fill_paths: list[str] = field(default_factory=list)
     destination: str = ""
 
 
@@ -391,6 +405,20 @@ def parse_args(argv: list[str]) -> Options:
             i += 1
         elif arg == "--forget-all":
             opts.forget_all = True
+        elif arg.startswith("--fill="):
+            opts.fill = arg[len("--fill=") :]
+        elif arg == "--fill":
+            if i + 1 >= len(argv):
+                die("--fill needs a value")
+            opts.fill = argv[i + 1]
+            i += 1
+        elif arg.startswith("--fill-path="):
+            opts.fill_paths.append(arg[len("--fill-path=") :])
+        elif arg == "--fill-path":
+            if i + 1 >= len(argv):
+                die("--fill-path needs a value")
+            opts.fill_paths.append(argv[i + 1])
+            i += 1
         elif arg.startswith("--conflicts="):
             opts.conflicts = arg[len("--conflicts=") :]
         elif arg == "--conflicts":
@@ -426,7 +454,7 @@ def parse_args(argv: list[str]) -> Options:
             opts.revs.append(arg)
         i += 1
 
-    if len(opts.revs) < 2:
+    if len(opts.revs) < 2 and not opts.fill:
         die("expected at least one commit or range and a destination")
     if opts.add_policy not in ADD_POLICIES:
         die(f"invalid --add: {opts.add_policy} (want {', '.join(ADD_POLICIES)})")
@@ -446,6 +474,21 @@ def parse_args(argv: list[str]) -> Options:
         die("--base cannot be combined with --history=full")
     if opts.conflicts not in ("auto", "open", "skip", "stop"):
         die(f"invalid --conflicts: {opts.conflicts} (want auto, open, skip, or stop)")
+    if opts.fill:
+        if opts.fill != "state":
+            die(f"invalid --fill: {opts.fill} (want state)")
+        if not opts.revs:
+            die("expected a destination")
+        opts.destination = opts.revs.pop()
+        if len(opts.revs) > 1:
+            die("--fill takes at most one source revision")
+        if opts.revs:
+            opts.fill_rev = opts.revs[0]
+        if opts.fill_paths and opts.paths:
+            die("use --fill-path or paths after --, not both")
+        return opts
+    if opts.fill_paths:
+        die("--fill-path needs --fill=state")
     opts.destination = opts.revs.pop()
     return opts
 
@@ -523,6 +566,11 @@ class Copy:
         self.remembered: set[str] = set()
         self.decision_order: list[str] = []
         self.prepass_sources: set[str] = set()
+        # True once a copy left a path out. The progress ledger keeps the
+        # source-to-destination map --fill reads, so it must outlive the run.
+        self.omitted = False
+        self.fill_found = False
+        self.no_state_writes = False
 
         self.patched: list[str] = []
         self.attempted: set[str] = set()
@@ -670,6 +718,12 @@ class Copy:
         if not lines:
             return
         head = lines[0].split("\t")
+        for line in lines[1:]:
+            if line.split("\t")[0] == "omitted":
+                # The flag says an earlier copy left a path out, which keeps
+                # the ledger --fill reads even when the saved answers are
+                # stale under different options.
+                self.omitted = True
         if len(head) < 2 or head[0] != "sig" or head[1] != self.state_sig:
             return
 
@@ -692,7 +746,7 @@ class Copy:
                 self.applied_dest[key] = value
 
     def save_state(self) -> None:
-        if self.opts.dry_run:
+        if self.opts.dry_run or self.no_state_writes:
             return
         try:
             os.makedirs(self.state_dir, exist_ok=True)
@@ -717,6 +771,8 @@ class Copy:
                 state.writelines(
                     f"commit\t{sha}\t{dst}\n" for sha, dst in self.applied_dest.items()
                 )
+                if self.omitted:
+                    state.write("omitted\t1\n")
         except OSError:
             try:
                 os.unlink(tmp)
@@ -891,6 +947,7 @@ class Copy:
             return
         self.declined_seen.add(path)
         self.new_declined.append(path)
+        self.omitted = True
 
     def new_default_yes(self) -> bool:
         """Enter repeats the previous answer, shown in capitals."""
@@ -905,17 +962,27 @@ class Copy:
         return line.removesuffix("\n")
 
     def decide_new_path(
-        self, path: str, sha: str, kind: str, src: str, *, as_of: bool = False
+        self,
+        path: str,
+        sha: str,
+        kind: str,
+        src: str,
+        *,
+        as_of: bool = False,
+        why: str = "",
     ) -> bool:
         """Ask once whether the copy may create a path; cache the answer.
 
         Returns True when the path should be copied. An undo raises Undo so
         the caller can ask its questions from the start again. With as_of, sha
-        names the base whose version of the path is shown and described.
+        names the base whose version of the path is shown and described, and
+        why replaces the sentence that explains what would happen.
         """
         if path in self.new_decision:
             if self.new_decision[path] == 1:
                 return True
+            if path in self.refused:
+                self.remembered.add(path)
             self.decline_path(path)
             return False
         policy = self.policy_for(kind)
@@ -947,7 +1014,9 @@ class Copy:
 
         desc = git_out("show", "-s", "--format=%h (%s)", sha)
         note(f"\n{self.destination} does not have '{path}'.")
-        if as_of:
+        if why:
+            note(why)
+        elif as_of:
             note(
                 f"It would be added as of {desc}, the base of this copy, "
                 "instead of copying its earlier history."
@@ -1120,6 +1189,7 @@ class Copy:
                     self.filter_have.add(src)
                     continue
                 if policy == "skip":
+                    self.omitted = True
                     continue
                 if self.decide_new_path(src, sha, "A", ""):
                     included.append(change)
@@ -1128,6 +1198,7 @@ class Copy:
                 if self.refused_path_is_out(src):
                     # The pre-image stays out, so there is nothing to move or
                     # copy; the path is already reported where it was refused.
+                    self.omitted = True
                     continue
                 if self.refused_path_is_out(dst):
                     self.remembered.add(dst)
@@ -1163,6 +1234,7 @@ class Copy:
                     self.filter_have.add(dst)
                     continue
                 if policy in ("skip", "existing"):
+                    self.omitted = True
                     continue
                 if self.decide_new_path(dst, sha, kind, src):
                     included.append(change)
@@ -1193,10 +1265,12 @@ class Copy:
                     self.filter_have.add(src)
                     continue
                 if policy == "skip":
+                    self.omitted = True
                     continue
                 if src in self.filter_have:
                     included.append(change)
                 elif policy == "existing":
+                    self.omitted = True
                     continue
                 elif self.decide_new_path(src, sha, kind, ""):
                     included.append(change)
@@ -1308,6 +1382,343 @@ class Copy:
         for path in self.new_declined:
             marker = " (remembered)" if path in self.remembered else ""
             note(f"  {path}{marker}")
+
+    # -- filling paths -----------------------------------------------------
+
+    def load_ledger(self) -> None:
+        """Read the source-to-destination map without its signature.
+
+        What landed does not depend on the policies it was copied under, so a
+        fill can use the map even when the saved answers no longer apply.
+        """
+        try:
+            with open(
+                self.state_file, encoding="utf-8", errors="surrogateescape"
+            ) as state:
+                lines = state.read().split("\n")
+        except OSError:
+            return
+        for line in lines:
+            parts = line.split("\t")
+            if parts[0] == "commit" and len(parts) >= 3:
+                self.applied_dest[parts[1]] = parts[2]
+
+    def tree_entry(
+        self, rev: str, path: str, *, dest: bool = False
+    ) -> tuple[str, str] | None:
+        """The mode and blob a revision has at path, when it is a file."""
+        args = ["-C", self.destination] if dest else []
+        out = git_out(*args, "ls-tree", "-z", rev, "--", path, literal=True)
+        for record in out.split("\0"):
+            if not record:
+                continue
+            fields, _, entry_path = record.partition("\t")
+            if entry_path != path:
+                continue
+            mode, kind, obj = fields.split()
+            return (mode, obj) if kind == "blob" else None
+        return None
+
+    def dest_changes(self, sha: str) -> list[Change]:
+        out = git_out(
+            "-C",
+            self.destination,
+            "show",
+            "--name-status",
+            "-z",
+            "--format=",
+            "-M",
+            sha,
+        )
+        return parse_name_status(out)
+
+    def dest_still_has(self, sha: str) -> bool:
+        """Whether a recorded landing commit is still in the destination."""
+        if (
+            git(
+                "-C",
+                self.destination,
+                "cat-file",
+                "-e",
+                f"{sha}^{{commit}}",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            != 0
+        ):
+            return False
+        return (
+            git(
+                "-C",
+                self.destination,
+                "merge-base",
+                "--is-ancestor",
+                sha,
+                "HEAD",
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
+    def ledger_candidates(self) -> list[str]:
+        """Paths a source commit changed but its landing commit did not.
+
+        The ledger records where each copied commit landed, so the two diffs
+        show exactly what a partial copy left out -- including commits older
+        than the destination's copy cursor.
+        """
+        paths: set[str] = set()
+        for src, dst in self.applied_dest.items():
+            if (
+                git(
+                    "cat-file",
+                    "-e",
+                    f"{src}^{{commit}}",
+                    stderr=subprocess.DEVNULL,
+                ).returncode
+                != 0
+            ):
+                continue
+            if not self.dest_still_has(dst):
+                continue
+            for change in self.read_changes(src):
+                paths.add(change.src)
+                if change.dst:
+                    paths.add(change.dst)
+            for change in self.dest_changes(dst):
+                paths.discard(change.src)
+                if change.dst:
+                    paths.discard(change.dst)
+        return sorted(paths)
+
+    def fill_paths(self, tip: str) -> list[str]:
+        if self.opts.fill_paths:
+            return sorted(set(self.opts.fill_paths))
+        paths = self.ledger_candidates()
+        if self.opts.paths:
+            named = git_out(
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                tip,
+                "--",
+                *self.opts.paths,
+            )
+            allowed = {path for path in named.split("\0") if path}
+            paths = [path for path in paths if path in allowed]
+        if not paths:
+            note(
+                "git copy: no record of paths an earlier copy left out; "
+                "name them with --fill-path"
+            )
+        else:
+            self.fill_found = True
+        return paths
+
+    def plan_fill(self, tip: str) -> list[tuple[str, str, str]]:
+        """Pick the paths to set, asking only about paths to create."""
+        entries: list[tuple[str, str, str]] = []
+        named = bool(self.opts.fill_paths)
+        for path in self.fill_paths(tip):
+            wanted = self.tree_entry(tip, path)
+            if wanted is None:
+                if named:
+                    note(f"git copy: {path} is not a file in {short_sha(tip)}")
+                continue
+            mode, blob = wanted
+            current = self.tree_entry("HEAD", path, dest=True)
+            if current == (mode, blob):
+                continue
+            if current is not None:
+                if self.opts.modify_policy == "skip":
+                    self.decline_path(path)
+                    continue
+                if (
+                    not named
+                    and self.find_basis(tip, path, current[1], "--all") is None
+                ):
+                    note(
+                        f"git copy: {path} has content the source history "
+                        "does not have; leaving it alone (name it with "
+                        "--fill-path to overwrite)"
+                    )
+                    continue
+                entries.append((path, mode, blob))
+                continue
+            if self.decide_new_path(
+                path,
+                tip,
+                "A",
+                "",
+                as_of=True,
+                why=(
+                    f"It would be filled from {short_desc(tip)}, "
+                    "without replaying the commits that changed it."
+                ),
+            ):
+                entries.append((path, mode, blob))
+            else:
+                self.decline_path(path)
+        return entries
+
+    def make_fill_patch(
+        self, entries: list[tuple[str, str, str]], subject: str, out_path: str
+    ) -> bool:
+        """Write one patch that sets each path to its given blob."""
+        self.import_blobs([blob for _, _, blob in entries])
+        with tempfile.TemporaryDirectory(dir=self.patch_dir) as tmp:
+            env = dict(
+                os.environ,
+                GIT_INDEX_FILE=os.path.abspath(os.path.join(tmp, "index")),
+            )
+            read = git(
+                "-C",
+                self.destination,
+                "read-tree",
+                "HEAD",
+                env=env,
+                stderr=subprocess.DEVNULL,
+            )
+            if read.returncode != 0:
+                note("git copy: cannot read the destination tree")
+                return False
+            for path, mode, blob in entries:
+                staged = git(
+                    "-C",
+                    self.destination,
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    f"{mode},{blob},{path}",
+                    env=env,
+                    stderr=subprocess.DEVNULL,
+                )
+                if staged.returncode != 0:
+                    note(f"git copy: cannot prepare {path}")
+                    return False
+            written = git("-C", self.destination, "write-tree", env=env)
+            tree = (written.stdout or "").rstrip("\n")
+            if written.returncode != 0 or not tree:
+                note("git copy: cannot write the fill tree")
+                return False
+            made = git(
+                "-C",
+                self.destination,
+                "commit-tree",
+                tree,
+                "-p",
+                "HEAD",
+                "-m",
+                subject,
+                "--no-gpg-sign",
+            )
+            commit = (made.stdout or "").rstrip("\n")
+            if made.returncode != 0 or not commit:
+                note("git copy: cannot write the fill commit")
+                return False
+            with open(out_path, "wb") as patch:
+                return (
+                    subprocess.run(
+                        [
+                            "git",
+                            "-C",
+                            self.destination,
+                            "format-patch",
+                            "--stdout",
+                            "-1",
+                            commit,
+                        ],
+                        stdout=patch,
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+
+    def apply_fill(self, tip: str, entries: list[tuple[str, str, str]]) -> int:
+        count = f"{len(entries)} path" + ("" if len(entries) == 1 else "s")
+        subject = f"git copy: fill {count} as of {short_sha(tip)}"
+        fd, patch = tempfile.mkstemp(dir=self.patch_dir, prefix="fill.")
+        os.close(fd)
+        if not self.make_fill_patch(entries, subject, patch):
+            return 1
+        with open(patch, "rb") as handle:
+            applied = subprocess.run(
+                ["git", "-C", self.destination, "am", *self.am_args],
+                stdin=handle,
+                check=False,
+            )
+        if applied.returncode == 0:
+            note(f"git copy: filled {count} as of {short_sha(tip)}")
+            return 0
+        git(
+            "-C",
+            self.destination,
+            "am",
+            "--abort",
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        note("git copy: the fill did not apply cleanly")
+        return 1
+
+    def fill(self) -> int:
+        """Set paths to a source revision instead of replaying commits."""
+        self.no_state_writes = True
+        if not self.opts.dry_run:
+            self.check_destination()
+        tip = git_out(
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{self.opts.fill_rev}^{{commit}}",
+        )
+        if not tip:
+            die(f"cannot resolve '{self.opts.fill_rev}'")
+        self.load_ledger()
+        self.load_refusals()
+        self.apply_forgets()
+
+        while True:
+            self.new_asked = []
+            self.new_declined = []
+            self.declined_seen = set()
+            self.remembered = set()
+            try:
+                entries = self.plan_fill(tip)
+            except Undo:
+                continue
+            break
+
+        if self.opts.dry_run:
+            if not entries:
+                if self.fill_found:
+                    note("git copy: nothing to fill")
+                    return 0
+                return 1
+            say(f"Would fill {len(entries)} path(s) from {short_desc(tip)}:")
+            for path, _, _ in entries:
+                say(f"  {path}")
+            if self.remembered:
+                say(
+                    f"\nWould leave out these refused paths "
+                    f"({len(self.remembered)}):"
+                )
+                for path in sorted(self.remembered):
+                    say(f"  {path}")
+            return 0
+
+        if not entries:
+            if self.new_declined:
+                self.print_declined_paths()
+                return 0
+            if not self.fill_found:
+                return 1
+            note("git copy: nothing to fill")
+            return 0
+
+        status = self.apply_fill(tip, entries)
+        self.print_declined_paths()
+        return status
 
     # -- the plan ----------------------------------------------------------
 
@@ -2460,10 +2871,13 @@ class Copy:
 
         if not self.patched:
             if not self.opts.dry_run:
-                try:
-                    os.unlink(self.state_file)
-                except OSError:
-                    pass
+                if self.omitted:
+                    self.save_state()
+                else:
+                    try:
+                        os.unlink(self.state_file)
+                    except OSError:
+                        pass
             if self.new_declined:
                 self.print_declined_paths()
                 return 0
@@ -2497,10 +2911,11 @@ class Copy:
                 return 1
             return 0
 
-        try:
-            os.unlink(self.state_file)
-        except OSError:
-            pass
+        if not self.omitted:
+            try:
+                os.unlink(self.state_file)
+            except OSError:
+                pass
         return 0
 
 
@@ -2541,8 +2956,9 @@ def main(argv: list[str]) -> int:
         os.chdir(toplevel)
 
     try:
-        commits = collect_commits(opts.revs)
-        return Copy(opts, commits).run()
+        if opts.fill:
+            return Copy(opts, []).fill()
+        return Copy(opts, collect_commits(opts.revs)).run()
     except subprocess.CalledProcessError as exc:
         return exc.returncode
     except KeyboardInterrupt:
