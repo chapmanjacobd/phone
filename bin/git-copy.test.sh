@@ -1637,6 +1637,39 @@ case $out in
     *'skipped'*) fail "provider-mixed skipped a commit: $out" ;;
 esac
 
+# A provider skipped while the copy applies blocks its consumer instead of
+# crashing on the failure it returns.
+printf 'base\n' >"$src/skip-provider-clash"
+git -C "$src" add skip-provider-clash
+git -C "$src" commit -qm 'add skip-provider-clash'
+printf 'source\n' >"$src/skip-provider-clash"
+printf 'dep\n' >"$src/skip-provider-dep"
+git -C "$src" add skip-provider-clash skip-provider-dep
+git -C "$src" commit -qm 'add skip-provider-dep and change clash'
+printf 'dep v2\n' >"$src/skip-provider-dep"
+printf 'keep\n' >"$src/skip-provider-kept"
+git -C "$src" add skip-provider-dep skip-provider-kept
+git -C "$src" commit -qm 'change skip-provider-dep and add kept'
+skip_provider_tip=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file skip-provider skip-provider-kept keep
+printf 'phone\n' >"$root/skip-provider/skip-provider-clash"
+git -C "$root/skip-provider" add skip-provider-clash
+git -C "$root/skip-provider" commit -qm 'phone clash'
+got=0
+out=$(git copy --history=full --conflicts=skip "$skip_provider_tip" \
+    "$root/skip-provider" 2>&1) || got=$?
+[ "$got" -eq 0 ] || fail "skip-provider exited $got, want 0"
+case $out in
+    *'Traceback'*) fail "skip-provider crashed: $out" ;;
+esac
+[ -e "$root/skip-provider/skip-provider-dep" ] &&
+    fail 'skip-provider copied a path whose provider was skipped'
+case $out in
+    *'skipped 2 commit(s)'*) ;;
+    *) fail "skip-provider did not skip both commits: $out" ;;
+esac
+
 # --forget asks about the path again, and a yes clears the memory.
 if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then

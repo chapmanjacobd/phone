@@ -2301,9 +2301,9 @@ class Copy:
                     expected=True,
                     left_out=True,
                 )
-            return (
+            return Failure(
                 f"needs {path}; {short_sha(provider)} was skipped",
-                provider in self.expected_skips,
+                expected=provider in self.expected_skips,
             )
 
         # The destination has the path but with different content.
