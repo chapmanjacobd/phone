@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+git rev-parse --verify --quiet HEAD >/dev/null || exit 1
+git rev-list --max-parents=0 HEAD
