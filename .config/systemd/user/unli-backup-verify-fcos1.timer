@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily verification of the local fcos1 restic backup
+ConditionPathExists=%h/.config/unli/backup-fcos1.env
+
+[Timer]
+OnCalendar=*-*-* 06:15:00
+Persistent=true
+RandomizedDelaySec=30m
+Unit=unli-backup-verify-fcos1.service
+
+[Install]
+WantedBy=timers.target
