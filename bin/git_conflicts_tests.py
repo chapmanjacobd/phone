@@ -297,6 +297,13 @@ def test_suggestion_merges_when_both_sides_changed_different_lines(
     assert gc.suggestion(make_conflict(ours, theirs, base)) == expected
 
 
+def test_suggestion_names_overlapping_deletions() -> None:
+    """A merge that only unions deletions does not claim the sides differ."""
+    conflict = make_conflict([], ["a\n", "c\n"], ["a\n", "b\n", "c\n"])
+
+    assert gc.suggestion(conflict) == ("m", "both sides delete overlapping lines")
+
+
 @pytest.mark.parametrize(
     ("key", "expected"),
     [
@@ -367,6 +374,37 @@ def test_merge_combines_edits_that_touch_different_lines(
 ) -> None:
     """Non-overlapping changes from both sides are both kept."""
     assert gc.resolution(make_conflict(ours, theirs, base), "m") == expected
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "base", "expected"),
+    [
+        # One side drops the whole block; the other drops one line in it.
+        ([], ["a\n", "c\n"], ["a\n", "b\n", "c\n"], []),
+        # The deletions cover the block from either end.
+        (["c\n"], ["a\n"], ["a\n", "b\n", "c\n"], []),
+        # Adjacent deletions remove everything without overlapping.
+        (["c\n", "d\n"], ["a\n", "b\n"], ["a\n", "b\n", "c\n", "d\n"], []),
+        # A later deletion inside the merged range is swallowed with it.
+        (
+            ["a\n", "e\n", "g\n"],
+            ["a\n"],
+            ["a\n", "b\n", "c\n", "d\n", "e\n", "f\n", "g\n"],
+            ["a\n"],
+        ),
+    ],
+)
+def test_merge_combines_overlapping_deletions(ours, theirs, base, expected) -> None:
+    """Deleting the same base lines on both sides composes to their union."""
+    assert gc.resolution(make_conflict(ours, theirs, base), "m") == expected
+
+
+def test_merge_rejects_a_rewrite_inside_overlapping_deletions() -> None:
+    """A line rewritten inside a block the other side deletes has nowhere to go."""
+    conflict = make_conflict(["c\n", "X\n"], ["a\n"], ["a\n", "b\n", "c\n", "d\n"])
+
+    with pytest.raises(gc.MergeConflict):
+        gc.resolution(conflict, "m")
 
 
 def test_merge_reports_the_same_line_changed_differently() -> None:
