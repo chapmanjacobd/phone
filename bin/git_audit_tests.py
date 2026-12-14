@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -39,6 +41,7 @@ def test_audit_reviews_code_files_as_full_file_additions(
     git_repo.commit_file("src/app.py", "print('hello')\n", "python")
     git_repo.commit_file("bin/run", "#!/usr/bin/env sh\necho hi\n", "script")
     git_repo.commit_file("assets/logo.svg", "<svg>logo</svg>\n", "svg")
+    git_repo.commit_file("static/app.min.js", "MINIFIED_JS\n", "minified")
     git_repo.commit_file("docs/README.md", "# documentation\n", "docs")
     git_repo.commit_file("data/config.json", '{"key": "value"}\n', "json")
     git_repo.commit_file("data/blob.bin", b"\x00\x01\x02", "binary")
@@ -57,6 +60,8 @@ def test_audit_reviews_code_files_as_full_file_additions(
     assert "bin/run" in out
     assert "logo.svg" not in out
     assert "<svg>" not in out
+    assert "app.min.js" not in out
+    assert "MINIFIED_JS" not in out
     assert "documentation" not in out
     assert "config.json" not in out
     assert "blob.bin" not in out
@@ -70,6 +75,25 @@ def test_audit_reviews_code_files_as_full_file_additions(
     assert (
         git_repo.output("for-each-ref", "--format=%(refname)", "refs/git-review/") == ""
     )
+
+
+def test_audit_honors_review_ignore_config(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The shared review-ignore config excludes matching code files."""
+    git_repo.commit_file("src/app.py", "ALPHA_CODE\n", "app")
+    git_repo.commit_file("src/other.js", "BETA_CODE\n", "other")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "review-ignore"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("*.py\n", encoding="utf-8")
+
+    assert review(ga, monkeypatch, "y\n") == 0
+    out = capsys.readouterr().out
+    assert "BETA_CODE" in out
+    assert "ALPHA_CODE" not in out
 
 
 def test_audit_remembers_seen_files_and_rechecks_changed_content(

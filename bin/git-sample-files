@@ -4,8 +4,12 @@
 """Print random tracked text files that have not been sampled before.
 
 Each sampled path is recorded in the repository's git directory, so later runs
-pick different files until the repository is exhausted. Media, graphics,
-binary, lock, snapshot, and minified files are skipped by default.
+pick different files until the repository is exhausted. Files matching the
+shared review-ignore patterns (media, graphics, binaries, lockfiles, snapshots,
+and minified assets by default) are skipped.
+
+Patterns come from $XDG_CONFIG_HOME/git/review-ignore, or the built-in defaults
+when that file does not exist. Set GIT_REVIEW_IGNORE to use another file.
 
     git sample-files                   # up to 10 unseen files
     git sample-files --count 5         # up to 5 unseen files
@@ -17,7 +21,6 @@ binary, lock, snapshot, and minified files are skipped by default.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import logging
 import os
@@ -25,7 +28,10 @@ import random
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
+
+import git_review_ignore as review_ignore
 
 PROG = "git sample-files"
 LOG = logging.getLogger("git-sample-files")
@@ -33,95 +39,6 @@ STATE_DIR = "git-sample-files"
 SEEN_FILE = "seen.json"
 REGULAR_MODES = frozenset({"100644", "100755"})
 BINARY_PROBE_BYTES = 8192
-
-EXCLUDED_EXTENSIONS = frozenset(
-    {
-        # Graphics and media
-        ".svg",
-        ".svgz",
-        ".png",
-        ".apng",
-        ".jpg",
-        ".jpeg",
-        ".jfif",
-        ".gif",
-        ".webp",
-        ".avif",
-        ".ico",
-        ".cur",
-        ".bmp",
-        ".tif",
-        ".tiff",
-        ".psd",
-        ".xcf",
-        ".ai",
-        ".eps",
-        ".pdf",
-        ".ps",
-        ".heic",
-        ".heif",
-        ".mp3",
-        ".wav",
-        ".flac",
-        ".ogg",
-        ".opus",
-        ".m4a",
-        ".aac",
-        ".mp4",
-        ".m4v",
-        ".mov",
-        ".mkv",
-        ".webm",
-        ".avi",
-        ".wmv",
-        # Fonts
-        ".woff",
-        ".woff2",
-        ".ttf",
-        ".otf",
-        ".eot",
-        # Archives, binaries, and generated files
-        ".bin",
-        ".exe",
-        ".so",
-        ".dylib",
-        ".dll",
-        ".o",
-        ".a",
-        ".class",
-        ".jar",
-        ".zip",
-        ".tar",
-        ".gz",
-        ".bz2",
-        ".xz",
-        ".7z",
-        ".rar",
-        ".wasm",
-        ".lock",
-        ".map",
-        ".snap",
-    }
-)
-EXCLUDED_NAMES = frozenset(
-    {
-        "bun.lockb",
-        "cargo.lock",
-        "composer.lock",
-        "deno.lock",
-        "flake.lock",
-        "gemfile.lock",
-        "go.sum",
-        "npm-shrinkwrap.json",
-        "package-lock.json",
-        "pipfile.lock",
-        "pnpm-lock.yaml",
-        "poetry.lock",
-        "uv.lock",
-        "yarn.lock",
-    }
-)
-EXCLUDED_GLOBS = ("*.min.js", "*.min.css")
 
 
 class SampleError(Exception):
@@ -195,18 +112,6 @@ def save_seen(path: Path, seen: set[str]) -> None:
         raise
 
 
-def is_excluded(path: str, extra_patterns: list[str]) -> bool:
-    """Return whether *path* matches the default or extra exclusions."""
-    name = path.rsplit("/", 1)[-1].lower()
-    if name in EXCLUDED_NAMES:
-        return True
-    if os.path.splitext(name)[1] in EXCLUDED_EXTENSIONS:
-        return True
-    lowered = path.lower()
-    patterns = (*EXCLUDED_GLOBS, *extra_patterns)
-    return any(fnmatch.fnmatchcase(lowered, pattern.lower()) for pattern in patterns)
-
-
 def is_binary_file(path: Path) -> bool:
     """Return whether a file starts with bytes that look binary."""
     try:
@@ -217,7 +122,7 @@ def is_binary_file(path: Path) -> bool:
     return b"\0" in prefix
 
 
-def eligible_files(root: Path, extra_patterns: list[str]) -> list[str]:
+def eligible_files(root: Path, patterns: Sequence[str]) -> list[str]:
     """Return existing tracked regular text files not excluded by type."""
     result = git(["ls-files", "--stage", "-z"], root)
     if result.returncode != 0:
@@ -235,7 +140,7 @@ def eligible_files(root: Path, extra_patterns: list[str]) -> list[str]:
         mode, _oid, stage = fields
         if stage != "0" or mode not in REGULAR_MODES:
             continue
-        if is_excluded(path, extra_patterns):
+        if review_ignore.is_ignored(path, patterns):
             continue
         full = root / path
         if full.is_symlink() or not full.is_file():
@@ -312,7 +217,8 @@ def main(argv: list[str]) -> int:
             print(f"{PROG}: cleared sampled file history", file=sys.stderr)
             return 0
 
-        eligible = eligible_files(root, opts.exclude)
+        patterns = (*review_ignore.load_patterns(), *opts.exclude)
+        eligible = eligible_files(root, patterns)
         if not eligible:
             print(f"{PROG}: no eligible tracked files found", file=sys.stderr)
             return 0
@@ -341,7 +247,7 @@ def main(argv: list[str]) -> int:
         for path in chosen:
             print(path)
         return 0
-    except SampleError as exc:
+    except (OSError, SampleError) as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 2
 

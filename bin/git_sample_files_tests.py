@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,14 @@ import pytest
 from conftest import GitRepo
 
 SCRIPT = Path(__file__).with_name("git-sample-files")
+
+
+def write_ignore_config(patterns: str) -> Path:
+    """Write the shared review-ignore config under XDG_CONFIG_HOME."""
+    path = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "review-ignore"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(patterns, encoding="utf-8")
+    return path
 
 
 def sample(
@@ -146,6 +155,32 @@ def test_no_eligible_files(git_repo: GitRepo) -> None:
     assert result.returncode == 0
     assert result.stdout == ""
     assert "no eligible" in result.stderr.lower()
+
+
+def test_config_file_controls_ignored_patterns(git_repo: GitRepo) -> None:
+    """The shared config file supplies ignore globs in place of built-ins."""
+    git_repo.commit_file("src/app.py", "x = 1\n", "app")
+    git_repo.commit_file("docs/guide.md", "# guide\n", "guide")
+    git_repo.commit_file("assets/logo.svg", "<svg/>\n", "svg")
+    git_repo.commit_file("data/blob.dat", b"abc\0def", "blob")
+    write_ignore_config("# comment\n\n*.md\n")
+
+    paths = sampled_paths(git_repo, "--count=100")
+    assert set(paths) == {"src/app.py", "assets/logo.svg"}
+
+
+def test_env_var_selects_ignore_config(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GIT_REVIEW_IGNORE overrides the default config file path."""
+    git_repo.commit_file("src/app.py", "x = 1\n", "app")
+    git_repo.commit_file("docs/guide.md", "# guide\n", "guide")
+    write_ignore_config("*.py\n")
+    custom = tmp_path / "custom-ignore"
+    custom.write_text("*.md\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_REVIEW_IGNORE", str(custom))
+
+    assert sampled_paths(git_repo, "--count=10") == ["src/app.py"]
 
 
 def test_samples_from_subdirectory_across_repo(git_repo: GitRepo) -> None:

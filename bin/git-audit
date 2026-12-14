@@ -4,8 +4,9 @@
 Each tracked code file at HEAD opens as if added in its own commit after an
 empty pretend upstream. Marking a file seen records its blob in
 .git/git-audit/seen.json, so later audits skip seen files until their content
-changes. SVG, images, binaries, symlinks, documentation, and other non-code
-files are skipped.
+changes. Files matching the shared review-ignore patterns (from
+$XDG_CONFIG_HOME/git/review-ignore or the built-in defaults) are skipped, along
+with symlinks, documentation, and other non-code files.
 
     git audit                  # resume at the first unseen code file
     git audit --dry-run        # review without saving seen state
@@ -28,6 +29,8 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+import git_review_ignore as review_ignore
 
 PROG = "git audit"
 STATE_DIR = "git-audit"
@@ -326,8 +329,10 @@ def blob_prefixes(root, oids, limit=256):
     return prefixes
 
 
-def is_audit_code(path, mode, prefix=None):
+def is_audit_code(path, mode, prefix=None, patterns=()):
     """Return whether *path* is source code rather than an asset or document."""
+    if review_ignore.is_ignored(path, patterns):
+        return False
     name = path.rsplit("/", 1)[-1]
     lower = name.lower()
     if lower in CODE_FILENAMES:
@@ -350,17 +355,25 @@ def is_audit_code(path, mode, prefix=None):
 
 def audit_files(root):
     """Return the tracked code files at HEAD in path order."""
+    try:
+        patterns = review_ignore.load_patterns()
+    except OSError as exc:
+        raise AuditError(f"could not read review-ignore config: {exc}") from exc
     regular = [
         (mode, oid, path)
         for mode, kind, oid, path in head_tree_entries(root)
         if kind == "blob" and mode in ("100644", "100755")
     ]
-    probe_oids = [oid for _mode, oid, path in regular if needs_blob_probe(path)]
+    probe_oids = [
+        oid
+        for _mode, oid, path in regular
+        if not review_ignore.is_ignored(path, patterns) and needs_blob_probe(path)
+    ]
     prefixes = blob_prefixes(root, probe_oids)
     files = [
         AuditFile(path, mode, oid)
         for mode, oid, path in regular
-        if is_audit_code(path, mode, prefixes.get(oid))
+        if is_audit_code(path, mode, prefixes.get(oid), patterns)
     ]
     files.sort(key=lambda entry: entry.path)
     return files

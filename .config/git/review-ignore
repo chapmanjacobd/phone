@@ -1,0 +1,90 @@
+# Files ignored by `git sample-files` and `git audit`.
+# Shell-style globs matched case-insensitively against full path and basename.
+# This file replaces the built-in defaults when present.
+# Blank lines and comments are ignored. Override path with GIT_REVIEW_IGNORE.
+
+# Graphics and media
+*.svg
+*.svgz
+*.png
+*.apng
+*.jpg
+*.jpeg
+*.jfif
+*.gif
+*.webp
+*.avif
+*.ico
+*.cur
+*.bmp
+*.tif
+*.tiff
+*.psd
+*.xcf
+*.ai
+*.eps
+*.pdf
+*.ps
+*.heic
+*.heif
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.opus
+*.m4a
+*.aac
+*.mp4
+*.m4v
+*.mov
+*.mkv
+*.webm
+*.avi
+*.wmv
+
+# Fonts
+*.woff
+*.woff2
+*.ttf
+*.otf
+*.eot
+
+# Archives, binaries, and generated files
+*.bin
+*.exe
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+*.class
+*.jar
+*.zip
+*.tar
+*.gz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.wasm
+*.lock
+*.map
+*.snap
+bun.lockb
+cargo.lock
+composer.lock
+deno.lock
+flake.lock
+gemfile.lock
+go.sum
+npm-shrinkwrap.json
+package-lock.json
+pipfile.lock
+pnpm-lock.yaml
+poetry.lock
+uv.lock
+yarn.lock
+
+# Minified assets
+*.min.js
+*.min.css
