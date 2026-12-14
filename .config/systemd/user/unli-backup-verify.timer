@@ -6,7 +6,7 @@ ConditionPathExists=%h/.config/unli/backup-fcos1.env
 OnCalendar=*-*-* 06:15:00
 Persistent=true
 RandomizedDelaySec=30m
-Unit=unli-backup-verify-fcos1.service
+Unit=unli-backup-verify.service
 
 [Install]
 WantedBy=timers.target
