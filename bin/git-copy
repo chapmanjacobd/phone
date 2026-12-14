@@ -55,7 +55,9 @@
 # separately in <destination>/.git/git-copy/refused.json, which is kept. While
 # the destination lacks a refused path, changes to it are left out of whichever
 # commit touches it, so one refused path does not block the rest of a mixed
-# commit. --add=include overrides the memory, as it does for additions.
+# commit. --add=include overrides the memory, as it does for additions. A path
+# --add=skip leaves out is dropped from a commit the same way, so the rest of
+# that commit still applies.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -191,6 +193,21 @@ class Change:
     kind: str
     src: str
     dst: str = ""
+
+
+@dataclass
+class Failure:
+    """Why a commit cannot get a path it needs.
+
+    reason is reported in the skipped-commit list, and expected marks a skip
+    the options asked for (it keeps the exit status at zero). left_out means
+    the path itself is left out, not that the commit cannot proceed: changes to
+    that path are dropped and the rest of the commit still applies.
+    """
+
+    reason: str
+    expected: bool = False
+    left_out: bool = False
 
 
 def parse_name_status(output: str) -> list[Change]:
@@ -1621,15 +1638,23 @@ class Copy:
 
     def add_synthetic_path(
         self, consumer: str, path: str, base: str
-    ) -> tuple[str, bool] | None:
+    ) -> Failure | None:
         """Add path at the copy's base, short of copying its introduction."""
         policy = self.policy_for("A")
         if path not in self.new_source:
             if policy == "skip":
                 note(f"git copy: --add=skip excludes adding {path}.")
-                return (f"needs {path}, excluded by --add=skip", True)
+                return Failure(
+                    f"needs {path}, excluded by --add=skip",
+                    expected=True,
+                    left_out=True,
+                )
             if policy == "ask" and not self.decide_applying_path(path, base):
-                return (f"needs {path}, which was refused", True)
+                return Failure(
+                    f"needs {path}, which was refused",
+                    expected=True,
+                    left_out=True,
+                )
 
         if policy == "include":
             note(
@@ -1648,9 +1673,8 @@ class Copy:
                 f"git copy: cannot build a synthetic add of {path} "
                 f"at {short_sha(base)}"
             )
-            return (
-                f"needs {path}; could not build an add at {short_sha(base)}",
-                False,
+            return Failure(
+                f"needs {path}; could not build an add at {short_sha(base)}"
             )
         with open(patch, "rb") as patch_file:
             applied = subprocess.run(
@@ -1670,7 +1694,9 @@ class Copy:
             stderr=subprocess.DEVNULL,
         )
         note(f"git copy: could not add {path} as of {short_sha(base)}")
-        return (f"needs {path}; could not add it as of {short_sha(base)}", False)
+        return Failure(
+            f"needs {path}; could not add it as of {short_sha(base)}"
+        )
 
     def dest_has(self, path: str) -> bool:
         return (
@@ -1990,6 +2016,24 @@ class Copy:
             self.changes[sha] = kept
         return removed
 
+    def drop_left_out_path(self, sha: str, path: str) -> bool:
+        """Leave a path out of the copy when the destination will not get it.
+
+        A path the copy leaves out says nothing about the other paths a commit
+        changes. The current commit must lose its change, or the dependency
+        would come straight back; the other commits in the plan are pruned in
+        the same pass so they need no second answer. Returns False when the
+        commit holds a rename or copy that cannot be dropped without the path,
+        which leaves the caller to skip the commit as before.
+        """
+        if not self.drop_path_change(sha, path):
+            return False
+        for other in self.changes:
+            if other != sha:
+                self.drop_path_change(other, path)
+        self.decline_path(path)
+        return True
+
     def narrow_changes(self, changes: list[Change], path: str) -> list[Change]:
         """Keep just the changes a catch-up replay needs for one path.
 
@@ -2030,8 +2074,9 @@ class Copy:
             existed = self.dest_has(path)
             failure = self.resolve_dependency(sha, path, kind, depth)
             if failure is not None:
-                reason, expected = failure
-                self.record_skip(sha, reason, expected)
+                if failure.left_out and self.drop_left_out_path(sha, path):
+                    continue
+                self.record_skip(sha, failure.reason, failure.expected)
                 return 1
             # A path that was absent is checked again: the provider only adds
             # its first version, so the same path may still be behind and
@@ -2100,7 +2145,7 @@ class Copy:
 
     def resolve_dependency(
         self, consumer: str, path: str, kind: str, depth: int
-    ) -> tuple[str, bool] | None:
+    ) -> Failure | None:
         """Make the destination agree with the consumer's pre-image for a path.
 
         Absent paths need the commit that introduces them, and skipping that
@@ -2116,7 +2161,7 @@ class Copy:
                 f"git copy: {consumer_desc} needs {path}, "
                 "but the dependency chain is too deep"
             )
-            return (f"needs {path}; the dependency chain is too deep", False)
+            return Failure(f"needs {path}; the dependency chain is too deep")
 
         dest = git(
             "-C",
@@ -2134,7 +2179,7 @@ class Copy:
                     f"git copy: {consumer_desc} needs {path}, "
                     "but no ancestor introduces it"
                 )
-                return (f"needs {path}; no ancestor introduces it", False)
+                return Failure(f"needs {path}; no ancestor introduces it")
             base = self.base_for(consumer, provider)
             if base is not None:
                 return self.add_synthetic_path(consumer, path, base)
@@ -2146,7 +2191,7 @@ class Copy:
                         f"git copy: {consumer_desc} needs {path}, introduced by "
                         f"{short}, which was already skipped"
                     )
-                    return (
+                    return Failure(
                         f"needs {path}; {short_sha(provider)} was skipped",
                         provider in self.expected_skips,
                     )
@@ -2154,9 +2199,8 @@ class Copy:
                     f"git copy: {consumer_desc} needs {path}, introduced by "
                     f"{short}, which was already tried"
                 )
-                return (
-                    f"needs {path}; {short_sha(provider)} did not supply it",
-                    False,
+                return Failure(
+                    f"needs {path}; {short_sha(provider)} did not supply it"
                 )
 
             self.collect_changes(provider)
@@ -2200,33 +2244,47 @@ class Copy:
                         f"so {short} cannot supply it."
                     )
                     note(f"Use --forget {path} to have it asked about again.")
-                    return (f"needs {path}, which was refused earlier", True)
+                    return Failure(
+                        f"needs {path}, which was refused earlier",
+                        expected=True,
+                        left_out=True,
+                    )
                 if supplied_policy == "ask":
                     note(
                         f"git copy: the {flag} policy left {path} out, "
                         f"so {short} cannot supply it."
                     )
-                    return (f"needs {path}, left out by {flag}=ask", True)
+                    return Failure(
+                        f"needs {path}, left out by {flag}=ask",
+                        expected=True,
+                        left_out=True,
+                    )
                 if supplied_policy in ("skip", "existing"):
                     note(
                         f"git copy: the {flag} policy excludes "
                         f"{supplied_kind or 'these'} changes, "
                         f"so {short} cannot supply {path}."
                     )
-                    return (
+                    return Failure(
                         f"needs {path}, excluded by {flag}={supplied_policy}",
-                        True,
+                        expected=True,
+                        left_out=True,
                     )
                 if self.refused_path_is_out(path):
                     note(f"git copy: {path} was refused earlier.")
-                    return (f"needs {path}, which was refused earlier", True)
+                    return Failure(
+                        f"needs {path}, which was refused earlier",
+                        expected=True,
+                        left_out=True,
+                    )
                 note(
                     f"git copy: the change that would supply {path} "
                     "is not in the copy."
                 )
-                return (
+                return Failure(
                     f"needs {path}, which is not in the copy",
-                    bool(self.opts.paths) or self.needs_path_filter(),
+                    expected=bool(self.opts.paths) or self.needs_path_filter(),
+                    left_out=True,
                 )
 
             self.attempted.add(provider)
@@ -2237,9 +2295,9 @@ class Copy:
                 note(
                     f"git copy: {short} has nothing to apply under the current policies"
                 )
-                return (
+                return Failure(
                     f"needs {path}; {short_sha(provider)} has nothing to apply",
-                    True,
+                    expected=True,
                 )
             return (
                 f"needs {path}; {short_sha(provider)} was skipped",
@@ -2319,9 +2377,9 @@ class Copy:
 
         if self.opts.catch_up == "skip":
             note(f"git copy: skipping {consumer_desc}; {path} is behind the source")
-            return (
+            return Failure(
                 f"needs {path}, which is behind the source (--catch-up=skip)",
-                True,
+                expected=True,
             )
         if self.opts.catch_up != "include" and not self.confirm_include():
             note(f"git copy: leaving {path} to the merge")

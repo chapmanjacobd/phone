@@ -1553,6 +1553,52 @@ case $out in
     *'skipped'*) fail "mixed-rename skipped a commit: $out" ;;
 esac
 
+# A refusal made while the copy is already applying must not take the rest of
+# the commit down either. The file's history is before the copy's base, so the
+# question comes from the synthetic add and not from the plan.
+printf 'refused\n' >"$src/pre-base-refused"
+git -C "$src" add pre-base-refused
+git -C "$src" commit -qm 'add pre-base-refused'
+printf 'keep\n' >"$src/kept-wanted"
+git -C "$src" add kept-wanted
+git -C "$src" commit -qm 'add kept-wanted'
+printf 'refused v2\n' >"$src/pre-base-refused"
+printf 'keep v2\n' >"$src/kept-wanted"
+git -C "$src" add pre-base-refused kept-wanted
+git -C "$src" commit -qm 'change pre-base-refused and kept-wanted'
+pre_base_change=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file apply-time-ask kept-wanted keep
+if ! out=$(printf 'n\n' | git copy --add=ask "$pre_base_change" \
+    "$root/apply-time-ask" 2>&1); then
+    fail "apply-time-ask failed: $out"
+fi
+[ "$(cat "$root/apply-time-ask/kept-wanted")" = 'keep v2' ] ||
+    fail 'apply-time-ask did not copy the wanted change'
+[ -e "$root/apply-time-ask/pre-base-refused" ] &&
+    fail 'apply-time-ask copied the refused path'
+case $out in
+    *'skipped'*) fail "apply-time-ask skipped a commit: $out" ;;
+esac
+case $out in
+    *'pre-base-refused'*) ;;
+    *) fail "apply-time-ask did not report the left-out path: $out" ;;
+esac
+
+# --add=skip leaves the path out the same way instead of skipping the commit.
+new_dst_file apply-time-skip kept-wanted keep
+if ! out=$(git copy --add=skip "$pre_base_change" \
+    "$root/apply-time-skip" 2>&1); then
+    fail "apply-time-skip failed: $out"
+fi
+[ "$(cat "$root/apply-time-skip/kept-wanted")" = 'keep v2' ] ||
+    fail 'apply-time-skip did not copy the wanted change'
+[ -e "$root/apply-time-skip/pre-base-refused" ] &&
+    fail 'apply-time-skip copied the skipped path'
+case $out in
+    *'skipped'*) fail "apply-time-skip skipped a commit: $out" ;;
+esac
+
 # --forget asks about the path again, and a yes clears the memory.
 if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then
