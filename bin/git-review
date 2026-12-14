@@ -915,7 +915,8 @@ def resolve_target(root, base_arg, remote_arg, branch_arg, force):
     else:
         raise ReviewError(
             "no upstream for this branch and no --base; "
-            "pass --base <rev> to choose what to review"
+            "pass --base <rev> to choose what to review, "
+            "or run git audit to review every code file at HEAD"
         )
 
     if base is None:

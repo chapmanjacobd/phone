@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 
@@ -967,7 +968,9 @@ def test_review_requires_an_upstream_or_explicit_base(
     git_repo.commit_file("file.txt", "one\n", "commit")
 
     assert review(gr, monkeypatch, "") != 0
-    assert "upstream" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "upstream" in err
+    assert "git audit" in err
 
 
 def test_approvals_live_in_the_git_directory(gr, git_repo: GitRepo) -> None:

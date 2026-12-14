@@ -1,0 +1,819 @@
+#!/usr/bin/env python3
+"""Audit tracked code files at HEAD as full-file additions.
+
+Each tracked code file at HEAD opens as if added in its own commit after an
+empty pretend upstream. Marking a file seen records its blob in
+.git/git-audit/seen.json, so later audits skip seen files until their content
+changes. SVG, images, binaries, symlinks, documentation, and other non-code
+files are skipped.
+
+    git audit                  # resume at the first unseen code file
+    git audit --dry-run        # review without saving seen state
+
+Keys:
+    y / a   mark the displayed file seen and move to the next unseen file
+    u       mark the displayed file unseen
+    ]       next file             [  previous file
+    ?       show the keys         q  quit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+PROG = "git audit"
+STATE_DIR = "git-audit"
+SEEN_FILE = "seen.json"
+SYNTHETIC_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "git audit",
+    "GIT_AUTHOR_EMAIL": "git-audit@localhost",
+    "GIT_COMMITTER_NAME": "git audit",
+    "GIT_COMMITTER_EMAIL": "git-audit@localhost",
+    "GIT_AUTHOR_DATE": "1700000000 +0000",
+    "GIT_COMMITTER_DATE": "1700000000 +0000",
+}
+CODE_EXTENSIONS = frozenset(
+    {
+        ".ada",
+        ".adb",
+        ".ads",
+        ".ahk",
+        ".asm",
+        ".astro",
+        ".awk",
+        ".bash",
+        ".bat",
+        ".bazel",
+        ".bzl",
+        ".c",
+        ".cairo",
+        ".cc",
+        ".cjs",
+        ".clj",
+        ".cljc",
+        ".cljs",
+        ".cmake",
+        ".cmd",
+        ".coffee",
+        ".cpp",
+        ".cr",
+        ".cs",
+        ".css",
+        ".cue",
+        ".cxx",
+        ".d",
+        ".dart",
+        ".dhall",
+        ".el",
+        ".erl",
+        ".ex",
+        ".exs",
+        ".f",
+        ".f77",
+        ".f90",
+        ".f95",
+        ".fish",
+        ".for",
+        ".fs",
+        ".fsx",
+        ".gemspec",
+        ".go",
+        ".gql",
+        ".gradle",
+        ".graphql",
+        ".groovy",
+        ".h",
+        ".hcl",
+        ".hh",
+        ".hpp",
+        ".hrl",
+        ".hs",
+        ".htm",
+        ".html",
+        ".hxx",
+        ".ino",
+        ".java",
+        ".jl",
+        ".js",
+        ".jsx",
+        ".ksh",
+        ".kt",
+        ".kts",
+        ".less",
+        ".lisp",
+        ".lua",
+        ".m",
+        ".mjs",
+        ".mk",
+        ".ml",
+        ".mli",
+        ".mm",
+        ".moon",
+        ".move",
+        ".mts",
+        ".nim",
+        ".nix",
+        ".nu",
+        ".php",
+        ".pl",
+        ".plsql",
+        ".pm",
+        ".podspec",
+        ".proto",
+        ".ps1",
+        ".psm1",
+        ".purs",
+        ".py",
+        ".pyi",
+        ".pyw",
+        ".r",
+        ".rake",
+        ".rb",
+        ".re",
+        ".rego",
+        ".res",
+        ".rs",
+        ".s",
+        ".sass",
+        ".scala",
+        ".scm",
+        ".scss",
+        ".sed",
+        ".sh",
+        ".sol",
+        ".sql",
+        ".star",
+        ".styl",
+        ".sv",
+        ".svelte",
+        ".swift",
+        ".tcl",
+        ".tf",
+        ".thrift",
+        ".ts",
+        ".tsx",
+        ".v",
+        ".vb",
+        ".vhd",
+        ".vhdl",
+        ".vim",
+        ".vue",
+        ".wat",
+        ".zig",
+        ".zsh",
+    }
+)
+CODE_FILENAMES = frozenset(
+    {
+        ".bash_login",
+        ".bash_profile",
+        ".bashrc",
+        ".profile",
+        ".vimrc",
+        ".zlogin",
+        ".zprofile",
+        ".zshrc",
+        ".zshenv",
+        "build",
+        "build.bazel",
+        "cmakelists.txt",
+        "containerfile",
+        "dockerfile",
+        "gemfile",
+        "gnumakefile",
+        "justfile",
+        "makefile",
+        "meson.build",
+        "module.bazel",
+        "podfile",
+        "rakefile",
+        "vagrantfile",
+        "workspace",
+        "workspace.bazel",
+    }
+)
+NON_CODE_FILENAMES = frozenset(
+    {
+        "authors",
+        "changelog",
+        "copying",
+        "licence",
+        "license",
+        "notice",
+        "readme",
+    }
+)
+KEYS = """\
+y / a   mark the displayed file seen and move to the next unseen file
+u       mark the displayed file unseen
+]       next file                  [  previous file
+?       this help                  q  quit
+"""
+
+
+class AuditError(Exception):
+    """A problem that should end the audit with a message, not a traceback."""
+
+
+# ------------------------------------------------------------------ git access
+
+
+def git(root, args, env=None):
+    """Run git in *root* and return the completed process."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        env=env,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+
+
+@dataclass(frozen=True)
+class AuditFile:
+    """One tracked code file at HEAD and its blob."""
+
+    path: str
+    mode: str
+    oid: str
+
+
+def head_tree_entries(root):
+    """Return (mode, kind, oid, path) tuples from HEAD's tree."""
+    result = git(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "HEAD does not name a commit")
+    entries = []
+    for record in result.stdout.split("\0"):
+        if not record:
+            continue
+        meta, separator, path = record.partition("\t")
+        if not separator:
+            continue
+        mode, kind, oid = meta.split(" ", 2)
+        entries.append((mode, kind, oid, path))
+    return entries
+
+
+def needs_blob_probe(path):
+    """Return whether classifying *path* needs its blob's leading bytes."""
+    name = path.rsplit("/", 1)[-1]
+    lower = name.lower()
+    if lower in CODE_FILENAMES or lower in NON_CODE_FILENAMES:
+        return False
+    return os.path.splitext(name)[1] == ""
+
+
+def blob_prefixes(root, oids, limit=256):
+    """Return each unique blob's first *limit* bytes via one cat-file process."""
+    unique = list(dict.fromkeys(oids))
+    prefixes = {}
+    if not unique:
+        return prefixes
+
+    process = subprocess.Popen(
+        ["git", "cat-file", "--batch"],
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    try:
+        for oid in unique:
+            process.stdin.write(f"{oid}\n".encode())
+            process.stdin.flush()
+            header = process.stdout.readline()
+            if not header:
+                break
+            parts = header.split()
+            if len(parts) < 3 or parts[1] != b"blob":
+                continue
+            remaining = int(parts[2])
+            prefix = bytearray()
+            while remaining:
+                chunk = process.stdout.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                if len(prefix) < limit:
+                    take = min(limit - len(prefix), len(chunk))
+                    prefix.extend(chunk[:take])
+                remaining -= len(chunk)
+            if remaining:
+                break
+            process.stdout.read(1)
+            prefixes[oid] = bytes(prefix)
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.stdout.close()
+        except OSError:
+            pass
+        process.wait()
+    return prefixes
+
+
+def is_audit_code(path, mode, prefix=None):
+    """Return whether *path* is source code rather than an asset or document."""
+    name = path.rsplit("/", 1)[-1]
+    lower = name.lower()
+    if lower in CODE_FILENAMES:
+        return True
+    if lower in NON_CODE_FILENAMES:
+        return False
+    extension = os.path.splitext(name)[1].lower()
+    if extension in CODE_EXTENSIONS:
+        return True
+    if extension:
+        return False
+    if prefix is None:
+        return False
+    if prefix.startswith(b"#!"):
+        return True
+    if mode != "100755":
+        return False
+    return b"\0" not in prefix and not prefix.startswith(b"\x7fELF")
+
+
+def audit_files(root):
+    """Return the tracked code files at HEAD in path order."""
+    regular = [
+        (mode, oid, path)
+        for mode, kind, oid, path in head_tree_entries(root)
+        if kind == "blob" and mode in ("100644", "100755")
+    ]
+    probe_oids = [oid for _mode, oid, path in regular if needs_blob_probe(path)]
+    prefixes = blob_prefixes(root, probe_oids)
+    files = [
+        AuditFile(path, mode, oid)
+        for mode, oid, path in regular
+        if is_audit_code(path, mode, prefixes.get(oid))
+    ]
+    files.sort(key=lambda entry: entry.path)
+    return files
+
+
+def synthetic_env():
+    """Return a deterministic identity for ephemeral audit commit objects."""
+    env = os.environ.copy()
+    env.update(SYNTHETIC_GIT_ENV)
+    return env
+
+
+def synthetic_base_commit(root):
+    """Create an empty-tree commit as the pretend audit upstream."""
+    result = git(root, ["hash-object", "-w", "-t", "tree", "/dev/null"])
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "could not create the empty tree")
+    empty_tree = result.stdout.strip()
+    result = git(
+        root,
+        ["commit-tree", empty_tree, "-m", "git audit base"],
+        env=synthetic_env(),
+    )
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "could not create the audit base")
+    return result.stdout.strip()
+
+
+def synthetic_file_commit(root, entry, base):
+    """Create a dangling commit that adds *entry* as a new file after *base*."""
+    fd, index_path = tempfile.mkstemp(prefix="git-audit-index-")
+    os.close(fd)
+    os.unlink(index_path)
+    env = synthetic_env()
+    env["GIT_INDEX_FILE"] = index_path
+    try:
+        result = git(root, ["read-tree", "--empty"], env=env)
+        if result.returncode != 0:
+            raise AuditError(result.stderr.strip() or "could not empty audit index")
+        result = git(
+            root,
+            [
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"{entry.mode},{entry.oid},{entry.path}",
+            ],
+            env=env,
+        )
+        if result.returncode != 0:
+            raise AuditError(result.stderr.strip() or "could not add audit file")
+        result = git(root, ["write-tree"], env=env)
+        if result.returncode != 0:
+            raise AuditError(result.stderr.strip() or "could not write audit tree")
+        tree = result.stdout.strip()
+        result = git(
+            root,
+            ["commit-tree", tree, "-p", base, "-m", f"audit {entry.path}"],
+            env=env,
+        )
+        if result.returncode != 0:
+            raise AuditError(result.stderr.strip() or "could not create audit commit")
+        return result.stdout.strip()
+    finally:
+        for leftover in (index_path, index_path + ".lock"):
+            try:
+                os.unlink(leftover)
+            except FileNotFoundError:
+                pass
+
+
+def seen_path(root):
+    """Return the file that remembers audited file blobs."""
+    result = git(root, ["rev-parse", "--absolute-git-dir"])
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / STATE_DIR / SEEN_FILE
+
+
+def load_seen(root):
+    """Return the saved path-to-blob seen map."""
+    path = seen_path(root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
+        return {}
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, dict):
+        print(f"{PROG}: ignoring {path}: no seen mapping", file=sys.stderr)
+        return {}
+    return {
+        entry_path: oid
+        for entry_path, oid in seen.items()
+        if isinstance(entry_path, str) and isinstance(oid, str)
+    }
+
+
+def save_seen(root, seen):
+    """Atomically replace the saved audit seen map."""
+    path = seen_path(root)
+    if not seen:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (
+        json.dumps(
+            {
+                "version": 1,
+                "seen": {entry_path: seen[entry_path] for entry_path in sorted(seen)},
+            }
+        )
+        + "\n"
+    )
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".seen-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+# ------------------------------------------------------------------- terminal
+
+
+class Style:
+    """ANSI styling that disappears when colors are unwanted."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
+    def dim(self, text):
+        return self("2", text)
+
+    def bold(self, text):
+        return self("1", text)
+
+    def good(self, text):
+        return self("32", text)
+
+
+def terminal_width():
+    """Return the usable width for headers."""
+    return min(shutil.get_terminal_size((80, 24)).columns, 100)
+
+
+def show_diff(root, args, use_pager):
+    """Show a git diff through git's pager (or plainly when not a terminal)."""
+    env = os.environ.copy()
+    if not use_pager:
+        env["GIT_PAGER"] = "cat"
+        env["PAGER"] = "cat"
+    command = ["git", *args]
+    if sys.stdout.isatty():
+        return subprocess.call(command, cwd=root, env=env)
+    result = subprocess.run(
+        command,
+        cwd=root,
+        env=env,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def read_key(prompt):
+    """Read one key, returning None on end of input and '' for Enter."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        key = line.strip()[:1]
+        sys.stdout.write(key + "\n")
+        return key
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        key = os.read(fd, 1).decode("utf-8", "ignore")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stdout.write("\n")
+    if key == "":
+        return None
+    if key in ("\x03", "\x04"):
+        return "q"
+    if key in ("\r", "\n"):
+        return ""
+    return key
+
+
+# -------------------------------------------------------------------- auditing
+
+
+class AuditReviewer:
+    """Review tracked code files at HEAD as full-file additions."""
+
+    def __init__(self, root, style, use_pager, dry_run):
+        self.root = root
+        self.style = style
+        self.use_pager = use_pager
+        self.dry_run = dry_run
+        self.files = audit_files(root)
+        self.seen = load_seen(root)
+        self.index = 0
+        self._base = None
+        self._commits = {}
+
+    def is_seen(self, entry):
+        """Return whether *entry*'s current content has been seen."""
+        return self.seen.get(entry.path) == entry.oid
+
+    def seen_count(self):
+        """Return how many code files at HEAD have been seen."""
+        return sum(1 for entry in self.files if self.is_seen(entry))
+
+    def notice(self, text):
+        print(self.style.dim(text))
+
+    def persist_seen(self):
+        """Save the seen map unless this is a dry run."""
+        if self.dry_run:
+            return
+        try:
+            save_seen(self.root, self.seen)
+        except (OSError, AuditError) as exc:
+            self.notice(f"could not save audit seen state: {exc}")
+
+    def synthetic_commit(self, entry):
+        """Return the ephemeral commit that adds *entry* as a new file."""
+        key = (entry.path, entry.mode, entry.oid)
+        if key not in self._commits:
+            if self._base is None:
+                self._base = synthetic_base_commit(self.root)
+            self._commits[key] = synthetic_file_commit(self.root, entry, self._base)
+        return self._commits[key]
+
+    def status_parts(self):
+        """Name the seen state and overall progress under the file header."""
+        entry = self.files[self.index]
+        if self.is_seen(entry):
+            state = self.style.good("seen")
+        else:
+            state = self.style.dim("not seen")
+        progress = f"seen {self.seen_count()}/{len(self.files)}"
+        if self.seen_count() == len(self.files):
+            queue = self.style.good(progress)
+        else:
+            queue = self.style.dim(progress)
+        return [state, queue]
+
+    def draw(self):
+        entry = self.files[self.index]
+        print(self.style.dim("─" * terminal_width()))
+        print(
+            f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  "
+            f"{entry.path}"
+        )
+        print("  ·  ".join(self.status_parts()))
+        show_diff(
+            self.root,
+            [
+                "show",
+                "--format=",
+                "--stat",
+                "--patch",
+                self.synthetic_commit(entry),
+            ],
+            self.use_pager,
+        )
+
+    def prompt(self):
+        return (
+            "\n"
+            + self.style.dim(
+                " [y]/[a] mark seen   [u] mark unseen   [ ] file   [?] help   [q]uit"
+            )
+            + "\n > "
+        )
+
+    def next_unseen_index(self):
+        """Move to the next unseen file, wrapping around, or return False."""
+        total = len(self.files)
+        for offset in range(1, total + 1):
+            candidate = (self.index + offset) % total
+            if not self.is_seen(self.files[candidate]):
+                self.index = candidate
+                return True
+        return False
+
+    def mark_current_seen(self):
+        """Remember the displayed file's content and advance to unseen work."""
+        entry = self.files[self.index]
+        if self.is_seen(entry):
+            self.notice(f"already seen: {entry.path}")
+        else:
+            self.seen[entry.path] = entry.oid
+            self.persist_seen()
+            self.notice(f"seen: {entry.path}")
+        return self.next_unseen_index()
+
+    def unsee_current(self):
+        """Forget that the displayed file's content was seen."""
+        entry = self.files[self.index]
+        if entry.path not in self.seen:
+            self.notice("this file is not seen")
+            return
+        self.seen.pop(entry.path, None)
+        self.persist_seen()
+        self.notice(f"marked unseen: {entry.path}")
+
+    def report_progress(self):
+        """Report how many code files remain unseen after this session."""
+        remaining = len(self.files) - self.seen_count()
+        if remaining:
+            print(f"{remaining} code file(s) remain unseen")
+        else:
+            print(f"all {len(self.files)} code file(s) seen")
+
+    def loop(self):
+        redraw = True
+        while True:
+            if redraw:
+                self.draw()
+                prompt = self.prompt()
+            else:
+                prompt = " > "
+            key = read_key(prompt)
+
+            if key is None or key == "q":
+                break
+
+            redraw = True
+            if key == "":
+                pass
+            elif key == "]":
+                if self.index + 1 < len(self.files):
+                    self.index += 1
+                else:
+                    self.notice("last file")
+                    redraw = False
+            elif key == "[":
+                if self.index > 0:
+                    self.index -= 1
+                else:
+                    self.notice("first file")
+                    redraw = False
+            elif key in ("y", "a"):
+                if not self.mark_current_seen():
+                    break
+            elif key == "u":
+                self.unsee_current()
+            elif key == "?":
+                print("\n" + KEYS, end="")
+                redraw = False
+            else:
+                self.notice(f"audit mode does not support {key!r}; use y to mark seen")
+                redraw = False
+
+        self.report_progress()
+        return 0
+
+    def run(self):
+        """Resume at the first unseen code file and review it."""
+        if not self.files:
+            print("No code files in HEAD to audit.")
+            return 0
+        pending = [
+            index for index, entry in enumerate(self.files) if not self.is_seen(entry)
+        ]
+        if not pending:
+            print(f"All {len(self.files)} code file(s) in HEAD are already seen.")
+            return 0
+        already = len(self.files) - len(pending)
+        if already:
+            self.notice(
+                f"resumed with {already} of {len(self.files)} code file(s) seen"
+            )
+        self.index = pending[0]
+        return self.loop()
+
+
+# ------------------------------------------------------------------------ main
+
+
+def repo_root():
+    """Return the top of the current work tree."""
+    result = git(os.getcwd(), ["rev-parse", "--show-toplevel"])
+    if result.returncode != 0:
+        raise AuditError("not inside a git repository")
+    return result.stdout.strip()
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Audit tracked code files at HEAD as full-file additions.",
+        epilog=KEYS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="review without saving seen state",
+    )
+    parser.add_argument(
+        "--no-pager",
+        action="store_true",
+        help="do not use git's pager for the diffs",
+    )
+    parser.add_argument("--no-color", action="store_true", help="disable colors")
+    opts = parser.parse_args(argv)
+
+    style = Style(
+        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
+    try:
+        root = repo_root()
+        reviewer = AuditReviewer(root, style, not opts.no_pager, opts.dry_run)
+        return reviewer.run()
+    except AuditError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
