@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Compare the paths and object ids of two repositories, refs, or directories
+# without fetching either side into the other.
+#
+#   git xnames ../fork HEAD
+#   git xnames ../fork@main:src ../mine@main:src
+#   git xnames --moved --stat ../a ../b
+#
+# Letters follow git: A added, D deleted, M modified, T mode or type changed,
+# R moved (with --moved), = identical (with --same).
+#
+# Exit status: 0 identical, 1 different, 2 usage or resolution error.
+set -euo pipefail
+
+GX_NAME='git xnames'
+self=$(readlink -f -- "$0")
+. "${self%/*}/lib/git-x.sh"
+
+usage() {
+    cat <<'EOF'
+usage: git xnames [options] <a> <b> [-- <glob>...]
+
+Compare two targets path by path. Equal object ids mean equal content, so
+only paths whose ids differ are ever read.
+
+Targets are REPO[@REF][:PATH]; PATH must be a directory and is reported
+relative to itself. Globs after -- filter the reported paths, and * also
+matches "/".
+
+Options:
+  --moved         report identical content at a new path as R old -> new
+  --same          include identical paths, marked with =
+  --status=LIST   only show these letters (D A M T R =)
+  --stat          one-line summary instead of the listing
+  --json          machine-readable summary
+  -q, --quiet     print nothing, use the exit status
+  -z, --zero      separate fields with NUL
+  -h, --help      show this help
+
+Exit status: 0 identical, 1 different, 2 usage or resolution error.
+EOF
+}
+
+moved=0 same=0 quiet=0 stat=0 json=0 zero=0 status_filter=
+positional=()
+globs=()
+
+while (($#)); do
+    case $1 in
+        --moved) moved=1 ;;
+        --same) same=1 ;;
+        -q|--quiet) quiet=1 ;;
+        --stat) stat=1 ;;
+        --json) json=1 ;;
+        -z|--zero) zero=1 ;;
+        --status=*) status_filter=${1#*=} ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; globs=("$@"); break ;;
+        -*) gx_die "unknown option: $1" ;;
+        *) positional+=("$1") ;;
+    esac
+    shift
+done
+
+((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+
+case $status_filter in *=*) same=1 ;; esac
+
+gx_compare "${positional[0]}" "${positional[1]}" "$moved"
+
+added=${#GX_ONLY_B[@]}
+deleted=${#GX_ONLY_A[@]}
+modified=${#GX_MOD[@]}
+mode_only=${#GX_MODE[@]}
+moved_count=${#GX_MOVE_FROM[@]}
+identical=0
+((added + deleted + modified + mode_only + moved_count)) || identical=1
+
+if ((quiet)); then
+    exit $((identical ? 0 : 1))
+fi
+
+if ((json)); then
+    printf '{"added":%d,"deleted":%d,"modified":%d,"mode":%d,"moved":%d,"same":%d,"identical":%s}\n' \
+        "$added" "$deleted" "$modified" "$mode_only" "$moved_count" "$GX_SAME" \
+        "$([ "$identical" = 1 ] && echo true || echo false)"
+    exit $((identical ? 0 : 1))
+fi
+
+if ((stat)); then
+    printf 'added %d, deleted %d, modified %d, mode %d, moved %d, same %d\n' \
+        "$added" "$deleted" "$modified" "$mode_only" "$moved_count" "$GX_SAME"
+    exit $((identical ? 0 : 1))
+fi
+
+declare -A letters=() destinations=()
+if ((moved)); then
+    show=DAMTR
+else
+    show=DAMT
+fi
+((same)) && show="${show}="
+[ -z "$status_filter" ] || show=$status_filter
+
+p=
+for p in "${GX_ONLY_A[@]}"; do
+    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=D; fi
+done
+for p in "${GX_ONLY_B[@]}"; do
+    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=A; fi
+done
+for p in "${GX_MOD[@]}"; do
+    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=M; fi
+done
+for p in "${GX_MODE[@]}"; do
+    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=T; fi
+done
+if ((moved)); then
+    for i in "${!GX_MOVE_FROM[@]}"; do
+        p=${GX_MOVE_FROM[$i]}
+        if gx_glob_match "$p" "${globs[@]}"; then
+            letters[$p]=R
+            destinations[$p]=${GX_MOVE_TO[$i]}
+        fi
+    done
+fi
+if ((same)); then
+    for p in "${GX_SAME_PATHS[@]}"; do
+        if gx_glob_match "$p" "${globs[@]}"; then letters[$p]='='; fi
+    done
+fi
+
+keys=()
+if ((${#letters[@]})); then
+    mapfile -d '' -t keys < <(printf '%s\0' "${!letters[@]}" | LC_ALL=C sort -z)
+fi
+
+for p in "${keys[@]}"; do
+    letter=${letters[$p]}
+    case $show in *"$letter"*) ;; *) continue ;; esac
+    if ((zero)); then
+        printf '%s\0%s\0' "$letter" "$p"
+        [ "$letter" != R ] || printf '%s\0' "${destinations[$p]}"
+    elif [ "$letter" = R ]; then
+        printf 'R %s -> %s\n' "$p" "${destinations[$p]}"
+    else
+        printf '%s %s\n' "$letter" "$p"
+    fi
+done
+
+exit $((identical ? 0 : 1))

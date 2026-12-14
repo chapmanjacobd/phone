@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# List a tree in another repository, ref, or directory.
+#
+#   git xls ../fork@main:src
+#   git xls -l --name-only ../fork
+#
+# Output is git ls-tree -r: "mode type oid<TAB>path" per entry, with -l
+# adding the blob size.
+set -euo pipefail
+
+GX_NAME='git xls'
+self=$(readlink -f -- "$0")
+. "${self%/*}/lib/git-x.sh"
+
+usage() {
+    cat <<'EOF'
+usage: git xls [options] <target>
+
+Targets are REPO[@REF][:PATH]. PATH must be a directory and is listed
+relative to itself.
+
+Options:
+  -l, --long      include the blob size
+      --name-only print only the paths
+  -z, --zero      terminate entries with NUL
+  -h, --help      show this help
+EOF
+}
+
+long=0 name_only=0 zero=0 positional=()
+
+while (($#)); do
+    case $1 in
+        -l|--long) long=1 ;;
+        --name-only) name_only=1 ;;
+        -z|--zero) zero=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) gx_die "unknown option: $1" ;;
+        *) positional+=("$1") ;;
+    esac
+    shift
+done
+
+((${#positional[@]} == 1)) || { usage >&2; exit 2; }
+
+gx_parse_target "${positional[0]}"
+
+args=(-r --full-tree)
+((long)) && args+=(-l)
+((name_only)) && args+=(--name-only)
+((zero)) && args+=(-z)
+
+git -C "$GX_REPO" ls-tree "${args[@]}" "$GX_TREEISH" | {
+    if ((zero)); then
+        cat
+    else
+        tr '\0' '\n'
+    fi
+}

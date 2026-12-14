@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Diff two repositories, refs, or directories that share no history, without
+# fetching one into the other.
+#
+#   git xdiff ../fork HEAD
+#   git xdiff ../fork@main:vendor/lib .@main:lib
+#   git xdiff --stat ../a ../b -- '*.c'
+#
+# Only paths whose object ids differ are materialized, in a temporary
+# directory, and handed to git diff --no-index. Diff options are passed
+# through, so --stat, -w, -U0, and --word-diff all work.
+#
+# Exit status: 0 identical, 1 different, 2 usage or resolution error.
+set -euo pipefail
+
+GX_NAME='git xdiff'
+self=$(readlink -f -- "$0")
+. "${self%/*}/lib/git-x.sh"
+
+usage() {
+    cat <<'EOF'
+usage: git xdiff [diff-options] <a> <b> [-- <glob>...]
+
+Targets are REPO[@REF][:PATH]; PATH must be a directory. Globs after --
+filter the paths that are compared, and * also matches "/".
+
+Submodule entries are reported as Subproject commit lines. Binary files and
+mode changes are reported by git diff itself.
+
+Exit status: 0 identical, 1 different, 2 usage or resolution error.
+EOF
+}
+
+positional=()
+diffargs=()
+globs=()
+
+while (($#)); do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --) shift; globs=("$@"); break ;;
+        -*) diffargs+=("$1") ;;
+        *)
+            if ((${#positional[@]} < 2)); then
+                positional+=("$1")
+            else
+                gx_die "unexpected argument: $1"
+            fi
+            ;;
+    esac
+    shift
+done
+
+((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+
+gx_compare "${positional[0]}" "${positional[1]}"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/a" "$tmp/b"
+
+# gx_gitlink_diff <old-oid> <new-oid> <path>
+gx_gitlink_diff() {
+    local old=$1 new=$2 path=$3
+    printf 'diff --git a/%s b/%s\n' "$path" "$path"
+    if [ -n "$old" ] && [ -n "$new" ]; then
+        printf 'index %s..%s 160000\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-Subproject commit %s\n+Subproject commit %s\n' \
+            "${old:0:7}" "${new:0:7}" "$path" "$path" "$old" "$new"
+    elif [ -n "$old" ]; then
+        printf 'deleted file mode 160000\n--- a/%s\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit %s\n' \
+            "$path" "$old"
+    else
+        printf 'new file mode 160000\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+Subproject commit %s\n' \
+            "$path" "$new"
+    fi
+}
+
+changed=()
+for p in "${GX_ONLY_A[@]}" "${GX_ONLY_B[@]}" "${GX_MOD[@]}" "${GX_MODE[@]}"; do
+    gx_glob_match "$p" "${globs[@]}" && changed+=("$p")
+done
+
+gitlinks=0
+for p in "${changed[@]}"; do
+    aentry=${GX_A[$p]:-}
+    bentry=${GX_B[$p]:-}
+    amode=${aentry%% *}
+    bmode=${bentry%% *}
+    if [ "$amode" = 160000 ] || [ "$bmode" = 160000 ]; then
+        gx_gitlink_diff "${aentry#* }" "${bentry#* }" "$p"
+        gitlinks=1
+        continue
+    fi
+    if [ -n "$aentry" ]; then
+        gx_write_blob "$GX_REPO_A" "${aentry%% *}" "${aentry#* }" "$tmp/a/$p"
+    fi
+    if [ -n "$bentry" ]; then
+        gx_write_blob "$GX_REPO_B" "${bentry%% *}" "${bentry#* }" "$tmp/b/$p"
+    fi
+done
+
+rc=0
+if ((${#changed[@]} == 0)); then
+    exit 0
+fi
+if [ -n "$(ls -A "$tmp/a" 2>/dev/null)" ] || [ -n "$(ls -A "$tmp/b" 2>/dev/null)" ]; then
+    cd "$tmp"
+    set +e
+    git diff --no-index --no-prefix -M "${diffargs[@]}" a b
+    rc=$?
+    set -e
+    if ((rc > 1)); then
+        gx_die "git diff failed with status $rc"
+    fi
+elif ((gitlinks)); then
+    rc=1
+fi
+
+exit "$rc"

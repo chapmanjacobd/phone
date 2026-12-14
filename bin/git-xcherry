@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# List commits whose changes are missing from another repository, matching
+# patches rather than commit hashes.
+#
+#   git xcherry ../upstream ../fork
+#   git xcherry --both ../a ../b
+#
+# The same change cherry-picked or committed independently counts as present
+# on both sides. Merge commits and empty commits carry no patch and are
+# ignored. Nothing is fetched or merged.
+#
+# Exit status: 0 nothing missing, 1 commits missing, 2 usage error.
+set -euo pipefail
+
+GX_NAME='git xcherry'
+self=$(readlink -f -- "$0")
+. "${self%/*}/lib/git-x.sh"
+
+usage() {
+    cat <<'EOF'
+usage: git xcherry [options] <a> <b>
+
+Print the commits in a whose patches are absent from b, newest first, as
+"<target>: <7-char-id> <subject>".
+
+Options:
+  --reverse     print what a is missing from b instead
+  --both        print both directions
+  -q, --quiet   print nothing, use the exit status
+  -h, --help    show this help
+
+Targets are REPO[@REF] and must name whole refs, not directories.
+
+Exit status: 0 nothing missing, 1 commits missing, 2 usage error.
+EOF
+}
+
+reverse=0 both=0 quiet=0 positional=()
+
+while (($#)); do
+    case $1 in
+        --reverse) reverse=1 ;;
+        --both) both=1 ;;
+        -q|--quiet) quiet=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) gx_die "unknown option: $1" ;;
+        *) positional+=("$1") ;;
+    esac
+    shift
+done
+
+((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# gx_patch_ids <target> <output>
+# One "<patch-id> <commit>" line per non-merge commit with a patch.
+gx_patch_ids() {
+    gx_parse_target "$1"
+    [ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: $1"
+    git -C "$GX_REPO" log --no-merges --format='commit %H' -p "$GX_REF" |
+        git patch-id --stable > "$2"
+}
+
+# gx_report <label> <repo> <ref> <own-ids> <other-ids>
+gx_report() {
+    local label=$1 repo=$2 ref=$3 own=$4 other=$5 cid subject pid
+    local -A id_of=() seen=()
+
+    while read -r pid cid; do id_of[$cid]=$pid; done < "$own"
+    while read -r pid _; do seen[$pid]=1; done < "$other"
+
+    while read -r cid subject; do
+        pid=${id_of[$cid]:-}
+        [ -n "$pid" ] || continue        # empty commit: no patch to match
+        [ -z "${seen[$pid]+x}" ] || continue
+        found=1
+        ((quiet)) && continue
+        printf '%s: %s %s\n' "$label" "${cid:0:7}" "$subject"
+    done < <(git -C "$repo" log --no-merges --format='%H %s' "$ref")
+}
+
+gx_parse_target "${positional[0]}"
+[ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: ${positional[0]}"
+label_a=$GX_TARGET repo_a=$GX_REPO ref_a=$GX_REF
+
+gx_parse_target "${positional[1]}"
+[ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: ${positional[1]}"
+label_b=$GX_TARGET repo_b=$GX_REPO ref_b=$GX_REF
+
+gx_patch_ids "$label_a" "$tmp/a.ids"
+gx_patch_ids "$label_b" "$tmp/b.ids"
+
+found=0
+if ((reverse)); then
+    gx_report "$label_b" "$repo_b" "$ref_b" "$tmp/b.ids" "$tmp/a.ids"
+elif ((both)); then
+    gx_report "$label_a" "$repo_a" "$ref_a" "$tmp/a.ids" "$tmp/b.ids"
+    gx_report "$label_b" "$repo_b" "$ref_b" "$tmp/b.ids" "$tmp/a.ids"
+else
+    gx_report "$label_a" "$repo_a" "$ref_a" "$tmp/a.ids" "$tmp/b.ids"
+fi
+
+exit $((found ? 1 : 0))

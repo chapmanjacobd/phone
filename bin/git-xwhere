@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Find which repositories, refs, or directories contain a given file content.
+#
+#   git xwhere ../fork@main:src/lib.c ../mine ../vendor
+#   git xwhere --oid 8d0e4c... ../a ../b
+#
+# The source is a target naming a file, or a full object id with --oid. Every
+# path in the search targets whose object id matches is printed.
+#
+# Exit status: 0 found, 1 not found, 2 usage or resolution error.
+set -euo pipefail
+
+GX_NAME='git xwhere'
+self=$(readlink -f -- "$0")
+. "${self%/*}/lib/git-x.sh"
+
+usage() {
+    cat <<'EOF'
+usage: git xwhere [options] <source> [<target>...]
+
+Print every path in the targets whose content is exactly the source's.
+The source is a target naming a file, or an object id with --oid. With no
+targets, "." is searched.
+
+Options:
+      --oid    treat the source as a full object id
+  -z, --zero   separate the target label and the path with NUL
+  -h, --help   show this help
+
+Exit status: 0 found, 1 not found, 2 usage or resolution error.
+EOF
+}
+
+oid_mode=0 zero=0 positional=()
+
+while (($#)); do
+    case $1 in
+        --oid) oid_mode=1 ;;
+        -z|--zero) zero=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) gx_die "unknown option: $1" ;;
+        *) positional+=("$1") ;;
+    esac
+    shift
+done
+
+((${#positional[@]} >= 1)) || { usage >&2; exit 2; }
+
+oid=${positional[0]}
+if ((oid_mode)); then
+    [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+        gx_die "not a full object id: $oid"
+    targets=("${positional[@]:1}")
+else
+    gx_parse_target "$oid" 1
+    [ -n "$GX_PATH" ] || gx_die "source must name a file: $oid"
+    oid=$(git -C "$GX_REPO" rev-parse --verify --quiet --end-of-options "$GX_TREEISH") ||
+        gx_die "cannot resolve $GX_TARGET"
+    targets=("${positional[@]:1}")
+fi
+
+((${#targets[@]})) || targets=(.)
+
+found=0
+declare -A GX_SCAN=()
+for target in "${targets[@]}"; do
+    gx_load "$target" GX_SCAN
+    label=${GX_LAST_LABEL%:}
+    keys=()
+    if ((${#GX_SCAN[@]})); then
+        mapfile -d '' -t keys < <(printf '%s\0' "${!GX_SCAN[@]}" | LC_ALL=C sort -z)
+    fi
+    for path in "${keys[@]}"; do
+        [ "${GX_SCAN[$path]#* }" = "$oid" ] || continue
+        found=1
+        if ((zero)); then
+            printf '%s\0%s\0' "$label" "$path"
+        else
+            printf '%s:%s\n' "$label" "$path"
+        fi
+    done
+done
+
+exit $((found ? 0 : 1))
