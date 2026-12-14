@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Audit tracked code files at HEAD as full-file additions.
+"""Audit tracked code files across history, oldest commit first.
 
-Each tracked code file at HEAD opens as if added in its own commit after an
-empty pretend upstream. Marking a file seen records its blob in
-.git/git-audit/seen.json, so later audits skip seen files until their content
-changes. Files matching the shared review-ignore patterns (from
-$XDG_CONFIG_HOME/git/review-ignore or the built-in defaults) are skipped, along
-with symlinks, documentation, and other non-code files.
+By default each commit from the root commit forward to HEAD is shown with its
+changed code files, skipping files whose path and blob have already been seen.
+--reverse starts at the HEAD commit and walks backward. --one-file instead
+reviews the current HEAD tree one file at a time, each as a full-file addition
+from an empty pretend upstream. Seen blobs are recorded in
+.git/git-audit/seen.json. Files matching the shared review-ignore patterns
+(from $XDG_CONFIG_HOME/git/review-ignore or the built-in defaults) are skipped,
+along with symlinks, documentation, and other non-code files.
 
-    git audit                  # resume at the first unseen code file
+    git audit                  # root commit -> HEAD, skipping seen files
+    git audit --reverse        # HEAD commit -> root, skipping seen files
+    git audit --one-file       # HEAD files one at a time as new-file additions
     git audit --dry-run        # review without saving seen state
 
 Keys:
-    y / a   mark the displayed file seen and move to the next unseen file
-    u       mark the displayed file unseen
-    ]       next file             [  previous file
+    y / a   mark the displayed files seen and move to the next unseen unit
+    u       mark the displayed files unseen
+    ]       next unit             [  previous unit
     ?       show the keys         q  quit
 """
 
@@ -215,9 +219,9 @@ NON_CODE_FILENAMES = frozenset(
     }
 )
 KEYS = """\
-y / a   mark the displayed file seen and move to the next unseen file
-u       mark the displayed file unseen
-]       next file                  [  previous file
+y / a   mark the displayed files seen and move to the next unseen one
+u       mark the displayed files unseen
+]       next                      [  previous
 ?       this help                  q  quit
 """
 
@@ -353,12 +357,18 @@ def is_audit_code(path, mode, prefix=None, patterns=()):
     return b"\0" not in prefix and not prefix.startswith(b"\x7fELF")
 
 
-def audit_files(root):
-    """Return the tracked code files at HEAD in path order."""
+def review_patterns():
+    """Return the shared review-ignore patterns."""
     try:
-        patterns = review_ignore.load_patterns()
+        return review_ignore.load_patterns()
     except OSError as exc:
         raise AuditError(f"could not read review-ignore config: {exc}") from exc
+
+
+def audit_files(root, patterns=None):
+    """Return the tracked code files at HEAD in path order."""
+    if patterns is None:
+        patterns = review_patterns()
     regular = [
         (mode, oid, path)
         for mode, kind, oid, path in head_tree_entries(root)
@@ -377,6 +387,77 @@ def audit_files(root):
     ]
     files.sort(key=lambda entry: entry.path)
     return files
+
+
+def first_parent(root, sha):
+    """Return *sha*'s first parent commit ID, or None for a root commit."""
+    result = git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^1"])
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def commit_list(root, reverse=False):
+    """Return ancestors of HEAD root-first, or HEAD-first with *reverse*."""
+    args = ["rev-list", "--topo-order"]
+    if not reverse:
+        args.append("--reverse")
+    args.append("HEAD")
+    result = git(root, args)
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "HEAD does not name a commit")
+    return result.stdout.split()
+
+
+def commit_raw_entries(root, sha):
+    """Return changed regular blobs in *sha* as (mode, oid, path) tuples."""
+    parent = first_parent(root, sha)
+    if parent is None:
+        args = [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--raw",
+            "-r",
+            "-z",
+            "--no-renames",
+            sha,
+        ]
+    else:
+        args = [
+            "diff-tree",
+            "--no-commit-id",
+            "--raw",
+            "-r",
+            "-z",
+            "--no-renames",
+            parent,
+            sha,
+        ]
+    result = git(root, args)
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or f"could not read commit {sha}")
+    records = result.stdout.split("\0")
+    entries = []
+    index = 0
+    while index + 1 < len(records):
+        header = records[index]
+        path = records[index + 1]
+        index += 2
+        if not header.startswith(":"):
+            continue
+        fields = header[1:].split()
+        if len(fields) < 5:
+            continue
+        new_mode = fields[1]
+        new_oid = fields[3]
+        status = fields[4]
+        if status.startswith("D") or new_mode not in ("100644", "100755"):
+            continue
+        if not new_oid or set(new_oid) == {"0"}:
+            continue
+        entries.append((new_mode, new_oid, path))
+    return entries
 
 
 def synthetic_env():
@@ -593,15 +674,17 @@ def read_key(prompt):
 # -------------------------------------------------------------------- auditing
 
 
-class AuditReviewer:
-    """Review tracked code files at HEAD as full-file additions."""
+class OneFileReviewer:
+    """Review tracked code files at HEAD one at a time as full-file additions."""
 
-    def __init__(self, root, style, use_pager, dry_run):
+    def __init__(self, root, style, use_pager, dry_run, reverse=False):
         self.root = root
         self.style = style
         self.use_pager = use_pager
         self.dry_run = dry_run
         self.files = audit_files(root)
+        if reverse:
+            self.files.reverse()
         self.seen = load_seen(root)
         self.index = 0
         self._base = None
@@ -781,6 +864,272 @@ class AuditReviewer:
         return self.loop()
 
 
+class HistoryReviewer:
+    """Review changed code files commit by commit across history."""
+
+    def __init__(self, root, style, use_pager, dry_run, reverse=False):
+        self.root = root
+        self.style = style
+        self.use_pager = use_pager
+        self.dry_run = dry_run
+        self.patterns = review_patterns()
+        self.commits = commit_list(root, reverse)
+        self.seen = load_seen(root)
+        self.index = 0
+        self.completed = False
+        self._entries = {}
+        self._prefixes = {}
+        self._subjects = {}
+
+    def is_seen(self, entry):
+        """Return whether *entry*'s path and blob have been seen."""
+        return self.seen.get(entry.path) == entry.oid
+
+    def notice(self, text):
+        print(self.style.dim(text))
+
+    def persist_seen(self):
+        """Save the seen map unless this is a dry run."""
+        if self.dry_run:
+            return
+        try:
+            save_seen(self.root, self.seen)
+        except (OSError, AuditError) as exc:
+            self.notice(f"could not save audit seen state: {exc}")
+
+    def subject(self, sha):
+        """Return the one-line subject of *sha*."""
+        if sha not in self._subjects:
+            result = git(self.root, ["log", "-1", "--format=%s", sha])
+            self._subjects[sha] = result.stdout.rstrip("\n")
+        return self._subjects[sha]
+
+    def entries(self, sha):
+        """Return *sha*'s changed regular code files."""
+        if sha not in self._entries:
+            raw = commit_raw_entries(self.root, sha)
+            probe_oids = [
+                oid
+                for _mode, oid, path in raw
+                if oid not in self._prefixes
+                and not review_ignore.is_ignored(path, self.patterns)
+                and needs_blob_probe(path)
+            ]
+            if probe_oids:
+                self._prefixes.update(blob_prefixes(self.root, probe_oids))
+            entries = [
+                AuditFile(path, mode, oid)
+                for mode, oid, path in raw
+                if is_audit_code(path, mode, self._prefixes.get(oid), self.patterns)
+            ]
+            entries.sort(key=lambda entry: entry.path)
+            self._entries[sha] = entries
+        return self._entries[sha]
+
+    def unseen_entries(self, sha):
+        """Return *sha*'s changed code files whose blobs are not seen."""
+        return [entry for entry in self.entries(sha) if not self.is_seen(entry)]
+
+    def shown_entries(self, sha):
+        """Show unseen files when there are some, else the whole code diff."""
+        unseen = self.unseen_entries(sha)
+        return unseen if unseen else self.entries(sha)
+
+    def show_commit(self, sha, entries):
+        """Show *sha*'s diff limited to *entries*."""
+        paths = [entry.path for entry in entries]
+        parent = first_parent(self.root, sha)
+        if parent is None:
+            args = [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "--stat",
+                "--patch",
+                "--no-renames",
+                sha,
+                "--",
+                *paths,
+            ]
+        else:
+            args = [
+                "diff-tree",
+                "--no-commit-id",
+                "-r",
+                "--stat",
+                "--patch",
+                "--no-renames",
+                parent,
+                sha,
+                "--",
+                *paths,
+            ]
+        show_diff(self.root, args, self.use_pager)
+
+    def status_parts(self, sha):
+        """Name the seen state and changed-file count under the header."""
+        entries = self.entries(sha)
+        unseen = self.unseen_entries(sha)
+        if unseen:
+            state = self.style.dim("not seen")
+            progress = f"{len(unseen)} of {len(entries)} file(s) unseen"
+        else:
+            state = self.style.good("seen")
+            progress = f"{len(entries)} file(s)"
+        return [state, self.style.dim(progress)]
+
+    def draw(self):
+        sha = self.commits[self.index]
+        shown = self.shown_entries(sha)
+        print(self.style.dim("─" * terminal_width()))
+        print(
+            f"{self.style.bold(f'commit {self.index + 1}/{len(self.commits)}')}  "
+            f"{sha[:7]}  {self.subject(sha)}"
+        )
+        print("  ·  ".join(self.status_parts(sha)))
+        self.show_commit(sha, shown)
+
+    def prompt(self):
+        return (
+            "\n"
+            + self.style.dim(
+                " [y]/[a] mark seen   [u] mark unseen   [ ] commit   [?] help   [q]uit"
+            )
+            + "\n > "
+        )
+
+    def next_unseen_index(self):
+        """Move to the next commit with unseen code, wrapping, or return False."""
+        total = len(self.commits)
+        for offset in range(1, total + 1):
+            candidate = (self.index + offset) % total
+            sha = self.commits[candidate]
+            if self.unseen_entries(sha):
+                self.index = candidate
+                return True
+        return False
+
+    def mark_current_seen(self):
+        """Remember the displayed commit's unseen files and advance."""
+        sha = self.commits[self.index]
+        unseen = self.unseen_entries(sha)
+        if not unseen:
+            self.notice(f"already seen: {sha[:7]} {self.subject(sha)}")
+        else:
+            for entry in unseen:
+                self.seen[entry.path] = entry.oid
+            self.persist_seen()
+            self.notice(f"seen {len(unseen)} file(s) in {sha[:7]}: {self.subject(sha)}")
+        return self.next_unseen_index()
+
+    def unsee_current(self):
+        """Forget that the displayed commit's code files were seen."""
+        sha = self.commits[self.index]
+        removed = [
+            entry
+            for entry in self.entries(sha)
+            if self.seen.get(entry.path) == entry.oid
+        ]
+        if not removed:
+            self.notice("no files in this commit are seen")
+            return
+        for entry in removed:
+            self.seen.pop(entry.path, None)
+        self.persist_seen()
+        self.notice(f"marked {len(removed)} file(s) unseen in {sha[:7]}")
+
+    def next_visible_index(self, start, step):
+        """Return the next commit index with code files in *step* order."""
+        index = start
+        while 0 <= index < len(self.commits):
+            if self.entries(self.commits[index]):
+                return index
+            index += step
+        return None
+
+    def report_progress(self):
+        """Report whether the history audit was completed in this session."""
+        if self.completed:
+            print(f"all {len(self.commits)} commit(s) audited")
+        else:
+            print("audit progress saved")
+
+    def loop(self):
+        redraw = True
+        while True:
+            if redraw:
+                self.draw()
+                prompt = self.prompt()
+            else:
+                prompt = " > "
+            key = read_key(prompt)
+
+            if key is None or key == "q":
+                break
+
+            redraw = True
+            if key == "":
+                pass
+            elif key == "]":
+                index = self.next_visible_index(self.index + 1, 1)
+                if index is None:
+                    self.notice("last commit")
+                    redraw = False
+                else:
+                    self.index = index
+            elif key == "[":
+                index = self.next_visible_index(self.index - 1, -1)
+                if index is None:
+                    self.notice("first commit")
+                    redraw = False
+                else:
+                    self.index = index
+            elif key in ("y", "a"):
+                if not self.mark_current_seen():
+                    self.completed = True
+                    break
+            elif key == "u":
+                self.unsee_current()
+            elif key == "?":
+                print("\n" + KEYS, end="")
+                redraw = False
+            else:
+                self.notice(f"audit does not support {key!r}; use y to mark seen")
+                redraw = False
+
+        self.report_progress()
+        return 0
+
+    def run(self):
+        """Resume at the first commit in order with unseen code files."""
+        if not self.commits:
+            print("No commits in HEAD's history to audit.")
+            return 0
+        pending = None
+        saw_code = False
+        for index, sha in enumerate(self.commits):
+            entries = self.entries(sha)
+            if not entries:
+                continue
+            saw_code = True
+            if any(not self.is_seen(entry) for entry in entries):
+                pending = index
+                break
+        if not saw_code:
+            print("No code files in HEAD's history to audit.")
+            return 0
+        if pending is None:
+            print(
+                f"All {len(self.commits)} commit(s) in HEAD's history are already seen."
+            )
+            return 0
+        if self.seen:
+            self.notice(f"resumed with {len(self.seen)} code file(s) seen")
+        self.index = pending
+        return self.loop()
+
+
 # ------------------------------------------------------------------------ main
 
 
@@ -795,9 +1144,22 @@ def repo_root():
 def main(argv):
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Audit tracked code files at HEAD as full-file additions.",
+        description="Audit tracked code files across history.",
         epilog=KEYS,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--one-file",
+        action="store_true",
+        help="review HEAD files one at a time as full-file additions",
+    )
+    parser.add_argument(
+        "--reverse",
+        action="store_true",
+        help=(
+            "start at the HEAD commit and walk backward through history "
+            "(reverse file order with --one-file)"
+        ),
     )
     parser.add_argument(
         "-n",
@@ -818,7 +1180,14 @@ def main(argv):
     )
     try:
         root = repo_root()
-        reviewer = AuditReviewer(root, style, not opts.no_pager, opts.dry_run)
+        if opts.one_file:
+            reviewer = OneFileReviewer(
+                root, style, not opts.no_pager, opts.dry_run, opts.reverse
+            )
+        else:
+            reviewer = HistoryReviewer(
+                root, style, not opts.no_pager, opts.dry_run, opts.reverse
+            )
         return reviewer.run()
     except AuditError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)

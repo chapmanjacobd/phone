@@ -50,7 +50,7 @@ def test_audit_reviews_code_files_as_full_file_additions(
     git_repo.run_git("commit", "-m", "symlink")
     head = git_repo.rev_parse()
 
-    assert review(ga, monkeypatch, "y\ny\n") == 0
+    assert review(ga, monkeypatch, "y\ny\n", "--one-file") == 0
 
     out = capsys.readouterr().out
     assert "print('hello')" in out
@@ -90,7 +90,7 @@ def test_audit_honors_review_ignore_config(
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("*.py\n", encoding="utf-8")
 
-    assert review(ga, monkeypatch, "y\n") == 0
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
     out = capsys.readouterr().out
     assert "BETA_CODE" in out
     assert "ALPHA_CODE" not in out
@@ -106,23 +106,23 @@ def test_audit_remembers_seen_files_and_rechecks_changed_content(
     git_repo.commit_file("a.py", "one\n", "a")
     git_repo.commit_file("b.py", "two\n", "b")
 
-    assert review(ga, monkeypatch, "y\nq\n") == 0
+    assert review(ga, monkeypatch, "y\nq\n", "--one-file") == 0
     first = capsys.readouterr().out
     assert "one" in first
     assert set(audit_seen(ga, git_repo)) == {"a.py"}
 
-    assert review(ga, monkeypatch, "y\nq\n") == 0
+    assert review(ga, monkeypatch, "y\nq\n", "--one-file") == 0
     second = capsys.readouterr().out
     assert "two" in second
     assert "one" not in second
     assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py"}
 
-    assert review(ga, monkeypatch, "") == 0
+    assert review(ga, monkeypatch, "", "--one-file") == 0
     third = capsys.readouterr().out
     assert "already seen" in third
 
     git_repo.commit_file("a.py", "one changed\n", "a changed")
-    assert review(ga, monkeypatch, "y\n") == 0
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
     fourth = capsys.readouterr().out
     assert "one changed" in fourth
     assert "two" not in fourth
@@ -135,7 +135,7 @@ def test_audit_dry_run_saves_no_seen_files(
     """A dry audit leaves the seen state untouched."""
     git_repo.commit_file("a.py", "a\n", "a")
 
-    assert review(ga, monkeypatch, "y\n", "--dry-run") == 0
+    assert review(ga, monkeypatch, "y\n", "--dry-run", "--one-file") == 0
 
     assert not ga.seen_path(git_repo.path).exists()
 
@@ -150,15 +150,15 @@ def test_audit_u_marks_a_seen_file_unseen(
     git_repo.commit_file("a.py", "alpha\n", "a")
     git_repo.commit_file("b.py", "beta\n", "b")
 
-    assert review(ga, monkeypatch, "y\nq\n") == 0
+    assert review(ga, monkeypatch, "y\nq\n", "--one-file") == 0
     assert set(audit_seen(ga, git_repo)) == {"a.py"}
     capsys.readouterr()
 
-    assert review(ga, monkeypatch, "[\nu\nq\n") == 0
+    assert review(ga, monkeypatch, "[\nu\nq\n", "--one-file") == 0
     assert audit_seen(ga, git_repo) == {}
     capsys.readouterr()
 
-    assert review(ga, monkeypatch, "q\n") == 0
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
     assert "alpha" in capsys.readouterr().out
     assert audit_seen(ga, git_repo) == {}
 
@@ -172,8 +172,86 @@ def test_audit_does_not_commit_staged_work(
     git_repo.run_git("add", "--", "a.py")
     head = git_repo.rev_parse()
 
-    assert review(ga, monkeypatch, "q\n") == 0
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
 
     assert git_repo.rev_parse() == head
     assert git_repo.output("diff", "--cached", "--name-only") == "a.py"
     assert git_repo.output("show", "HEAD:a.py") == "committed"
+
+
+def test_history_audit_walks_root_to_head(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The default mode reviews changed code commits from root toward HEAD."""
+    git_repo.commit_file("a.py", "alpha one\n", "root")
+    git_repo.commit_file("assets/logo.svg", "<svg/>\n", "svg")
+    git_repo.commit_file("b.py", "beta one\n", "second")
+    git_repo.file("a.py").write_text("alpha two\n")
+    git_repo.run_git("add", "--", "a.py")
+    git_repo.run_git("commit", "-m", "third")
+    git_repo.commit_file("docs/README.md", "# docs\n", "docs")
+
+    assert review(ga, monkeypatch, "y\ny\ny\n") == 0
+
+    out = capsys.readouterr().out
+    assert "alpha one" in out
+    assert "beta one" in out
+    assert "alpha two" in out
+    assert out.index("alpha one") < out.index("beta one") < out.index("alpha two")
+    assert "logo.svg" not in out
+    assert "README.md" not in out
+    assert audit_seen(ga, git_repo) == {
+        "a.py": git_repo.output("rev-parse", "HEAD:a.py"),
+        "b.py": git_repo.output("rev-parse", "HEAD:b.py"),
+    }
+
+
+def test_history_audit_skips_seen_commits_on_resume(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Later runs skip commits whose changed code blobs are already seen."""
+    git_repo.commit_file("a.py", "alpha\n", "root")
+    git_repo.commit_file("b.py", "beta\n", "second")
+    git_repo.commit_file("c.py", "gamma\n", "third")
+
+    assert review(ga, monkeypatch, "y\nq\n") == 0
+    assert set(audit_seen(ga, git_repo)) == {"a.py"}
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "y\nq\n") == 0
+    second = capsys.readouterr().out
+    assert "alpha" not in second
+    assert "beta" in second
+    assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py"}
+
+    assert review(ga, monkeypatch, "y\n") == 0
+    third = capsys.readouterr().out
+    assert "gamma" in third
+    assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py", "c.py"}
+
+    assert review(ga, monkeypatch, "") == 0
+    assert "already seen" in capsys.readouterr().out
+
+
+def test_history_audit_reverse_starts_at_head(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--reverse reviews HEAD's commit first and walks backward to the root."""
+    git_repo.commit_file("a.py", "alpha\n", "root")
+    git_repo.commit_file("b.py", "beta\n", "second")
+    git_repo.commit_file("c.py", "gamma\n", "third")
+
+    assert review(ga, monkeypatch, "y\ny\ny\n", "--reverse") == 0
+
+    out = capsys.readouterr().out
+    assert out.index("gamma") < out.index("beta") < out.index("alpha")
+    assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py", "c.py"}
