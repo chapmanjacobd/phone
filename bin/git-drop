@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Remove commits from the current branch without adding a revert commit.
+
+``git drop COMMIT...`` rewrites the branch as if each named commit had its
+line changed from ``pick`` to ``drop`` in an interactive rebase: the commits
+disappear and the commits after them are replayed. The working tree ends at
+the rewritten tip, so the changes those commits made are gone.
+
+Only commits on HEAD's first-parent history can be dropped. Root commits and
+merge commits are refused. The index and tracked files must be clean, and no
+merge, pick, or rebase may be in progress.
+
+Each target is handled with ``git rebase --onto COMMIT^ COMMIT``, so a
+conflicting replay stops with the rebase in place. Resolve it and continue
+with ``git rebase --continue``, or run ``git abort`` to restore the branch.
+
+The old tip is printed before anything changes. It stays reachable through
+the reflog, ORIG_HEAD, and that printed ``git reset --hard`` command, so no
+backup branch is created.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import shlex
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+PROG = "git drop"
+LOG = logging.getLogger("git-drop")
+SHORT_LEN = 7
+OPERATION_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+)
+
+
+class DropError(RuntimeError):
+    """Raised when a requested drop cannot be done safely."""
+
+
+def abbrev(sha: str) -> str:
+    """Return the short form of *sha* used in output."""
+    return sha[:SHORT_LEN]
+
+
+def git(
+    args: Sequence[str],
+    *,
+    check: bool = True,
+    capture: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git command, optionally letting it inherit the terminal."""
+    command = ["git", *args]
+    LOG.debug("$ %s", shlex.join(command))
+    result = subprocess.run(
+        command,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=capture,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        detail = (result.stderr or "").strip() or f"{shlex.join(command)} failed"
+        raise DropError(detail)
+    return result
+
+
+def resolve(revision: str) -> str:
+    """Resolve a revision to a full commit SHA."""
+    result = git(
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{revision}^{{commit}}",
+        ],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise DropError(f"not a commit: {revision}")
+    return result.stdout.strip()
+
+
+def subject(sha: str) -> str:
+    """Return the subject line of *sha*."""
+    return git(["show", "-s", "--format=%s", sha]).stdout.strip()
+
+
+def parents(sha: str) -> list[str]:
+    """Return the parent SHAs of *sha*, oldest first."""
+    fields = git(["rev-list", "--parents", "-n", "1", sha]).stdout.split()
+    return fields[1:]
+
+
+def is_ancestor(ancestor: str, descendant: str) -> bool:
+    """Return whether *ancestor* is part of the history of *descendant*."""
+    result = git(["merge-base", "--is-ancestor", ancestor, descendant], check=False)
+    return result.returncode == 0
+
+
+def on_first_parent(sha: str) -> bool:
+    """Return whether *sha* is on HEAD's first-parent history."""
+    return sha in git(["rev-list", "--first-parent", "HEAD"]).stdout.split()
+
+
+def ensure_repo() -> None:
+    """Fail unless the current directory is inside a Git worktree."""
+    result = git(["rev-parse", "--is-inside-work-tree"], check=False)
+    if result.returncode != 0 or result.stdout.strip() != "true":
+        raise DropError("not inside a Git worktree")
+
+
+def ensure_clean() -> None:
+    """Fail if a rewrite is in progress or tracked files have changes."""
+    marker = in_progress_operation()
+    if marker is not None:
+        raise DropError(f"{marker} is in progress; finish it before rewriting history")
+
+    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
+    if status.strip():
+        raise DropError(
+            "worktree has staged or unstaged changes; commit or stash them first"
+        )
+
+
+def in_progress_operation() -> str | None:
+    """Return the marker of an unfinished merge, pick, or rebase, if any."""
+    result = git(["rev-parse", "--absolute-git-dir"], check=False)
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+
+    git_dir = Path(result.stdout.strip())
+    for marker in OPERATION_MARKERS:
+        if (git_dir / marker).exists():
+            return marker
+    return None
+
+
+def plan_targets(revisions: Sequence[str]) -> tuple[str, list[str]]:
+    """Return HEAD's old tip and the commits to drop, newest first."""
+    head = resolve("HEAD")
+    first_parent = git(["rev-list", "--first-parent", "HEAD"]).stdout.split()
+
+    targets: list[str] = []
+    for revision in revisions:
+        sha = resolve(revision)
+        if sha in targets:
+            continue
+        target_parents = parents(sha)
+        if not target_parents:
+            raise DropError(
+                f"{abbrev(sha)} {subject(sha)} is a root commit; "
+                "drop it with an interactive rebase using --root"
+            )
+        if len(target_parents) > 1:
+            raise DropError(
+                f"{abbrev(sha)} {subject(sha)} is a merge commit; "
+                "drop it with an interactive rebase"
+            )
+        if not is_ancestor(sha, head):
+            raise DropError(f"{abbrev(sha)} is not an ancestor of HEAD")
+        if sha not in first_parent:
+            raise DropError(
+                f"{abbrev(sha)} is not on the first-parent history of HEAD; "
+                "drop it with an interactive rebase"
+            )
+        targets.append(sha)
+
+    if not targets:
+        raise DropError("no commits to drop")
+
+    targets.sort(key=first_parent.index)
+    return head, targets
+
+
+def print_plan(targets: Sequence[str], head: str) -> None:
+    """Describe the drop and how to undo it."""
+    for sha in targets:
+        print(f"Drop {abbrev(sha)} {subject(sha)}")
+    print(f"Undo: git reset --hard {head}")
+
+
+def drop(revisions: Sequence[str], *, dry_run: bool) -> int:
+    """Remove the requested commits from the current branch."""
+    ensure_repo()
+    head, targets = plan_targets(revisions)
+    if not dry_run:
+        ensure_clean()
+
+    print_plan(targets, head)
+    if dry_run:
+        print("Dry run; no changes made.")
+        return 0
+
+    for sha in targets:
+        parent = resolve(f"{sha}^")
+        sys.stdout.flush()
+        result = git(
+            [
+                "rebase",
+                "--rebase-merges",
+                "--empty=drop",
+                "--onto",
+                parent,
+                sha,
+            ],
+            capture=False,
+            check=False,
+        )
+        if result.returncode != 0:
+            message = f"{PROG}: stopped while dropping {abbrev(sha)} {subject(sha)}"
+            print(message, file=sys.stderr)
+            print(
+                "Resolve the conflicts, then run 'git rebase --continue'.",
+                file=sys.stderr,
+            )
+            print("To restore the branch, run 'git abort'.", file=sys.stderr)
+            return 1
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=(
+            "Remove commits from the current branch as if dropping them in an "
+            "interactive rebase. Later commits are replayed and no revert "
+            "commit is added."
+        ),
+        epilog=(
+            "Undo with the 'git reset --hard' command printed before the "
+            "rewrite. A conflicting replay stops with the rebase in place."
+        ),
+    )
+    parser.add_argument(
+        "commits",
+        nargs="+",
+        metavar="COMMIT",
+        help="commit on HEAD's first-parent history to remove",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show what would be dropped without rewriting history",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="count",
+        default=0,
+        help="log every git command (may be repeated)",
+    )
+    return parser
+
+
+def configure_logging(verbose: int) -> None:
+    """Apply the requested logging level."""
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(message)s",
+        force=True,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = build_parser().parse_args(argv)
+    configure_logging(args.verbose)
+    try:
+        return drop(args.commits, dry_run=args.dry_run)
+    except (DropError, OSError) as exc:
+        sys.stdout.flush()
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
