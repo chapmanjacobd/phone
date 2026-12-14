@@ -1,0 +1,37 @@
+{
+  "showReasoning": true,
+  "scrollbar": false,
+  "tabs": {
+    "enabled": false
+  },
+  "banner": "never",
+  "mouse": true,
+  "copyOnSelect": false,
+  "copyOnCodeBlockClick": false,
+  "terminalProgress": false,
+  "transparentBackground": true,
+  "footer": {
+    "showBranch": true
+  },
+  "timelineExpansion": "groups",
+  "colorMode": "github",
+  "theme": "default",
+  "model": "gpt-5.6-luna",
+  "effortLevel": "xhigh",
+  "subagents": {
+    "agents": {
+      "code-review": {
+        "model": "inherit"
+      },
+      "rubber-duck": {
+        "model": "inherit"
+      },
+      "research": {
+        "model": "inherit"
+      }
+    }
+  },
+  "voice": {
+    "enabled": false
+  }
+}
