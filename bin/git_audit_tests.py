@@ -194,19 +194,40 @@ def test_history_audit_walks_root_to_head(
     git_repo.run_git("commit", "-m", "third")
     git_repo.commit_file("docs/README.md", "# docs\n", "docs")
 
-    assert review(ga, monkeypatch, "y\ny\ny\n") == 0
+    assert review(ga, monkeypatch, "y\ny\n") == 0
 
     out = capsys.readouterr().out
-    assert "alpha one" in out
-    assert "beta one" in out
     assert "alpha two" in out
-    assert out.index("alpha one") < out.index("beta one") < out.index("alpha two")
+    assert "beta one" in out
+    assert "alpha one" not in out
+    assert out.index("alpha two") < out.index("beta one")
     assert "logo.svg" not in out
     assert "README.md" not in out
     assert audit_seen(ga, git_repo) == {
         "a.py": git_repo.output("rev-parse", "HEAD:a.py"),
         "b.py": git_repo.output("rev-parse", "HEAD:b.py"),
     }
+
+
+def test_history_audit_groups_a_commits_files_in_one_synthetic_commit(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """All unseen files from one commit are shown and marked seen together."""
+    git_repo.file("a.py").write_text("alpha latest\n")
+    git_repo.file("b.py").write_text("beta latest\n")
+    git_repo.run_git("add", "--", "a.py", "b.py")
+    git_repo.run_git("commit", "-m", "root")
+
+    assert review(ga, monkeypatch, "y\n") == 0
+
+    out = capsys.readouterr().out
+    assert "alpha latest" in out
+    assert "beta latest" in out
+    assert out.count("new file mode") == 2
+    assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py"}
 
 
 def test_history_audit_skips_seen_commits_on_resume(
@@ -255,3 +276,25 @@ def test_history_audit_reverse_starts_at_head(
     out = capsys.readouterr().out
     assert out.index("gamma") < out.index("beta") < out.index("alpha")
     assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py", "c.py"}
+
+
+def test_history_audit_reverse_shows_latest_head_copies(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The HEAD commit's files come first with their latest content."""
+    git_repo.commit_file("a.py", "alpha one\n", "root")
+    git_repo.commit_file("b.py", "beta\n", "second")
+    git_repo.file("a.py").write_text("alpha three\n")
+    git_repo.run_git("add", "--", "a.py")
+    git_repo.run_git("commit", "-m", "third")
+
+    assert review(ga, monkeypatch, "y\ny\n", "--reverse") == 0
+
+    out = capsys.readouterr().out
+    assert "alpha three" in out
+    assert "alpha one" not in out
+    assert out.index("alpha three") < out.index("beta")
+    assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py"}
