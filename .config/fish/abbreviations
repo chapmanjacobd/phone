@@ -353,7 +353,6 @@ abbr -a -- curl curl -s
 abbr -a -- gdh git diff HEAD^
 abbr -a -- mpv480 mpv -vf scale:-2:480:flags=fast_bilinear
 abbr -a -- gcd git checkout
-abbr -a -- relmv lb relmv
 abbr -a -- pi pip.install
 abbr -a -- ci cargo.install
 abbr -a -- gitfetch 'find . -maxdepth 8 -type d -name .git | xargs  -P8 -I{} git -C {}/../ fetch --all'
@@ -423,7 +422,6 @@ abbr -a -- ip.addr ip.public
 abbr -a -- tmux.slow tmux detach-client -a
 abbr -a -- added.unstaged 'git untracked'
 abbr -a -- lower string lower
-abbr -a -- tmux.slow tmux detach-client -a
 abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
 abbr -a -- display set -gx DISPLAY :0
 abbr -a -- large.folders 'parallel lb filesystem usage --db {} --parents -D=-7 --folder-size=+500G ::: ~/disks/*.duckdb'
@@ -442,8 +440,6 @@ abbr -a -- tail 'tail -n$LINES'
 abbr -a -- head 'head -n$LINES'
 abbr -a -- highcpu 'ps -eo pid,etime,%cpu,command ww --sort=-pcpu | head -n 5'
 abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
-abbr -a -- continue.from lines.after
-abbr -a -- continue.to lines.until
 abbr -a -- writes fatrace_agg_size.py --min-size=3M --min-delta=2M --sort=size:desc
 abbr -a -- morg 'organize.fish (git modified --staged) (git modified) (git added) (git untracked)'
 abbr -a -- cb.edit 'cb | vipe | cb'
@@ -467,21 +463,12 @@ abbr -a -- ip.public ip.public
 abbr -a -- cbcalc cb.calc
 abbr -a -- xkcd_password password.xkcd
 abbr -a -- btrfs_temp_device_add btrfs.tempdevice.add
-abbr -a -- blockchannel yt.downloadarchive.add
-abbr -a -- gitcopystaged git-ssh-copy-diff-staged
 abbr -a -- psd ps.blocked
-abbr -a -- video.to.keyframes.slow.io video.to.keyframes.slow.named
-abbr -a -- ppaused ps.paused
 abbr -a -- restore_undermount_files d.files.undermounted
 abbr -a -- lsfd_paths ls.fd
 abbr -a -- systemd-pid-u service.pid
-abbr -a -- pscmd ps.cmd
-abbr -a -- last-function-name commandline.last.cmd
 abbr -a -- mpvcmd mpv.cmd
-abbr -a -- fix_audio audio.fixup.compand
 abbr -a -- d-expand d.expand
-abbr -a -- headtee tee.prepend
-abbr -a -- prepend file.prepend
 abbr -a -- cb_append cb.append
 abbr -a -- rebase-reword rebase.reword
 abbr -a -- fd-bsd fd.bsd
@@ -501,11 +488,8 @@ abbr -a -- lt-toggle lt.toggle
 abbr -a -- stdin_or_file stdin.or.file
 abbr -a -- has_sub ffprobe.has.subtitle
 abbr -a -- filter_opts optparse
-abbr -a -- ppause-fzf ps.fzf.pause
-abbr -a -- ppause ps.pause
 abbr -a -- focus_under_mouse kwin.focus.under.mouse
 abbr -a -- focus_follows_mouse kwin.focus.follows.mouse
-abbr -a -- truncatelines files.lines.truncate
 abbr -a -- locate_folders folders.locate
 abbr -a -- fd-date fd.date
 abbr -a -- datesleep sleep.date
@@ -513,21 +497,14 @@ abbr -a -- activate pipenv.activate
 abbr -a -- lsar_remote lsar.remote
 abbr -a -- allpct servers.ssh.interactive
 abbr -a -- btrfs_temp_device_remove btrfs.tempdevice.remove
-abbr -a -- git_remote_serve git-serve
-abbr -a -- preserve_titles file.urls.titles.preserve
 abbr -a -- stickysync_size stickysync.size
-abbr -a -- filesize file.size
-abbr -a -- trash-size trash.size
 abbr -a -- rpmsize rpm.size
-abbr -a -- gitsize git-size
 abbr -a -- torrent_size torrents.size
 abbr -a -- gcp-resize gcp.resize
 abbr -a -- cb2pdf cb.to.pdf
 abbr -a -- diff-pairwise diff.pairwise
 abbr -a -- wipd wip.diff
 abbr -a -- to_fgb vector.to.flatgeobuf
-abbr -a -- eval-shuf file.eval.shuf
-abbr -a -- processes.fzf pgrep.py
 abbr -a -- ps.fzf pgrep.py
 abbr -a -- pick_window windows.fzf
 abbr -a -- maxmem10b run.b.mem10G
@@ -538,15 +515,12 @@ abbr -a -- avg_size files.size.avg
 abbr -a -- eachpc servers.ssh.each
 abbr -a -- speak text.to.speech
 abbr -a -- git_branch 'git branch --show-current'
-abbr -a -- gitMoveToNewBranch git-rebranch-unstaged
 abbr -a -- redarc_site_search redarc.site.search
 abbr -a -- mam_search mam.search
 abbr -a -- lt-search lt.search
 abbr -a -- dockerpatch docker.patch
 abbr -a -- watchfilehandles file.handles.watch
 abbr -a -- nomachine_colemak_dh system.settings.nomachine.colemak.dh
-abbr -a -- un_paragraph lines.unparagraph
-abbr -a -- trim-trailing-slash chars.no.trailingslash
 abbr -a -- folder-trash folder.trash
 abbr -a -- lb-refresh lb.refresh
 abbr -a -- key-refresh-ssh key.refresh.ssh
@@ -559,16 +533,11 @@ abbr -a -- not-fish prompt.minimal
 abbr -a -- standuphorizontally standup.horizontal
 abbr -a -- eval-file file.eval
 abbr -a -- eval-dir folder.files.eval
-abbr -a -- fish-map lines.eval
 abbr -a -- gscbdl gcs.cb.dl
 abbr -a -- mam_db_dl mam.db.dl
-abbr -a -- argstail args.tail
 abbr -a -- ptail ps.tail
-abbr -a -- match-trunc-tail file.truncate.until
-abbr -a -- match-first-head lines.until
 abbr -a -- xxdall xxd.all
 abbr -a -- pipupgrade pip.upgrade.all
-abbr -a -- presume-all ps.resume.all
 abbr -a -- trash-restore-all trash.restore.all
 abbr -a -- minimize_all windows.minimize.all
 abbr -a -- maximize_all windows.maximize.all
@@ -581,7 +550,6 @@ abbr -a -- cb_htmlfile cb.file.html
 abbr -a -- skipthrough mpv.seek.random
 abbr -a -- par eval.par
 abbr -a -- wipclean wip.clean
-abbr -a -- roman number.to.roman
 abbr -a -- bytes2human human.from.bytes
 abbr -a -- duckdb-open duckdb.open
 abbr -a -- fdopen fd.open
@@ -590,8 +558,6 @@ abbr -a -- pgrep-children pgrep.children
 abbr -a -- proc.children ps.children
 abbr -a -- explain ai.explain
 abbr -a -- rsink rsync.stdin
-abbr -a -- fish_commandline_stdin commandline.stdin
-abbr -a -- mecho args.or.stdin
 abbr -a -- coln lines.column
 abbr -a -- linetail lines.column.right
 abbr -a -- krohnkite_on krohnkite.on
@@ -601,7 +567,6 @@ abbr -a -- llm_python llm.python
 abbr -a -- duration ffprobe.duration
 abbr -a -- vnc-pakon vnc.pakon
 abbr -a -- pkilldaemon pkill.daemon
-abbr -a -- git_serve git-daemon
 abbr -a -- noonday noon
 abbr -a -- systemd-cron systemd.cron
 abbr -a -- fs_display display.enable
@@ -626,10 +591,6 @@ abbr -a -- clear_scrollback scrollback.clear
 abbr -a -- lsoff lsof.subfolder
 abbr -a -- referer logs.nginx.referer
 abbr -a -- lsof_fuser lsof.fuser
-abbr -a -- match-trunc-head file.truncate.after
-abbr -a -- match-first-tail lines.after
-abbr -a -- filterfile file.lines.filter
-abbr -a -- sqlite-recover sqlite.recover
 abbr -a -- git_remote_use_server git-remote-server
 abbr -a -- has_git_dir is.git.repo
 abbr -a -- vpn-for sshuttle.vpn.for
@@ -646,27 +607,16 @@ abbr -a -- ffmpeg.pkt.dts ffprobe.audio.dts.timestamps
 abbr -a -- githubstars gh.stars
 abbr -a -- tube_update_delay tube.db.stats
 abbr -a -- sqlgrep_playlists search.db.playlists
-abbr -a -- random_choice random.status
 abbr -a -- timer-status timers.log
 abbr -a -- timers-status timers.status
-abbr -a -- sqlite-views sqlite.views
 abbr -a -- lswin windows
-abbr -a -- sqlite-rows sqlite.rows
 abbr -a -- mpvkeys mpv.keys
 abbr -a -- typebin type.cat
 abbr -a -- git-cat gh.cat
-abbr -a -- eval-shuf-repeat file.eval.shuf.repeat
-abbr -a -- eval-repeat file.eval.repeat
 abbr -a -- eval-repeat-dir folder.files.eval.repeat
 abbr -a -- keyboard-repeat-char input.key.repeat
-abbr -a -- random_thousanths random.float
-abbr -a -- percent_from_float percent.from.float
-abbr -a -- json-compress json.compact
 abbr -a -- jqf json.fzf
-abbr -a -- trash-inspect trash.inspect
 abbr -a -- trash-restore-d-folder trash.restore.d.folder
-abbr -a -- ffvcs video.to.contactsheet
-abbr -a -- getignore git-ignore-get
 abbr -a -- brightness_lg_get brightness.lg.get
 abbr -a -- brightness_get brightness.get
 abbr -a -- mpvprop mpv.get
@@ -679,18 +629,13 @@ abbr -a -- catt_set_default catt.default
 abbr -a -- defaultset setdefault
 abbr -a -- mkpdir mkparent
 abbr -a -- stdin_count_failed eval.stdin.status.count
-abbr -a -- json-keys-count json.keys.count
 abbr -a -- torrent_count torrents.count
-abbr -a -- snapshot folder.snapshot
 abbr -a -- iiab-start iiab.start
 abbr -a -- timers-start timers.start
 abbr -a -- lt-start lt.start
 abbr -a -- ffreport ffmpeg.decode.report
 abbr -a -- kill-on-port port.kill
-abbr -a -- ffmpegFixAudioChromecast audio.to.chromecast
 abbr -a -- lastconfigaccessed files.modified.last
-abbr -a -- match-last-head lines.until.last
-abbr -a -- match-last-tail lines.after.last
 abbr -a -- last_watched wt.last
 abbr -a -- lbtest lb.test
 abbr -a -- stderr_test stderr.test
@@ -708,11 +653,9 @@ abbr -a -- wgetfilename wget.force.suffix
 abbr -a -- mkexecpy mkexec.py
 abbr -a -- py_stat stat.python
 abbr -a -- pulumi-cp-secret pulumi.secret.copy
-abbr -a -- gitcopy git-copy
 abbr -a -- mam_db_dl_query mam.db.dl.query
 abbr -a -- firefox-history search.firefox.history
 abbr -a -- ffquality ffmpeg.decode.quality
-abbr -a -- tmux-close-empty tmux.close.empty
 abbr -a -- filter-empty-lines lines.nonempty
 abbr -a -- fish_functions fish.functions
 abbr -a -- note vipe
@@ -733,20 +676,12 @@ abbr -a -- gdc 'git diff | cb'
 abbr -a -- grf git reset --hard FETCH_HEAD
 abbr -a -- gdscb 'git diff --staged | cb'
 abbr -a -- dfi df -i
-abbr -a -- gin git add --intent-to-add .
 abbr -a -- gem gemini
-abbr -a -- fixup git-fixup
 abbr -a -- sha sha256sum
 abbr -a -- gemini agy
 abbr -a -- j journalctl --user -u
-abbr -a -- git.amend git-fixup
-abbr -a -- taxes "wt.dev --db ~/lb/fs/scratch.db --action ask_move --exit-code-confirm --ignore-errors --delete-unplayable --cmd6 'lb shrink audio --no-preserve-video' --cmd5 'mv {} '(d library/porn/vr/) --cmd130 exit_multiple_playback --local-media-only --loop -m 3 --fstack --keep-dir :/library/porn/video/ -rs -L inf -S+250 --fstack --mute --pause"
-abbr -a -- ga git add -u
-abbr -a -- git.ssh git-remote-ssh
 abbr -a -- icat viu -h 30
 abbr -a -- ogrinfo ogrinfo -ro -so -al
-abbr -a -- editcb cb.edit
-abbr -a -- wrap 'chars.singlespace | fold -s -w 100'
 abbr -a -- zellij zellij attach -c phone
 abbr -a -- avg 'stats --avg'
 abbr -a -- sum 'stats --sum'
@@ -893,10 +828,6 @@ abbr -a -- eda lb table analyze
 abbr -a -- wdlf lb download --direct
 abbr -a -- timeout timeout --preserve-status --signal INT 20m
 abbr -a -- nmap nmap -Pn
-abbr -a -- vpipe vipe
-abbr -a -- trash.dirs trash-list --trash-dirs
-abbr -a -- tmux.slow tmux detach-client -a
-abbr -a -- history.last history -1
 abbr -a -- lta ltd
 abbr -a -- now lb playback now
 abbr -a -- next lb playback next
@@ -914,37 +845,23 @@ abbr -a -- syncpcs servers.sync
 abbr -a -- wtsync wt.sync
 abbr -a -- sync_history history.sync
 abbr -a -- trash-restore-d trash.restore.d
-abbr -a -- lsfd_paths ls.fd
-abbr -a -- mpvcmd mpv.cmd
-abbr -a -- d-expand d.expand
 abbr -a -- trash-restore-here trash.restore.here
 abbr -a -- syncwebpy.release syncwebpy.release
 abbr -a -- lbrelease lb.release
-abbr -a -- locate_folders folders.locate
 abbr -a -- mv-by-filename-yearmonth paths.mv.date
 abbr -a -- tordel torrents.delete
 abbr -a -- nextSongDelete next.delete
-abbr -a -- stickysync_size stickysync.size
-abbr -a -- gcp-resize gcp.resize
-abbr -a -- cb2pdf cb.to.pdf
-abbr -a -- redarc_site_search redarc.site.search
-abbr -a -- lt-search lt.search
-abbr -a -- folder-trash folder.trash
 abbr -a -- relaxvidd relax.video.multi
 abbr -a -- substack dl.substack
 abbr -a -- argo-check argo.check
 abbr -a -- wiiso wii.shrink
-abbr -a -- gscbdl gcs.cb.dl
-abbr -a -- trash-restore-all trash.restore.all
 abbr -a -- ansible-repl ansible.repl
 abbr -a -- mrmusic music.mv.random
 abbr -a -- mrporn porn.mv.random
 abbr -a -- mrvideo video.mv.random
 abbr -a -- mpvf mpv.confirm
-abbr -a -- duckdb-open duckdb.open
 abbr -a -- sqlite-open sqlite.open
 abbr -a -- openfiles paths.is.open
-abbr -a -- llm_python llm.python
 abbr -a -- redarc_video redarc.video
 abbr -a -- check_local_video search.video
 abbr -a -- relaxvid relax.video
@@ -953,7 +870,6 @@ abbr -a -- whichpip which.pip
 abbr -a -- parallel-stop parallel.stop
 abbr -a -- lt-wakeup lt.wakeup
 abbr -a -- stickysync_backup stickysync.backup
-abbr -a -- git_remote_use_server git-remote-server
 abbr -a -- gcsweblink link.gcs
 abbr -a -- gsgdalinfo gdalinfo.gcs
 abbr -a -- gsogr ogrinfo.gcs
@@ -967,25 +883,15 @@ abbr -a -- coolpeople people.mentors
 abbr -a -- links-status links.db.stats
 abbr -a -- library-stats lb.stats
 abbr -a -- lb-rebuild-fts lb.rebuild.fts
-abbr -a -- mpvkeys mpv.keys
-abbr -a -- trash-restore-d-folder trash.restore.d.folder
-abbr -a -- mpvprop mpv.get
-abbr -a -- mpvset mpv.set
-abbr -a -- iiab-start iiab.start
-abbr -a -- lastconfigaccessed files.modified.last
-abbr -a -- last_watched wt.last
 abbr -a -- llm_pytest llm.pytest
 abbr -a -- lb-dev lb.dev
 abbr -a -- lt-dev lt.dev
 abbr -a -- wt-dev wt.dev
-abbr -a -- pulumi-cp-secret pulumi.secret.copy
-abbr -a -- note vipe
 abbr -a -- pip.download pip download --no-binary :all: --no-deps
 abbr -a -- trash.restore trash-restore
 abbr -a -- trashls trash-list
 abbr -a -- trash.list trash-list
 abbr -a -- phone.cb ssh phone cb
-abbr -a -- icat viu -h 30
 abbr -a -- argo_status.py argo.status
 abbr -a -- argo.yaml2py.py argo.yaml.to.py
 abbr -a -- wayback_dl.py dl.wayback
@@ -1001,7 +907,6 @@ abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura.py
 abbr -a -- benchmark_fstree_read.py benchmark.fstree.read.py
 abbr -a -- benchmark_sqlite_duckdb.py benchmark.sqlite.duckdb.py
 abbr -a -- benchmark_sqlite_parallel.py benchmark.sqlite.parallel.py
-abbr -a -- clippy_json.py cargo.clippy.json
 abbr -a -- combine-ssh ssh.combine
 abbr -a -- context_cat.fish context.cat.fish
 abbr -a -- convert-video-to-transparent-gif.sh video.to.transparent.gif.sh
@@ -1045,30 +950,12 @@ abbr -a -- low_battery_percent battery.percent.low
 abbr -a -- vol termux-volume
 abbr -a -- batt battery.percent
 abbr -a -- adbpair 'fakeroot adb pair 192.168.1.242:45492 263695'
-abbr -a -- gla git log --oneline --decorate --all --graph --stat
 abbr -a -- snow zsnow --nFlakes 150 --scale 4 --speed 0.4 --color CCDDFF
-abbr -a -- git.show git show -m HEAD
-abbr -a -- g opencode mini
-abbr -a -- gs 'git diff --stat; git diff --staged --stat;git status --short --untracked; echo Why not try Ctrl+S?'
 abbr -a -- links.expand 'lb links extract --local-html (cb.file.html) --href | open.browser'
-abbr -a -- gl git log --oneline --decorate --first-parent --stat
-abbr -a -- git.clean git clean -fd --interactive
 
-abbr -a -- gitedit git-edit
-abbr -a -- gitamendundo git-amend-undo
-abbr -a -- gitfilehistory git-file-history
-abbr -a -- gitkeep git-keep
-abbr -a -- gitmain git-main
-abbr -a -- gitblame git.blame
-abbr -a -- gitdifffiles git-changed-files
-abbr -a -- gitmerge git.merge
-abbr -a -- gitrebase git.rebase
-abbr -a -- gitrestore git.restore
-abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- last_non_empty_output kitten @ get-text --ansi --extent=last_non_empty_output --self
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- gdu 'git diff (git originhead)'
-abbr -a -- gls git log --patch --stat
 abbr -a -- dict dictionary
 abbr -a -- gw worktree.create
 abbr -a -- gws worktree.switch
@@ -1079,15 +966,6 @@ abbr -a -- rebase git rebase -i --autosquash
 abbr -a -- grp git review
 abbr -a -- amend git amend
 abbr -a -- git.largestblobs "git rev-list --objects --all | git cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(rest)' | awk '/^blob/ {print substr(, 6)}' | sort --numeric-sort --key=2 | cut -f-12,41- | numfmt --field=2 --to=iec-i --suffix=B --padding=7 --round=nearest"
-abbr -a -- dict dictionary
-abbr -a -- gw worktree.create
-abbr -a -- gws worktree.switch
-abbr -a -- gwc worktree.clean
-abbr -a -- gwd worktree.delete
-abbr -a -- gwm worktree.merge
-abbr -a -- rebase git rebase -i --autosquash
-abbr -a -- grp git review
-abbr -a -- amend git amend
 abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
 abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
