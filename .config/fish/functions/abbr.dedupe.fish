@@ -12,5 +12,5 @@ function abbr.dedupe
     if (name != "" && seen[name]++) next
 }
 { print }
-' ~/.config/fish/abbreviations > ~/.config/fish/abbreviations.tmp && mv ~/.config/fish/abbreviations.tmp ~/.config/fish/abbreviations
+' ~/.config/fish/abbreviations >~/.config/fish/abbreviations.tmp && mv ~/.config/fish/abbreviations.tmp ~/.config/fish/abbreviations
 end
