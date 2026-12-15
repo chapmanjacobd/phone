@@ -813,7 +813,6 @@ abbr -a -- n nano
 abbr -a -- gls git log -p
 abbr -a -- gla git log --oneline --decorate --all --graph --stat
 abbr -a -- git.show git show -m HEAD
-abbr -a -- g opencode mini
 abbr -a -- gl git log --oneline --decorate --first-parent --stat
 abbr -a -- git.clean git clean -fd --interactive
 abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
