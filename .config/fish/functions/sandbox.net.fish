@@ -70,6 +70,9 @@ function sandbox.net --description 'Run a command with network, writable CWD, an
     if test -d "$HOME/.github"
         set --append sandbox_mounts --bind "$HOME/.github" /home/sandbox/.github
     end
+    if test -d "$HOME/j"
+        set --append sandbox_mounts --ro-bind "$HOME/j" /home/sandbox/j
+    end
 
     if test -n "$sandbox_command"
         for sandbox_xdg_dir in .local/share .local/state .cache
