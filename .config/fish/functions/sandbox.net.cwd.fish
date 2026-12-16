@@ -41,6 +41,23 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         set --append sandbox_mounts --bind "$HOME/.github" /home/sandbox/.github
     end
 
+    set -l sandbox_command
+    if set -q argv[1]; and test -n "$argv[1]"; and not string match -q -- '-*' "$argv[1]"
+        set sandbox_command (command basename -- "$argv[1]")
+        if not string match -qr '^[A-Za-z0-9_][A-Za-z0-9._+-]*$' -- "$sandbox_command"
+            set sandbox_command
+        end
+    end
+    if test -n "$sandbox_command"
+        for sandbox_xdg_dir in .local/share .local/state .cache
+            if test -d "$HOME/$sandbox_xdg_dir/$sandbox_command"
+                set --append sandbox_mounts \
+                    --bind "$HOME/$sandbox_xdg_dir/$sandbox_command" \
+                    "/home/sandbox/$sandbox_xdg_dir/$sandbox_command"
+            end
+        end
+    end
+
     set -l sandbox_cwd /work
     set -l home_dir (command realpath -e -- "$HOME")
     if test $status -ne 0
@@ -77,6 +94,9 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         --proc /proc --dev /dev --tmpfs /tmp \
         --dir /home/sandbox \
         --dir /home/sandbox/.local \
+        --dir /home/sandbox/.local/share \
+        --dir /home/sandbox/.local/state \
+        --dir /home/sandbox/.cache \
         --setenv HOME /home/sandbox \
         --setenv SHELL "$sandbox_shell" \
         --setenv TERM "$sandbox_term" \
