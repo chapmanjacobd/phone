@@ -201,3 +201,6 @@ dmypy.json
 /.config/unli
 /.oci
 /.elm
+/.config/copilot/session-state
+/.config/copilot/sidebar-sessions-state
+/.config/copilot/logs
