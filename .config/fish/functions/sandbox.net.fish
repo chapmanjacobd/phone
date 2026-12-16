@@ -75,11 +75,18 @@ function sandbox.net --description 'Run a command with network, writable CWD, an
     end
 
     if test -n "$sandbox_command"
-        for sandbox_xdg_dir in .local/share .local/state .cache
-            if test -d "$HOME/$sandbox_xdg_dir/$sandbox_command"
-                set --append sandbox_mounts \
-                    --bind "$HOME/$sandbox_xdg_dir/$sandbox_command" \
-                    "/home/sandbox/$sandbox_xdg_dir/$sandbox_command"
+        set -l sandbox_state_apps $sandbox_command
+        if test "$sandbox_command" = opencode
+            # OpenCode's browse MCP server shares relay state with the host browser.
+            set --append sandbox_state_apps browse
+        end
+        for sandbox_app in $sandbox_state_apps
+            for sandbox_xdg_dir in .local/share .local/state .cache
+                if test -d "$HOME/$sandbox_xdg_dir/$sandbox_app"
+                    set --append sandbox_mounts \
+                        --bind "$HOME/$sandbox_xdg_dir/$sandbox_app" \
+                        "/home/sandbox/$sandbox_xdg_dir/$sandbox_app"
+                end
             end
         end
     end
@@ -89,6 +96,10 @@ function sandbox.net --description 'Run a command with network, writable CWD, an
     if test $status -ne 0
         printf 'sandbox.net: home directory does not exist: %s\n' "$HOME" >&2
         return 1
+    end
+    # Keep host absolute paths (e.g. /home/xk in agent configs) working inside.
+    if string match -q '/home/*' -- "$home_dir"; and test "$home_dir" != /home/sandbox
+        set --append sandbox_mounts --symlink /home/sandbox "$home_dir"
     end
     if test "$workdir" = "$home_dir"
         set sandbox_cwd /home/sandbox
