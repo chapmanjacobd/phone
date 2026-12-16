@@ -128,6 +128,7 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         --ro-bind-try /opt /opt \
         --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
         --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+        --ro-bind-try /etc/alternatives /etc/alternatives \
         --ro-bind /etc/resolv.conf /etc/resolv.conf \
         --ro-bind /etc/hosts /etc/hosts \
         --ro-bind /etc/nsswitch.conf /etc/nsswitch.conf \
