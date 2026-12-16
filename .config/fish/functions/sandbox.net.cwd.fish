@@ -1,4 +1,11 @@
 function sandbox.net.cwd --description 'Run a command with network, writable CWD, and a temporary home'
+    argparse --ignore-unknown all-env -- $argv
+    or return
+    set -l sandbox_forward_all_env false
+    if set -q _flag_all_env
+        set sandbox_forward_all_env true
+    end
+
     set -l workdir (command realpath -e -- "$PWD")
     if test $status -ne 0
         printf 'sandbox.net.cwd: current directory does not exist: %s\n' "$PWD" >&2
@@ -75,7 +82,7 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         set --append sandbox_mounts --bind "$workdir" /work
     end
 
-    # Preserve exported credentials and client settings while translating host-home paths.
+    # Forward selected client settings by default; --all-env restores the full export.
     set -l sandbox_env
     for sandbox_env_entry in (command env)
         set -l sandbox_env_parts (string split -m 1 = -- "$sandbox_env_entry")
@@ -88,6 +95,19 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
                 continue
             case 'LD_*'
                 continue
+        end
+        if test "$sandbox_forward_all_env" = false
+            switch $sandbox_env_name
+                case 'COPILOT_*' 'CODEX_*' 'GEMINI_*' 'OPENCODE_*'
+                case GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST GITHUB_HOST
+                case 'OPENAI_*' 'ANTHROPIC_*' 'GOOGLE_*' 'AZURE_OPENAI_*'
+                case 'MISTRAL_*' 'DEEPSEEK_*' 'COHERE_*' 'TOGETHER_*' 'PERPLEXITY_*' 'XAI_*'
+                case 'HF_*' 'OLLAMA_*' 'AWS_*'
+                case LANG LANGUAGE 'LC_*' NO_COLOR
+                case XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+                case '*'
+                    continue
+            end
         end
         set -l sandbox_env_value $sandbox_env_parts[2]
         if test "$sandbox_env_value" = "$HOME"
