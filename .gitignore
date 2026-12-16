@@ -204,3 +204,4 @@ dmypy.json
 /.config/copilot/session-state
 /.config/copilot/sidebar-sessions-state
 /.config/copilot/logs
+/.config/copilot
