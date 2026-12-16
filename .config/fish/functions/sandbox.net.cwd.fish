@@ -75,6 +75,29 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         set --append sandbox_mounts --bind "$workdir" /work
     end
 
+    # Preserve exported credentials and client settings while translating host-home paths.
+    set -l sandbox_env
+    for sandbox_env_entry in (command env)
+        set -l sandbox_env_parts (string split -m 1 = -- "$sandbox_env_entry")
+        if test (count $sandbox_env_parts) -ne 2
+            continue
+        end
+        set -l sandbox_env_name $sandbox_env_parts[1]
+        switch $sandbox_env_name
+            case HOME PATH SHELL TERM PWD OLDPWD
+                continue
+            case 'LD_*'
+                continue
+        end
+        set -l sandbox_env_value $sandbox_env_parts[2]
+        if test "$sandbox_env_value" = "$HOME"
+            set sandbox_env_value /home/sandbox
+        else if string match -q -- "$HOME/"'*' "$sandbox_env_value"
+            set sandbox_env_value /home/sandbox/(string replace -- "$HOME/" '' "$sandbox_env_value")
+        end
+        set --append sandbox_env --setenv "$sandbox_env_name" "$sandbox_env_value"
+    end
+
     command bwrap \
         --unshare-all --share-net --new-session --die-with-parent \
         --cap-drop ALL --clearenv \
@@ -101,6 +124,7 @@ function sandbox.net.cwd --description 'Run a command with network, writable CWD
         --setenv SHELL "$sandbox_shell" \
         --setenv TERM "$sandbox_term" \
         --setenv PATH /home/sandbox/bin:/home/sandbox/.local/bin:/usr/local/bin:/usr/bin:/bin \
+        $sandbox_env \
         $sandbox_mounts \
         --chdir "$sandbox_cwd" \
         -- $argv
