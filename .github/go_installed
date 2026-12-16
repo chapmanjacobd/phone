@@ -23,6 +23,7 @@ github.com/suzuki-shunsuke/pinact/v5/cmd/pinact@latest
 github.com/tdewolff/minify/v2/cmd/minify@latest
 github.com/tomnomnom/gron@latest
 github.com/x-motemen/gore/cmd/gore@latest
+github.com/zricethezav/gitleaks/v8@latest
 golang.org/x/tools/cmd/deadcode@latest
 golang.org/x/tools/cmd/goimports@latest
 golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment@latest
