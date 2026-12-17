@@ -14,7 +14,8 @@ for arg in $argv
                 'Usage: git branch-review [--dry-run] [--yes] [base-branch]' \
                 '' \
                 'Review local branches that are not merged into the base branch.' \
-                'Selected branches are force-deleted after confirmation.'
+                'Each branch diff is shown in Git'\''s pager before the decision.' \
+                'Use d/y to force-delete, s to skip, or q to quit.'
             exit 0
         case '-*'
             echo "git branch-review: unknown option: $arg" >&2
@@ -68,93 +69,100 @@ for line in (git worktree list --porcelain 2>/dev/null)
     end
 end
 
-set -l rows
+set -l branches
+set -l kinds
+set -l ahead_counts
+set -l behind_counts
+set -l subjects
+
 for branch in (git branch --no-merged "$target" --format='%(refname:short)' 2>/dev/null)
     if test "$branch" = "$protected_branch"
         continue
     end
 
     set -l counts (git rev-list --left-right --count "$target...$branch" | string split \t)
-    set -l behind $counts[1]
-    set -l ahead $counts[2]
+    set -a behind_counts $counts[1]
+    set -a ahead_counts $counts[2]
+
     set -l kind available
     if test "$branch" = "$current_branch"
         set kind current
     else if contains -- "$branch" $worktree_branches
         set kind worktree
     end
-    set -l subject (git log -1 --format=%s "$branch")
-    set -a rows (printf '%s\t%s\t%s\t%s\n' "$branch" "+$ahead/-$behind" "$kind" "$subject")
+    set -a kinds $kind
+    set -a branches $branch
+    set -a subjects (git log -1 --format=%s "$branch")
 end
 
-if test (count $rows) -eq 0
+if test (count $branches) -eq 0
     echo "git branch-review: no local branches need review against $target"
     return 0
 end
 
 if test $dry_run -eq 1
     echo "Branches not merged into $target:"
-    for row in $rows
-        set -l fields (string split \t -- $row)
-        printf '  %s\t%s\t%s\t%s\n' $fields[1] $fields[2] $fields[3] $fields[4]
+    for i in (seq (count $branches))
+        printf '  %s\t+%s/-%s\t%s\t%s\n' \
+            $branches[$i] $ahead_counts[$i] $behind_counts[$i] $kinds[$i] $subjects[$i]
     end
     return 0
-end
-
-if not type -q fzf
-    echo 'git branch-review: fzf is required for interactive review' >&2
-    return 1
-end
-
-set -lx GIT_BRANCH_REVIEW_BASE $target
-set -l selected (printf '%s\n' $rows | fzf \
-    --multi \
-    --delimiter=\t \
-    --with-nth=1,2,3 \
-    --header "Not merged into $target | TAB to select, ENTER to review deletion" \
-    --preview 'printf "Branch: {1}\n\n"; git log --oneline --graph --decorate --color=always "$GIT_BRANCH_REVIEW_BASE.."{1}; printf "\n--- diffstat ---\n"; git diff --stat "$GIT_BRANCH_REVIEW_BASE..."{1}' \
-    --preview-window 'right:65%')
-set -l fzf_status $status
-if test $fzf_status -eq 1
-    return 0
-else if test $fzf_status -ne 0
-    echo "git branch-review: fzf failed with status $fzf_status" >&2
-    return $fzf_status
-end
-
-set -l deletable
-for row in $selected
-    set -l fields (string split \t -- $row)
-    if test "$fields[3]" = current
-        echo "Skipping current branch: $fields[1]" >&2
-    else if test "$fields[3]" = worktree
-        echo "Skipping branch checked out in a worktree: $fields[1]" >&2
-    else
-        set -a deletable $fields[1]
-    end
-end
-
-if test (count $deletable) -eq 0
-    return 0
-end
-
-echo 'Selected branches for force-deletion:'
-for branch in $deletable
-    echo "  $branch"
-end
-
-if test $assume_yes -eq 0
-    read -P 'Force-delete these branches? [y/N] ' response
-    if not string match -q -r '^[Yy]' -- "$response"
-        echo 'Skipped branch deletion.'
-        return 0
-    end
 end
 
 set -l delete_status 0
-for branch in $deletable
-    if not git branch -D -- "$branch"
+for i in (seq (count $branches))
+    set -l branch $branches[$i]
+    set -l kind $kinds[$i]
+    set -l ahead $ahead_counts[$i]
+    set -l behind $behind_counts[$i]
+
+    printf '\n[%d/%d] %s (+%s/-%s, %s)\n' \
+        $i (count $branches) $branch $ahead $behind $kind
+    printf '%s\n\n' $subjects[$i]
+
+    if test "$kind" = current
+        echo 'This is the current branch; it cannot be deleted here.'
+    else if test "$kind" = worktree
+        echo 'This branch is checked out in a worktree; it cannot be deleted here.'
+    end
+
+    git diff --stat --patch --find-renames "$target...$branch"
+    if test $status -ne 0
+        echo "git branch-review: could not show diff for $branch" >&2
         set delete_status 1
+        continue
+    end
+
+    if test "$kind" != available
+        continue
+    end
+
+    set -l answer
+    if test $assume_yes -eq 1
+        set answer delete
+    else
+        while true
+            read -P '[d]elete, [s]kip, [q]uit: ' response
+            set answer (string lower -- "$response")
+            switch $answer
+                case d delete y yes s skip '' q quit
+                    break
+                case '*'
+                    echo 'Choose d, s, or q.'
+            end
+        end
+    end
+
+    switch $answer
+        case d delete y yes
+            if test $dry_run -eq 1
+                echo "dry run: would force-delete $branch"
+            else if not git branch -D -- "$branch"
+                set delete_status 1
+            end
+        case q quit
+            return $delete_status
     end
 end
+
 return $delete_status
