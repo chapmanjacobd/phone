@@ -23,13 +23,15 @@ end
 
 set -l site "$parsed[2]"
 set -l remote_path (string replace -r -- '/+$' '' "$parsed[3]")
+set -l remote_path (string replace -r -- '\.git$' '' "$remote_path")
 set -l repo (path basename -- "$remote_path")
 if test -z "$repo"; or contains -- "$repo" . ..
     echo "Error: Cannot parse the repository name from origin." >&2
     return 1
 end
 
-set -l new_url "git@$site:chapmanjacobd/$repo"
+set -l fork_owner chapmanjacobd
+set -l new_url "git@$site:$fork_owner/$repo"
 if test "$current_url" != "$new_url"
     set -l upstream upstream
     set -l owner (string match -r -- '^([^/]+)/.+$' "$remote_path")
@@ -42,6 +44,17 @@ if test "$current_url" != "$new_url"
     if contains -- "$upstream" (git remote)
         echo "Error: Remote '$upstream' already exists; nothing changed." >&2
         return 1
+    end
+
+    if test "$site" = github.com
+        if not env GH_HOST="$site" gh repo view "$fork_owner/$repo" >/dev/null 2>&1
+            if test (count $owner) -ne 2
+                echo "Error: Cannot determine the upstream repository from origin." >&2
+                return 1
+            end
+            echo "Fork '$fork_owner/$repo' not found; creating it with gh..." >&2
+            env GH_HOST="$site" gh repo fork "$owner[2]/$repo" --clone=false --remote=false; or return $status
+        end
     end
 
     git remote rename -- origin "$upstream"; or return $status
