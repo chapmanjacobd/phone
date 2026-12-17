@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 def _load_typer():
-    path = Path(__file__).parent / "bin" / "typer.py"
+    path = Path(__file__).with_name("typer.py")
     spec = importlib.util.spec_from_file_location("local_typer", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
