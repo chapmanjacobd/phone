@@ -1,0 +1,17 @@
+#!/bin/sh
+
+set -eu
+
+ignore_file=$HOME/.config/tmux/automatic-rename-ignore
+ignore_regex=$(
+    awk '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            gsub(/[][\\.^$*+?(){}|]/, "\\\\&")
+            words = words (words ? "|" : "") $0
+        }
+        END { print "^(" words ")$" }
+    ' "$ignore_file"
+)
+
+tmux set-option -g @automatic-rename-ignore-regex "$ignore_regex"

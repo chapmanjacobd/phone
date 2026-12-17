@@ -1,0 +1,5 @@
+# Wrapper or transient commands that should not become window names.
+fish
+sleep
+systemd-run
+bwrap
