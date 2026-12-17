@@ -54,6 +54,8 @@
 *.eot
 
 # Archives, binaries, and generated files
+*.html
+*.list
 *.bin
 *.exe
 *.so
