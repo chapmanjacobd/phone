@@ -3,10 +3,12 @@
 
 By default each commit from the root commit forward to HEAD contributes its
 changed code files, shown in one synthetic commit using their latest HEAD
-copies. Files whose path and blob have already been seen are skipped.
---reverse starts at the HEAD commit and walks backward. --one-file instead
-reviews the current HEAD tree one file at a time, each as a full-file addition
-from an empty pretend upstream. Seen blobs are recorded in
+copies. Files whose path and blob have already been seen are skipped. A file
+whose content changed since it was last seen is shown as the diff from the seen
+copy to its latest HEAD copy; a never-seen file is shown as a full-file
+addition. --reverse starts at the HEAD commit and walks backward. --one-file
+instead reviews the current HEAD tree one file at a time, also showing changed
+files as diffs from their seen copies. Seen blobs are recorded in
 .git/git-audit/seen.json. Files matching the shared review-ignore patterns
 (from $XDG_CONFIG_HOME/git/review-ignore or the built-in defaults) are skipped,
 along with symlinks, documentation, and other non-code files.
@@ -484,8 +486,8 @@ def synthetic_base_commit(root):
     return result.stdout.strip()
 
 
-def synthetic_commit(root, entries, base):
-    """Create a dangling commit that adds *entries* as new files after *base*."""
+def synthetic_tree(root, entries):
+    """Write a dangling tree containing *entries* and return its object ID."""
     entries = list(entries)
     fd, index_path = tempfile.mkstemp(prefix="git-audit-index-")
     os.close(fd)
@@ -512,18 +514,6 @@ def synthetic_commit(root, entries, base):
         result = git(root, ["write-tree"], env=env)
         if result.returncode != 0:
             raise AuditError(result.stderr.strip() or "could not write audit tree")
-        tree = result.stdout.strip()
-        if len(entries) == 1:
-            message = f"audit {entries[0].path}"
-        else:
-            message = f"audit {len(entries)} files"
-        result = git(
-            root,
-            ["commit-tree", tree, "-p", base, "-m", message],
-            env=env,
-        )
-        if result.returncode != 0:
-            raise AuditError(result.stderr.strip() or "could not create audit commit")
         return result.stdout.strip()
     finally:
         for leftover in (index_path, index_path + ".lock"):
@@ -533,9 +523,60 @@ def synthetic_commit(root, entries, base):
                 pass
 
 
-def synthetic_file_commit(root, entry, base):
-    """Create a dangling commit that adds *entry* as a new file after *base*."""
-    return synthetic_commit(root, [entry], base)
+def synthetic_commit(root, entries, base, baselines=None):
+    """Create a dangling commit showing *entries* after their *baselines*."""
+    entries = list(entries)
+    baselines = baselines or {}
+    tree = synthetic_tree(root, entries)
+    parent = base
+    baseline_entries = [
+        AuditFile(entry.path, entry.mode, baselines[entry.path])
+        for entry in entries
+        if entry.path in baselines
+    ]
+    if baseline_entries:
+        baseline_tree = synthetic_tree(root, baseline_entries)
+        result = git(
+            root,
+            ["commit-tree", baseline_tree, "-p", base, "-m", "git audit baseline"],
+            env=synthetic_env(),
+        )
+        if result.returncode != 0:
+            raise AuditError(
+                result.stderr.strip() or "could not create audit baseline"
+            )
+        parent = result.stdout.strip()
+    if len(entries) == 1:
+        message = f"audit {entries[0].path}"
+    else:
+        message = f"audit {len(entries)} files"
+    result = git(
+        root,
+        ["commit-tree", tree, "-p", parent, "-m", message],
+        env=synthetic_env(),
+    )
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "could not create audit commit")
+    return result.stdout.strip()
+
+
+def synthetic_file_commit(root, entry, base, baseline_oid=None):
+    """Create a dangling commit showing *entry* against an optional baseline."""
+    baselines = {entry.path: baseline_oid} if baseline_oid else None
+    return synthetic_commit(root, [entry], base, baselines)
+
+
+def seen_baseline(root, seen, entry, cache):
+    """Return the seen blob to diff *entry* against, or None if unavailable."""
+    oid = seen.get(entry.path)
+    if not oid or oid == entry.oid:
+        return None
+    if oid not in cache:
+        result = git(root, ["cat-file", "-e", f"{oid}^{{blob}}"])
+        cache[oid] = result.returncode == 0
+    if not cache[oid]:
+        return None
+    return oid
 
 
 def seen_path(root):
@@ -701,6 +742,7 @@ class OneFileReviewer:
         self.index = 0
         self._base = None
         self._commits = {}
+        self._oid_cache = {}
 
     def is_seen(self, entry):
         """Return whether *entry*'s current content has been seen."""
@@ -723,12 +765,15 @@ class OneFileReviewer:
             self.notice(f"could not save audit seen state: {exc}")
 
     def synthetic_commit(self, entry):
-        """Return the ephemeral commit that adds *entry* as a new file."""
-        key = (entry.path, entry.mode, entry.oid)
+        """Return the ephemeral commit that shows *entry* and its unseen diff."""
+        baseline = seen_baseline(self.root, self.seen, entry, self._oid_cache)
+        key = (entry.path, entry.mode, entry.oid, baseline)
         if key not in self._commits:
             if self._base is None:
                 self._base = synthetic_base_commit(self.root)
-            self._commits[key] = synthetic_file_commit(self.root, entry, self._base)
+            self._commits[key] = synthetic_file_commit(
+                self.root, entry, self._base, baseline
+            )
         return self._commits[key]
 
     def status_parts(self):
@@ -894,6 +939,7 @@ class HistoryReviewer:
         self._subjects = {}
         self._base = None
         self._commits = {}
+        self._oid_cache = {}
 
     def is_seen(self, entry):
         """Return whether *entry*'s path and blob have been seen."""
@@ -942,16 +988,26 @@ class HistoryReviewer:
         return unseen if unseen else self.entries(sha)
 
     def synthetic_commit(self, entries):
-        """Return a synthetic commit adding *entries*' latest HEAD copies."""
-        key = tuple((entry.path, entry.mode, entry.oid) for entry in entries)
+        """Return a synthetic commit showing *entries*' latest HEAD copies."""
+        baselines = {}
+        for entry in entries:
+            baseline = seen_baseline(self.root, self.seen, entry, self._oid_cache)
+            if baseline is not None:
+                baselines[entry.path] = baseline
+        key = tuple(
+            (entry.path, entry.mode, entry.oid, baselines.get(entry.path))
+            for entry in entries
+        )
         if key not in self._commits:
             if self._base is None:
                 self._base = synthetic_base_commit(self.root)
-            self._commits[key] = synthetic_commit(self.root, entries, self._base)
+            self._commits[key] = synthetic_commit(
+                self.root, entries, self._base, baselines
+            )
         return self._commits[key]
 
     def show_commit(self, entries):
-        """Show the latest HEAD copies of *entries* as new-file additions."""
+        """Show *entries*' latest HEAD copies and unseen changes since seen."""
         show_diff(
             self.root,
             [

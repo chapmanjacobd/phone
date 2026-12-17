@@ -129,6 +129,27 @@ def test_audit_remembers_seen_files_and_rechecks_changed_content(
     assert audit_seen(ga, git_repo)["a.py"] == git_repo.output("rev-parse", "HEAD:a.py")
 
 
+def test_audit_shows_only_changes_since_the_seen_copy(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A previously seen file shows its new changes instead of the whole file."""
+    git_repo.commit_file("a.py", "shared\nold line\n", "a")
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
+    capsys.readouterr()
+
+    git_repo.commit_file("a.py", "shared\nnew line\n", "a changed")
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert "new file mode" not in out
+    assert "-old line" in out
+    assert "+new line" in out
+    assert "+shared" not in out
+
+
 def test_audit_dry_run_saves_no_seen_files(
     ga, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +228,27 @@ def test_history_audit_walks_root_to_head(
         "a.py": git_repo.output("rev-parse", "HEAD:a.py"),
         "b.py": git_repo.output("rev-parse", "HEAD:b.py"),
     }
+
+
+def test_history_audit_shows_only_changes_since_the_seen_copy(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A changed file in history shows its unseen diff, not a full addition."""
+    git_repo.commit_file("a.py", "shared\nold line\n", "root")
+    assert review(ga, monkeypatch, "y\n") == 0
+    capsys.readouterr()
+
+    git_repo.commit_file("a.py", "shared\nnew line\n", "changed")
+    assert review(ga, monkeypatch, "q\n") == 0
+
+    out = capsys.readouterr().out
+    assert "new file mode" not in out
+    assert "-old line" in out
+    assert "+new line" in out
+    assert "+shared" not in out
 
 
 def test_history_audit_groups_a_commits_files_in_one_synthetic_commit(
