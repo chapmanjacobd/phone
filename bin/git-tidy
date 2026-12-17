@@ -41,18 +41,23 @@ else if test $skip_fetch -eq 0
 end
 
 if test -z "$target"
-    set -l remotes (git remote)
-    set -l remote $remotes[1]
+    set target (command git-main 2>/dev/null)
+    if test -n "$target"; and not git show-ref --verify --quiet "refs/heads/$target"
+        if git show-ref --verify --quiet "refs/remotes/origin/$target"
+            set target "origin/$target"
+        else
+            set target ''
+        end
+    end
 
-    if test -n "$remote"
-        set target (git symbolic-ref --quiet --short "refs/remotes/$remote/HEAD" 2>/dev/null)
-
-        if test -z "$target"
-            for candidate in main master
-                if git show-ref --verify --quiet "refs/remotes/$remote/$candidate"
-                    set target "$remote/$candidate"
-                    break
-                end
+    if test -z "$target"
+        for candidate in main master
+            if git show-ref --verify --quiet "refs/heads/$candidate"
+                set target $candidate
+                break
+            else if git show-ref --verify --quiet "refs/remotes/origin/$candidate"
+                set target "origin/$candidate"
+                break
             end
         end
     end
@@ -63,6 +68,7 @@ end
 set -l maintenance_status 0
 set -l current_branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
 set -l deletable_branches
+set -l worktree_branches
 
 if test -n "$target"
     if not git rev-parse --verify --quiet "$target^{commit}" >/dev/null 2>&1
@@ -76,7 +82,6 @@ if test -n "$target"
         set protected_branch $target_parts[2]
     end
 
-    set -l worktree_branches
     for line in (git worktree list --porcelain 2>/dev/null)
         if string match -q 'branch refs/heads/*' -- "$line"
             set -a worktree_branches (string replace 'branch refs/heads/' '' -- "$line")
@@ -105,20 +110,53 @@ if test -n "$target"
 
         if test $dry_run -eq 1
             echo "dry run: would delete (with verified merged history) the branches above"
-        else if test $assume_yes -eq 1; or confirm "Delete these branches"
+        else if test $assume_yes -eq 1
             for branch in $deletable_branches
-                if not git branch -D -- "$branch"
+                if not git branch -d -- "$branch"
                     set maintenance_status 1
                 end
             end
         else
-            echo "Skipped local branch deletion."
+            read -P 'Delete these branches? [y/N] ' response
+            if string match -q -r '^[Yy]' -- "$response"
+                for branch in $deletable_branches
+                    if not git branch -d -- "$branch"
+                        set maintenance_status 1
+                    end
+                end
+            else
+                echo "Skipped local branch deletion."
+            end
         end
     else
         echo "No deletable local branches merged into $target."
     end
 else
-    echo "No remote default branch found; skipping merged local branch cleanup."
+    echo "No default branch found; skipping merged local branch cleanup."
+end
+
+if test -n "$target"
+    set -l review_branches
+    for branch in (git branch --no-merged "$target" --format='%(refname:short)' 2>/dev/null)
+        if test "$branch" = "$protected_branch"
+            continue
+        end
+        set -l suffix ''
+        if test "$branch" = "$current_branch"
+            set suffix ' (current branch)'
+        else if contains -- "$branch" $worktree_branches
+            set suffix ' (checked out in a worktree)'
+        end
+        set -a review_branches "$branch$suffix"
+    end
+
+    if test (count $review_branches) -gt 0
+        echo "Branches needing review before deletion:"
+        for branch in $review_branches
+            echo "  $branch"
+        end
+        echo "Run: git branch-review $target"
+    end
 end
 
 if test $dry_run -eq 1
