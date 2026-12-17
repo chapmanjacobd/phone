@@ -88,44 +88,101 @@ if test -n "$target"
         end
     end
 
-    set -l merged_branches (git branch --merged "$target" --format='%(refname:short)' 2>/dev/null)
-    if test $status -ne 0
-        echo "git tidy: could not list branches merged into $target" >&2
-        return 1
+    set -l all_branches (git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
+    set -l target_trees (git log --format=%T "$target" 2>/dev/null | sort -u)
+
+    # Local refs whose exact snapshot already exists in target history. A branch
+    # that is an ancestor of one of these is an older point on an integrated
+    # history that was rewritten or rebased.
+    set -l tree_matched_refs
+    for branch in $all_branches
+        set -l tree (git rev-parse --verify --quiet "$branch^{tree}" 2>/dev/null)
+        if test -n "$tree"; and contains -- "$tree" $target_trees
+            set -a tree_matched_refs "$branch"
+        end
     end
 
-    for branch in $merged_branches
+    set deletable_branches
+    set -l delete_reasons
+    set -l delete_shas
+    for branch in $all_branches
         if test "$branch" = "$current_branch"; or test "$branch" = "$protected_branch"; or contains -- "$branch" $worktree_branches
             continue
         end
-        set -a deletable_branches "$branch"
+
+        set -l reason ''
+        if git merge-base --is-ancestor -- "$branch" "$target" 2>/dev/null
+            set reason merged
+        else
+            set -l tree (git rev-parse --verify --quiet "$branch^{tree}" 2>/dev/null)
+            if test -n "$tree"; and contains -- "$tree" $target_trees
+                set reason 'same tree as a commit in target history'
+            else
+                set -l merge_count (git rev-list --count --merges "$target..$branch" 2>/dev/null)
+                if test "$merge_count" = 0
+                    set -l counts (git rev-list --left-right --count --cherry-pick --no-merges "$target...$branch" 2>/dev/null | string split \t)
+                    if test (count $counts) -eq 2; and test "$counts[2]" = 0
+                        set reason 'patch-equivalent commits already in target'
+                    end
+                end
+            end
+        end
+
+        if test -z "$reason"
+            for integrated_ref in $tree_matched_refs
+                if git merge-base --is-ancestor -- "$branch" "$integrated_ref" 2>/dev/null
+                    set reason "ancestor of integrated branch $integrated_ref"
+                    break
+                end
+            end
+        end
+
+        if test -n "$reason"
+            set -a deletable_branches "$branch"
+            set -a delete_reasons "$reason"
+            set -a delete_shas (git rev-parse --verify --quiet "$branch^{commit}")
+        end
     end
 
     echo "Merge target: $target"
     if test (count $deletable_branches) -gt 0
         echo "Local branches merged into $target:"
-        for branch in $deletable_branches
-            echo "  $branch"
+        for i in (seq (count $deletable_branches))
+            printf '  %s (%s)\n' $deletable_branches[$i] $delete_reasons[$i]
         end
 
+        set -l should_delete 0
         if test $dry_run -eq 1
             echo "dry run: would delete (with verified merged history) the branches above"
         else if test $assume_yes -eq 1
-            for branch in $deletable_branches
-                if not git branch -d -- "$branch"
-                    set maintenance_status 1
-                end
-            end
+            set should_delete 1
         else
             read -P 'Delete these branches? [y/N] ' response
             if string match -q -r '^[Yy]' -- "$response"
-                for branch in $deletable_branches
+                set should_delete 1
+            else
+                echo "Skipped local branch deletion."
+            end
+        end
+
+        if test $should_delete -eq 1
+            for i in (seq (count $deletable_branches))
+                set -l branch $deletable_branches[$i]
+                set -l current_sha (git rev-parse --verify --quiet "$branch^{commit}" 2>/dev/null)
+                if test "$current_sha" != "$delete_shas[$i]"
+                    echo "git tidy: branch moved during review; skipping: $branch" >&2
+                    set maintenance_status 1
+                    continue
+                end
+                if test "$delete_reasons[$i]" = merged
                     if not git branch -d -- "$branch"
                         set maintenance_status 1
                     end
+                else
+                    if not git branch -D -- "$branch"
+                        set maintenance_status 1
+                    end
                 end
-            else
-                echo "Skipped local branch deletion."
             end
         end
     else
@@ -138,7 +195,7 @@ end
 if test -n "$target"
     set -l review_branches
     for branch in (git branch --no-merged "$target" --format='%(refname:short)' 2>/dev/null)
-        if test "$branch" = "$protected_branch"
+        if test "$branch" = "$protected_branch"; or contains -- "$branch" $deletable_branches
             continue
         end
         set -l suffix ''

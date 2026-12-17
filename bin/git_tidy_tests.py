@@ -102,3 +102,96 @@ def test_outside_a_work_tree_exits_non_zero(git_repo, run_fish, tmp_path: Path) 
 
     assert result.returncode == 1
     assert "run this inside a Git worktree" in result.stderr
+
+
+def test_squash_merged_branch_is_deleted(git_repo, run_fish) -> None:
+    """A branch whose content was squash-merged is safely deleted."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "squashed")
+    repo.commit_file("feature.txt", "feature\n", "feature")
+    repo.run_git("checkout", "-q", "main")
+    repo.run_git("merge", "--squash", "squashed")
+    repo.run_git("commit", "-m", "squashed feature")
+    repo.run_git("checkout", "-q", "-b", "kept")
+    repo.commit_file("kept.txt", "kept\n", "kept")
+    repo.run_git("checkout", "-q", "main")
+    assert repo.run_git("merge-base", "--is-ancestor", "squashed", "main", check=False).returncode != 0
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert not branch_exists(repo, "squashed")
+    assert branch_exists(repo, "kept")
+
+
+def test_branch_matching_an_older_target_tree_is_deleted(git_repo, run_fish) -> None:
+    """A branch snapshot that appears earlier in target history is deleted."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "old-snapshot")
+    repo.commit_file("feature.txt", "feature\n", "old feature")
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("feature.txt", "feature\n", "rewritten feature")
+    repo.commit_file("later.txt", "later\n", "later work")
+    assert repo.run_git("merge-base", "--is-ancestor", "old-snapshot", "main", check=False).returncode != 0
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert not branch_exists(repo, "old-snapshot")
+
+
+def test_cherry_picked_branch_is_deleted(git_repo, run_fish) -> None:
+    """A branch whose commits were cherry-picked into target is deleted."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "picked")
+    repo.commit_file("change.txt", "change\n", "change")
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("other.txt", "other\n", "other")
+    repo.run_git("cherry-pick", "picked")
+    assert repo.run_git("merge-base", "--is-ancestor", "picked", "main", check=False).returncode != 0
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert not branch_exists(repo, "picked")
+
+
+def test_ancestor_of_integrated_branch_is_deleted(git_repo, run_fish) -> None:
+    """An old-lineage ancestor of an integrated branch is also deleted."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "integrated-descendant")
+    first = repo.commit_file("first.txt", "one\n", "step one")
+    repo.commit_file("second.txt", "two\n", "step two")
+    repo.run_git("branch", "old-ancestor", first)
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("first.txt", "one\n", "rewritten step one")
+    repo.commit_file("second.txt", "two\n", "rewritten step two")
+    assert repo.run_git("merge-base", "--is-ancestor", "old-ancestor", "main", check=False).returncode != 0
+    assert repo.run_git("merge-base", "--is-ancestor", "integrated-descendant", "main", check=False).returncode != 0
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert not branch_exists(repo, "integrated-descendant")
+    assert not branch_exists(repo, "old-ancestor")
+
+
+def test_worktree_branch_equivalent_to_target_is_kept(git_repo, run_fish, tmp_path: Path) -> None:
+    """An integrated branch checked out in a worktree is never deleted."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "checked-out")
+    repo.commit_file("feature.txt", "feature\n", "feature")
+    repo.run_git("checkout", "-q", "main")
+    repo.commit_file("feature.txt", "feature\n", "rewritten feature")
+    worktree = tmp_path.parent / f"{tmp_path.name}-worktree"
+    repo.run_git("worktree", "add", "-q", str(worktree), "checked-out")
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert branch_exists(repo, "checked-out")
