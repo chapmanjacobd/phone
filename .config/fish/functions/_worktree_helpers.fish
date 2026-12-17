@@ -151,7 +151,7 @@ function _worktree_pick_branch --argument-names repo query
         --select-1 \
         --exit-0 \
         --header "Branch in "(basename "$repo")" | type a new branch name to create it" \
-        --preview 'git -C "$ZW_REPO" log --oneline --graph --decorate --color=always -n 15 {1}; if test "{2}" = worktree; printf "\n--- worktree ---\n"; git -C "{3}" status -sb; end' \
+        --preview 'git -C "$ZW_REPO" log --oneline --graph --decorate --color=always -n 15 {1}; if test "{2}" = worktree; printf "\n--- worktree ---\n"; git -C {3} status -sb; end' \
         --preview-window 'right:60%')
     set -l fzf_status $status
 

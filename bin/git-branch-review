@@ -112,7 +112,7 @@ set -l selected (printf '%s\n' $rows | fzf \
     --delimiter=\t \
     --with-nth=1,2,3 \
     --header "Not merged into $target | TAB to select, ENTER to review deletion" \
-    --preview 'printf "Branch: {1}\n\n"; git log --oneline --graph --decorate --color=always "$GIT_BRANCH_REVIEW_BASE..{1}"; printf "\n--- diffstat ---\n"; git diff --stat "$GIT_BRANCH_REVIEW_BASE...{1}"' \
+    --preview 'printf "Branch: {1}\n\n"; git log --oneline --graph --decorate --color=always "$GIT_BRANCH_REVIEW_BASE.."{1}; printf "\n--- diffstat ---\n"; git diff --stat "$GIT_BRANCH_REVIEW_BASE..."{1}' \
     --preview-window 'right:65%')
 set -l fzf_status $status
 if test $fzf_status -eq 1
