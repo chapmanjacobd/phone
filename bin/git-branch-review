@@ -15,7 +15,12 @@ for arg in $argv
                 '' \
                 'Review local branches that are not merged into the base branch.' \
                 'Each branch diff is shown in Git'\''s pager before the decision.' \
-                'Use d/y to force-delete, s to skip, or q to quit.'
+                'Use d/y to force-delete, s to skip, or q to quit.' \
+                '' \
+                'Options:' \
+                '  --dry-run   List branches and exit' \
+                '  -y, --yes   Delete every reviewable branch without prompting' \
+                '  -h, --help  Show this help'
             exit 0
         case '-*'
             echo "git branch-review: unknown option: $arg" >&2
@@ -100,11 +105,64 @@ if test (count $branches) -eq 0
     return 0
 end
 
+set -l color_bold ''
+set -l color_dim ''
+set -l color_reset ''
+if test -t 1
+    set color_bold (set_color --bold)
+    set color_dim (set_color --dim)
+    set color_reset (set_color normal)
+end
+
+set -l branch_width 6
+set -l ahead_width 5
+set -l behind_width 6
+set -l status_width 6
+for i in (seq (count $branches))
+    set -l width (string length -- $branches[$i])
+    if test $width -gt $branch_width
+        set branch_width $width
+    end
+    set width (string length -- $ahead_counts[$i])
+    if test $width -gt $ahead_width
+        set ahead_width $width
+    end
+    set width (string length -- $behind_counts[$i])
+    if test $width -gt $behind_width
+        set behind_width $width
+    end
+    set width (string length -- $kinds[$i])
+    if test $width -gt $status_width
+        set status_width $width
+    end
+end
+
 if test $dry_run -eq 1
-    echo "Branches not merged into $target:"
+    printf '%sLocal branches not merged into %s%s (%d)\n\n' \
+        $color_bold "$target" $color_reset (count $branches)
+    printf '%s  %s  %s  %s  %s  %s%s\n' \
+        $color_dim \
+        (string pad -r -w $branch_width -- BRANCH) \
+        (string pad -w $ahead_width -- AHEAD) \
+        (string pad -w $behind_width -- BEHIND) \
+        (string pad -r -w $status_width -- STATUS) \
+        SUBJECT \
+        $color_reset
     for i in (seq (count $branches))
-        printf '  %s\t+%s/-%s\t%s\t%s\n' \
-            $branches[$i] $ahead_counts[$i] $behind_counts[$i] $kinds[$i] $subjects[$i]
+        set -l kind_color ''
+        if test -n "$color_reset"
+            if test "$kinds[$i]" = available
+                set kind_color (set_color green)
+            else
+                set kind_color (set_color yellow)
+            end
+        end
+        printf '  %s  %s  %s  %s%s%s  %s\n' \
+            (string pad -r -w $branch_width -- "$branches[$i]") \
+            (string pad -w $ahead_width -- $ahead_counts[$i]) \
+            (string pad -w $behind_width -- $behind_counts[$i]) \
+            $kind_color (string pad -r -w $status_width -- "$kinds[$i]") $color_reset \
+            "$subjects[$i]"
     end
     return 0
 end
@@ -116,9 +174,11 @@ for i in (seq (count $branches))
     set -l ahead $ahead_counts[$i]
     set -l behind $behind_counts[$i]
 
-    printf '\n[%d/%d] %s (+%s/-%s, %s)\n' \
-        $i (count $branches) $branch $ahead $behind $kind
-    printf '%s\n\n' $subjects[$i]
+    printf '\n%s[%d/%d] %s%s\n' $color_bold $i (count $branches) "$branch" $color_reset
+    printf '  %sstatus:%s  %s\n' $color_dim $color_reset "$kind"
+    printf '  %sahead:%s   %s commit(s) not in %s\n' $color_dim $color_reset $ahead "$target"
+    printf '  %sbehind:%s  %s commit(s) in %s not on branch\n' $color_dim $color_reset $behind "$target"
+    printf '  %ssubject:%s %s\n\n' $color_dim $color_reset "$subjects[$i]"
 
     if test "$kind" = current
         echo 'This is the current branch; it cannot be deleted here.'
@@ -142,7 +202,7 @@ for i in (seq (count $branches))
         set answer delete
     else
         while true
-            read -P '[d]elete, [s]kip, [q]uit: ' response
+            read -P '[d]elete (force), [s]kip, [q]uit: ' response
             set answer (string lower -- "$response")
             switch $answer
                 case d delete y yes s skip '' q quit
@@ -155,9 +215,9 @@ for i in (seq (count $branches))
 
     switch $answer
         case d delete y yes
-            if test $dry_run -eq 1
-                echo "dry run: would force-delete $branch"
-            else if not git branch -D -- "$branch"
+            if git branch -D -- "$branch"
+                printf 'Deleted %s\n' "$branch"
+            else
                 set delete_status 1
             end
         case q quit
