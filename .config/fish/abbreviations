@@ -403,7 +403,6 @@ abbr -a -- power.save sudo cpupower frequency-set -g powersave
 abbr -a -- power.performance sudo cpupower frequency-set -g performance
 abbr -a -- teesum 'tee | lines.sum'
 abbr -a -- dnferase dnf.remove
-abbr -a -- sde dnf.remove
 abbr -a -- ext4 sudo mkfs.ext4 -T largefile -m 0 -e continue
 abbr -a -- trash.dirs trash-list --trash-dirs
 abbr -a -- lsfs lsblk -fa -o FSAVAIL,MOUNTPOINTS,NAME,FSTYPE,FSVER
@@ -1145,3 +1144,5 @@ abbr -a -- video.to.transparent.gif.sh video.to.transparent.gif
 abbr -a -- xcaliber.sh xcaliber
 abbr -a -- yt.channel.playlist.pl yt.channel.playlist
 abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
+abbr -a -- sde apt.uninstall
+abbr -a -- sdu apt upgrade
