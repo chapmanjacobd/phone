@@ -1,0 +1,40 @@
+#!/data/data/com.termux/files/usr/bin/sh
+
+set -eu
+
+repo_root=${PHONE_REPO_ROOT:-/data/data/com.termux/files/home}
+prefix=${PREFIX:-/data/data/com.termux/files/usr}
+svdir=${SVDIR:-$prefix/var/service}
+changed=0
+
+restore_file() {
+    relative_path=$1
+    source_path=$repo_root/.termux/prefix/$relative_path
+    target_path=$prefix/$relative_path
+
+    [ -e "$source_path" ] || [ -L "$source_path" ] || return 0
+    if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+        cmp -s "$source_path" "$target_path" && return 0
+    fi
+
+    mkdir -p "$(dirname "$target_path")"
+    cp -a "$source_path" "$target_path"
+    changed=1
+}
+
+restore_file etc/ssh/sshd_config.d/99-lockdown.conf
+restore_file var/service/sshd/run
+
+[ "$changed" -eq 1 ] || exit 0
+
+chmod 700 "$prefix/var/service/sshd/run"
+
+if [ -d "$svdir/sshd/supervise" ] && [ -x "$prefix/bin/sv" ]; then
+    rm -f "$svdir/sshd/down"
+    if ! SVDIR=$svdir "$prefix/bin/sv" restart sshd; then
+        echo "prefix-apply: failed to restart sshd" >&2
+        exit 1
+    fi
+else
+    echo "prefix-apply: restored SSHD files; service supervisor is not running" >&2
+fi

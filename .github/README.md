@@ -19,6 +19,8 @@ bash .github/setup.sh
 `.github/pip_installed`, `.github/go_installed`, and
 `.github/cargo_installed`, restores tracked `$PREFIX` files from
 `.termux/prefix`, installs `.jobs/crontab`, and enables `sshd` and `crond`.
+The `prefix.apply` Fish function reapplies the tracked SSHD overrides without
+rerunning the full setup; APT invokes the same helper after package updates.
 
 ## Tasker
 
