@@ -60,6 +60,22 @@ printf '%s\\n' \\
     '   Volume Group: AUDIO_STREAM_MUSIC'
 """
 
+_FAKE_AUDIO_INFO = """\
+#!/bin/sh
+state=local
+if [ -s "$FAKE_AUDIO_INFO_STATES" ]; then
+    state=$(head -n 1 "$FAKE_AUDIO_INFO_STATES")
+    if [ "$(wc -l < "$FAKE_AUDIO_INFO_STATES")" -gt 1 ]; then
+        sed -i '1d' "$FAKE_AUDIO_INFO_STATES"
+    fi
+fi
+case "$state" in
+    bluetooth) value=true ;;
+    *) value=false ;;
+esac
+printf '{"BLUETOOTH_A2DP_IS_ON":%s}\\n' "$value"
+"""
+
 
 def _install_fake_volume(tmp_path: Path, reads: list[str]) -> None:
     """Put a scripted ``termux-volume`` first on PATH."""
@@ -80,6 +96,16 @@ def _install_fake_dumpsys(tmp_path: Path, states: list[str]) -> None:
     fake.write_text(_FAKE_DUMPSYS)
     fake.chmod(0o755)
     (tmp_path / "dumpsys-states").write_text("\n".join(states) + "\n")
+
+
+def _install_fake_audio_info(tmp_path: Path, states: list[str]) -> None:
+    """Put a scripted ``termux-audio-info`` first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "termux-audio-info"
+    fake.write_text(_FAKE_AUDIO_INFO)
+    fake.chmod(0o755)
+    (tmp_path / "audio-info-states").write_text("\n".join(states) + "\n")
 
 
 def _set_reads(tmp_path: Path, reads: list[str]) -> None:
@@ -110,6 +136,7 @@ def _run(
         "FAKE_TERMUX_VOLUME_LOG": str(tmp_path / "volume.log"),
         "FAKE_TERMUX_VOLUME_READS": str(tmp_path / "volume-reads"),
         "FAKE_DUMPSYS_STATES": str(tmp_path / "dumpsys-states"),
+        "FAKE_AUDIO_INFO_STATES": str(tmp_path / "audio-info-states"),
         "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
     }
     command = f"source {shlex.quote(str(_FUNCTION))}; bt.volume {shlex.join(arguments)}"
@@ -522,6 +549,67 @@ def test_disconnect_after_the_route_switched_does_not_save_the_speaker_level(
     assert _volume_log(tmp_path) == ["music 18"]
     state_data = json.loads(state.read_text())
     assert state_data["AA:BB:CC:DD:EE:FF"] == 26
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_falls_back_to_termux_audio_info_when_dumpsys_is_missing(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "tasker" / "bt-volume.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"AA:BB:CC:DD:EE:FF": 26, "speaker": 15}))
+    _install_fake_volume(tmp_path, ["17", "26", "26"])
+    _install_fake_audio_info(tmp_path, ["bluetooth"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="3")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 26", "music 26"]
+    state_data = json.loads(state.read_text())
+    assert state_data["speaker"] == 15
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_uses_audio_info_to_wait_for_the_bluetooth_route(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
+    _install_fake_volume(tmp_path, ["18", "26", "26"])
+    _install_fake_audio_info(tmp_path, ["local", "local", "local", "bluetooth"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="2")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 0", "music 26"]
+    state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
+    assert state["speaker"] == 18
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_disconnect_uses_audio_info_to_wait_for_the_speaker_route(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "tasker" / "bt-volume.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(
+        json.dumps(
+            {
+                "AA:BB:CC:DD:EE:FF": 26,
+                "connected": "AA:BB:CC:DD:EE:FF",
+                "phase": "connected",
+                "speaker": 18,
+            }
+        )
+    )
+    _install_fake_volume(tmp_path, ["22"])
+    _install_fake_audio_info(tmp_path, ["bluetooth", "bluetooth", "bluetooth", "local"])
+
+    result = _run(tmp_path, "disconnect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _volume_log(tmp_path) == ["music 18"]
+    state_data = json.loads(state.read_text())
+    assert state_data["AA:BB:CC:DD:EE:FF"] == 22
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")

@@ -163,14 +163,34 @@ function __bt_volume_device_volume --argument-names device
     '
 end
 
+function __bt_volume_audio_info_route
+    command -sq termux-audio-info
+    or return 1
+
+    set --local route (termux-audio-info 2>/dev/null | jq -r 'if .BLUETOOTH_A2DP_IS_ON == true then "bluetooth" elif .BLUETOOTH_A2DP_IS_ON == false then "local" else empty end' 2>/dev/null | head -n 1)
+    if test "$route" = bluetooth; or test "$route" = local
+        echo $route
+        return 0
+    end
+    return 1
+end
+
 function __bt_volume_audio_route
     set --local devices (__bt_volume_audio_field Devices)
-    if test -z "$devices"
-        echo unknown
-    else if string match --quiet --regex '(^|[,( ])(bt_|ble_)[a-z0-9_]+\(' -- "$devices"
-        echo bluetooth
+    if test -n "$devices"
+        if string match --quiet --regex '(^|[,( ])(bt_|ble_)[a-z0-9_]+\(' -- "$devices"
+            echo bluetooth
+        else
+            echo local
+        end
+        return 0
+    end
+
+    set --local route (__bt_volume_audio_info_route)
+    if test -n "$route"
+        echo $route
     else
-        echo local
+        echo unknown
     end
 end
 
@@ -315,7 +335,14 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                 if test -z "$connected"
                     set --local speaker (__bt_volume_device_volume speaker)
                     if not __bt_volume_is_integer "$speaker"
-                        set speaker (__bt_volume_media_volume)
+                        if test "$route" = bluetooth
+                            set speaker (__bt_volume_read $state_file speaker)
+                            if not __bt_volume_is_integer "$speaker"
+                                set speaker (__bt_volume_speaker_value $quiet_volume $default_volume)
+                            end
+                        else
+                            set speaker (__bt_volume_media_volume)
+                        end
                     end
                     if not __bt_volume_is_integer "$speaker"
                         echo "bt.volume: could not read the speaker volume" >&2

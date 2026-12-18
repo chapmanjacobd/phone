@@ -531,8 +531,13 @@ Polls run every half second for up to 20 attempts, followed by the settle window
 on connect. A repeated connect event for the device already marked `connected`
 does not overwrite the saved speaker level. `BT_VOLUME_POLL_INTERVAL`,
 `BT_VOLUME_POLL_ATTEMPTS`, and `BT_VOLUME_SETTLE_ATTEMPTS` override the timing
-for debugging. If `dumpsys` is unavailable, the helper falls back to the older
-media-volume checks.
+for debugging. If `dumpsys` is unavailable or has no `STREAM_MUSIC` section, the
+helper uses `termux-audio-info` (`BLUETOOTH_A2DP_IS_ON`) to classify the route.
+That fallback covers A2DP only and cannot read the per-device speaker level, so
+when the route is already Bluetooth on first connect it keeps the stored speaker
+level, or the default speaker level, instead of saving the headset volume as the
+speaker level. If `termux-audio-info` is also unavailable, the helper falls back
+to the older media-volume checks.
 
 Between 22:20 and 07:00 the helper caps both remembered and speaker volume at 5
 so a device that reconnects during the scheduled quiet window does not override
