@@ -21,10 +21,14 @@ ffmpeg
 file
 fish
 fzf
+gcc-glibc
+gcc-libs-glibc
 gdal
 gdb
 gh
 git-delta
+glibc-repo
+glibc-runner
 golang
 gum
 hexyl
@@ -35,6 +39,7 @@ imagemagick
 inotify-tools
 jq
 ltrace
+make-glibc
 mandoc
 mediainfo
 megatools
@@ -52,6 +57,7 @@ openssh
 pandoc
 parallel
 pkg-config
+pkgconf-glibc
 poppler
 proot-distro
 pulseaudio
