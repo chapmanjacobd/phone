@@ -118,6 +118,103 @@ function __bt_volume_media_set --argument-names value
     termux-volume music $value >/dev/null 2>&1
 end
 
+function __bt_volume_audio_field --argument-names field
+    command -sq dumpsys
+    or return 1
+
+    dumpsys audio 2>/dev/null | awk -v field="$field" '
+        /^- STREAM_MUSIC:/ {
+            in_stream = 1
+            next
+        }
+        in_stream && /^- STREAM_/ {
+            exit
+        }
+        in_stream {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            prefix = field ":"
+            if (index(line, prefix) == 1) {
+                sub(/^[^:]+:[ \t]*/, "", line)
+                print line
+                exit
+            }
+        }
+    '
+end
+
+function __bt_volume_device_volume --argument-names device
+    set --local current (__bt_volume_audio_field Current)
+    test -n "$current"
+    or return 1
+
+    printf '%s\n' $current | awk -v device="$device" '
+        {
+            count = split($0, parts, ", ")
+            needle = " (" device "): "
+            for (i = 1; i <= count; i++) {
+                position = index(parts[i], needle)
+                if (position > 0) {
+                    print substr(parts[i], position + length(needle))
+                    exit
+                }
+            }
+        }
+    '
+end
+
+function __bt_volume_audio_route
+    set --local devices (__bt_volume_audio_field Devices)
+    if test -z "$devices"
+        echo unknown
+    else if string match --quiet --regex '(^|[,( ])(bt_|ble_)[a-z0-9_]+\(' -- "$devices"
+        echo bluetooth
+    else
+        echo local
+    end
+end
+
+function __bt_volume_wait_for_route --argument-names target
+    set --local interval (__bt_volume_poll_interval)
+    set --local attempts (__bt_volume_poll_attempts)
+    for attempt in (seq $attempts)
+        if test (__bt_volume_audio_route) = $target
+            return 0
+        end
+
+        if test $attempt -lt $attempts
+            sleep $interval
+        end
+    end
+    return 1
+end
+
+function __bt_volume_settle_attempts
+    if set -q BT_VOLUME_SETTLE_ATTEMPTS
+        echo $BT_VOLUME_SETTLE_ATTEMPTS
+    else
+        echo 20
+    end
+end
+
+function __bt_volume_settle --argument-names target
+    set --local interval (__bt_volume_poll_interval)
+    set --local attempts (__bt_volume_settle_attempts)
+    for attempt in (seq $attempts)
+        sleep $interval
+        if test (__bt_volume_audio_route) = bluetooth
+            set --local current (__bt_volume_media_volume)
+            if __bt_volume_is_integer "$current"; and test "$current" != "$target"
+                __bt_volume_media_set $target
+                or begin
+                    echo "bt.volume: could not restore the media volume" >&2
+                    return 1
+                end
+            end
+        end
+    end
+end
+
 function __bt_volume_poll_interval
     if set -q BT_VOLUME_POLL_INTERVAL
         echo $BT_VOLUME_POLL_INTERVAL
@@ -130,7 +227,7 @@ function __bt_volume_poll_attempts
     if set -q BT_VOLUME_POLL_ATTEMPTS
         echo $BT_VOLUME_POLL_ATTEMPTS
     else
-        echo 10
+        echo 20
     end
 end
 
@@ -212,46 +309,76 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
             end
 
             set --local value (__bt_volume_effective $state_file $key $default_volume $quiet_volume $max_volume)
+            set --local route (__bt_volume_audio_route)
 
             if test "$connected" != "$key"
-                set --local current (__bt_volume_media_volume)
-                if not __bt_volume_is_integer "$current"
-                    echo "bt.volume: could not read the media volume" >&2
-                    return 1
-                end
-
                 if test -z "$connected"
-                    __bt_volume_write $state_file speaker $current
+                    set --local speaker (__bt_volume_device_volume speaker)
+                    if not __bt_volume_is_integer "$speaker"
+                        set speaker (__bt_volume_media_volume)
+                    end
+                    if not __bt_volume_is_integer "$speaker"
+                        echo "bt.volume: could not read the speaker volume" >&2
+                        return 1
+                    end
+
+                    __bt_volume_write $state_file speaker $speaker
                     or return 1
                 end
 
-                # Mark the transition before muting so an interrupted run can
-                # resume without overwriting the saved speaker level.
+                # Mark the transition before touching volume so an interrupted
+                # run can resume without overwriting the saved speaker level.
                 __bt_volume_write $state_file phase connecting string
                 or return 1
                 __bt_volume_write $state_file connected $key string
                 or return 1
             end
 
-            if test $value -gt 0
-                __bt_volume_media_set 0
-                or begin
-                    echo "bt.volume: could not mute the media volume" >&2
-                    return 1
-                end
+            switch $route
+                case bluetooth
+                    __bt_volume_media_set $value
+                    or begin
+                        echo "bt.volume: could not restore the media volume" >&2
+                        return 1
+                    end
+                    __bt_volume_settle $value
+                    or return 1
+                case local
+                    __bt_volume_media_set 0
+                    or begin
+                        echo "bt.volume: could not mute the media volume" >&2
+                        return 1
+                    end
 
-                __bt_volume_wait_for_media above 0
-                __bt_volume_media_set $value
-                or begin
-                    echo "bt.volume: could not restore the media volume" >&2
-                    return 1
-                end
-            else
-                __bt_volume_media_set 0
-                or begin
-                    echo "bt.volume: could not mute the media volume" >&2
-                    return 1
-                end
+                    __bt_volume_wait_for_route bluetooth
+                    __bt_volume_media_set $value
+                    or begin
+                        echo "bt.volume: could not restore the media volume" >&2
+                        return 1
+                    end
+                    __bt_volume_settle $value
+                    or return 1
+                case '*'
+                    if test $value -gt 0
+                        __bt_volume_media_set 0
+                        or begin
+                            echo "bt.volume: could not mute the media volume" >&2
+                            return 1
+                        end
+
+                        __bt_volume_wait_for_media above 0
+                        __bt_volume_media_set $value
+                        or begin
+                            echo "bt.volume: could not restore the media volume" >&2
+                            return 1
+                        end
+                    else
+                        __bt_volume_media_set 0
+                        or begin
+                            echo "bt.volume: could not mute the media volume" >&2
+                            return 1
+                        end
+                    end
             end
 
             __bt_volume_write $state_file phase connected string
@@ -268,20 +395,28 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
             end
 
             set --local phase (__bt_volume_read $state_file phase)
-            set --local current (__bt_volume_media_volume)
-            if not __bt_volume_is_integer "$current"
-                echo "bt.volume: could not read the media volume" >&2
-                return 1
+            set --local route (__bt_volume_audio_route)
+            if test "$route" != local
+                set --local current (__bt_volume_media_volume)
+                if not __bt_volume_is_integer "$current"
+                    echo "bt.volume: could not read the media volume" >&2
+                    return 1
+                end
+
+                # If the route already switched, a zero reading is the speaker,
+                # not the headset the user just stopped using. Keep the old value.
+                if test "$phase" != connecting; and test $current -gt 0
+                    __bt_volume_write $state_file $key $current
+                    or return 1
+                end
             end
 
-            # If the route already switched, a zero reading is the speaker,
-            # not the headset the user just stopped using. Keep the old value.
-            if test "$phase" != connecting; and test $current -gt 0
-                __bt_volume_write $state_file $key $current
-                or return 1
+            switch $route
+                case bluetooth
+                    __bt_volume_wait_for_route local
+                case unknown
+                    __bt_volume_wait_for_media equal 0
             end
-
-            __bt_volume_wait_for_media equal 0
             set --local value (__bt_volume_read $state_file speaker)
             if not __bt_volume_is_integer "$value"
                 set value (__bt_volume_speaker_value $quiet_volume $default_volume)

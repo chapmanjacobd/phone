@@ -505,31 +505,46 @@ media volume per MAC, the speaker level saved at connect, and a `phase` marker
 (`connecting` or `connected`). The marker lets an interrupted connect resume
 without overwriting the saved speaker level.
 
-On connect the helper saves the current speaker level, marks the transition as
-`connecting`, lowers media volume to zero, then polls the media volume until it
-becomes non-zero. Tasker fires the BT Connection event before Android finishes
-switching the media route, so a non-zero reading means the headset is now the
-active route and the helper can apply that device's remembered level. If the
-reading never changes, the poll times out and the helper applies the remembered
-level anyway. A remembered level of 0 skips the poll.
+On connect the helper saves the speaker's per-device level from `dumpsys audio`
+instead of the active media reading, because Tasker can deliver the connection
+event after Android has already switched the route to Bluetooth. It marks the
+transition as `connecting` and applies that device's remembered level. If
+`STREAM_MUSIC` is still routed to the phone, the helper first lowers media
+volume to zero and polls `dumpsys audio` until the active output is a Bluetooth
+device, then applies the remembered level. A remembered level of 0 is applied
+again after the route switches as well.
 
-On disconnect the helper saves the headset's current level only when the reading
-is non-zero, then polls until media volume reads zero, which means Android has
-routed audio back to the phone speaker (still muted from the connect step). It
-then restores the speaker level saved at connect and clears the connection
-state. Tasker can deliver the disconnect event after the route has already
-switched; saving that zero would erase the headset's remembered level. A
-disconnect for a device the helper is not managing is a no-op.
+After applying the level on connect, the helper watches through a settle window.
+Some Bluetooth devices report their own absolute volume several seconds after
+the route changes; if that report changes the media level, the helper reapplies
+the remembered level instead of leaving the louder headset value in place.
 
-Polls run every half second for up to five seconds. A repeated connect event for
-the device already marked `connected` does not overwrite the saved speaker
-level. `BT_VOLUME_POLL_INTERVAL` and `BT_VOLUME_POLL_ATTEMPTS` override the
-timing for debugging.
+On disconnect the helper saves the headset's current level only while
+`STREAM_MUSIC` is still routed to Bluetooth and the transition is not
+`connecting`. It then polls `dumpsys audio` until the route returns to the
+phone speaker and restores the speaker level saved at connect. If the route
+already switched, the helper keeps the stored headset level instead of saving
+the speaker reading as the headset's level. A disconnect for a device the
+helper is not managing is a no-op.
+
+Polls run every half second for up to 20 attempts, followed by the settle window
+on connect. A repeated connect event for the device already marked `connected`
+does not overwrite the saved speaker level. `BT_VOLUME_POLL_INTERVAL`,
+`BT_VOLUME_POLL_ATTEMPTS`, and `BT_VOLUME_SETTLE_ATTEMPTS` override the timing
+for debugging. If `dumpsys` is unavailable, the helper falls back to the older
+media-volume checks.
 
 Between 22:20 and 07:00 the helper caps both remembered and speaker volume at 5
 so a device that reconnects during the scheduled quiet window does not override
 the quiet level. The stored value itself is not changed; the daytime level
 comes back after the cap ends.
+
+Google Maps navigation guidance uses `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`,
+which Android maps to the same `STREAM_MUSIC` volume group as music, so
+`termux-volume` cannot set the voice separately. Keep guidance quieter than
+music by setting Google Maps → Settings → Navigation → Guidance volume to
+`Softer`; the helper's settle window then keeps a Bluetooth connection from
+replacing the remembered media level with the headset's louder volume report.
 
 Seed or inspect a device without waiting for a connection:
 
