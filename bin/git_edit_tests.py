@@ -201,25 +201,26 @@ def test_edit_todo_without_a_pick_fails(tmp_path: Path) -> None:
 
 
 def test_editing_head_keeps_one_of_two_hunks(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Accepting the first hunk leaves the second change unstaged."""
+    """Accepting the first hunk stashes the second change."""
     repo = git_repo
     base = repo.commit_file("file.txt", numbered(), "base commit")
-    target = repo.commit_file("file.txt", two_hunks(), "target message")
-    original = repo.run_git("show", f"{target}:file.txt").stdout
+    repo.commit_file("file.txt", two_hunks(), "target message")
 
     answer_add_p(monkeypatch, "y\nn\n\n")
     assert ge.main(["HEAD"]) == 0
 
     assert repo.rev_parse("HEAD^") == base
     assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
-    assert repo.file("file.txt").read_text() == original
+    assert repo.file("file.txt").read_text() == first_hunk_only()
     assert repo.output("log", "-1", "--format=%B").strip() == "target message"
     assert repo.run_git("diff", "--cached", "--quiet").returncode == 0
 
-    unstaged = repo.run_git("diff", "--", "file.txt").stdout
-    assert "second-change" in unstaged
-    assert "first-change" not in unstaged
-    repo.assert_no_transient_state()
+    assert repo.output("status", "--porcelain") == ""
+    assert len(repo.stash_entries()) == 1
+    assert "second-change" in repo.run_git("stash", "show", "-p").stdout
+
+    assert ge.main(["HEAD"]) == 0
+    assert repo.output("status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("form", ["colon", "space", "dashdash"])
@@ -247,7 +248,9 @@ def test_path_limited_edit_leaves_other_files_alone(git_repo, monkeypatch: pytes
     assert repo.run_git("show", "HEAD:b.txt").stdout == "target b\n"
     assert repo.run_git("show", "HEAD:a.txt").stdout != repo.run_git("show", f"{target}:a.txt").stdout
     assert repo.output("log", "-1", "--format=%B").strip() == "target"
-    repo.assert_no_transient_state()
+    assert repo.output("status", "--porcelain") == ""
+    assert len(repo.stash_entries()) == 1
+    assert "second-change" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_editing_an_older_commit_replays_later_commits(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -270,8 +273,9 @@ def test_editing_an_older_commit_replays_later_commits(git_repo, monkeypatch: py
     assert repo.run_git("show", "HEAD:later.txt").stdout == "later\n"
     assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
     assert repo.run_git("diff", "--quiet", later, "HEAD", check=False).returncode != 0
-    assert "second-change" in repo.file("file.txt").read_text()
-    repo.assert_no_transient_state()
+    assert repo.output("status", "--porcelain") == ""
+    assert len(repo.stash_entries()) == 1
+    assert "second-change" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_editing_a_root_commit(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,12 +297,13 @@ def test_editing_a_root_commit(git_repo, monkeypatch: pytest.MonkeyPatch) -> Non
     assert repo.run_git("show", "HEAD^:f.txt").stdout == "f\n"
     assert repo.run_git("show", "HEAD^:g.txt", check=False).returncode != 0
     assert repo.run_git("show", "HEAD:later.txt").stdout == "later\n"
-    assert repo.file("g.txt").exists()
+    assert not repo.file("g.txt").exists()
+    assert "g.txt" in repo.run_git("stash", "show", "--include-untracked", "--name-only").stdout
     assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
         "root",
         "later",
     ]
-    repo.assert_no_transient_state()
+    assert repo.output("status", "--porcelain") == ""
 
 
 def test_merge_commit_is_refused(git_repo, capsys: pytest.CaptureFixture[str]) -> None:
@@ -451,10 +456,11 @@ def test_selecting_nothing_drops_path_changes_from_head(
     assert repo.rev_parse("HEAD^") == base
     assert repo.run_git("show", "HEAD:file.txt").stdout == "base\n"
     assert repo.run_git("show", "HEAD:other.txt").stdout == "changed\n"
-    assert repo.file("file.txt").read_text() == "base\ndoc line\n"
-    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
+    assert repo.file("file.txt").read_text() == "base\n"
+    assert repo.run_git("status", "--porcelain").stdout == ""
     assert "dropped" in capsys.readouterr().err
-    repo.assert_no_transient_state()
+    assert len(repo.stash_entries()) == 1
+    assert "doc line" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_selecting_nothing_drops_all_changes_from_head(
@@ -471,10 +477,11 @@ def test_selecting_nothing_drops_all_changes_from_head(
     assert repo.rev_parse("HEAD^") == repo.rev_parse(f"{target}^")
     assert repo.run_git("diff", "--quiet", "HEAD^", "HEAD", check=False).returncode == 0
     assert repo.output("log", "-1", "--format=%s") == "target"
-    assert repo.file("file.txt").read_text() == "target\n"
-    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
+    assert repo.file("file.txt").read_text() == "base\n"
+    assert repo.run_git("status", "--porcelain").stdout == ""
     assert "dropped" in capsys.readouterr().err
-    repo.assert_no_transient_state()
+    assert len(repo.stash_entries()) == 1
+    assert "target\n" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_selecting_nothing_drops_older_path_changes(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,9 +501,10 @@ def test_selecting_nothing_drops_older_path_changes(git_repo, monkeypatch: pytes
     ]
     assert repo.run_git("show", "HEAD^:file.txt").stdout == numbered()
     assert repo.run_git("show", "HEAD:later.txt").stdout == "later\n"
-    assert repo.file("file.txt").read_text() == two_hunks()
-    assert repo.run_git("status", "--porcelain").stdout == " M file.txt\n"
-    repo.assert_no_transient_state()
+    assert repo.file("file.txt").read_text() == numbered()
+    assert repo.run_git("status", "--porcelain").stdout == ""
+    assert len(repo.stash_entries()) == 1
+    assert "second-change" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_selecting_nothing_drops_an_added_file_from_head(git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -531,8 +539,9 @@ def test_path_is_relative_to_invocation_directory(git_repo, monkeypatch: pytest.
     assert repo.run_git("show", "HEAD:sub/a.txt").stdout == first_hunk_only()
     assert repo.run_git("show", "HEAD:b.txt").stdout == "target b\n"
     assert repo.output("log", "-1", "--format=%B").strip() == "target"
-    assert "second-change" in repo.file("sub/a.txt").read_text()
-    repo.assert_no_transient_state()
+    assert repo.run_git("status", "--porcelain").stdout == ""
+    assert len(repo.stash_entries()) == 1
+    assert "second-change" in repo.run_git("stash", "show", "-p").stdout
 
 
 def test_interrupt_at_add_p_restores_original_history(

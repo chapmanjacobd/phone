@@ -76,7 +76,8 @@ def test_path_only_edits_latest_commit_touching_it(repo: Path) -> None:
     edit(repo, "f")
 
     assert show(repo, "HEAD:f") == "v1\n"
-    assert (repo / "f").read_text() == "v2\n"
+    assert (repo / "f").read_text() == "v1\n"
+    assert "v2" in git(repo, "stash", "show", "-p")
 
 
 @pytest.mark.parametrize(
@@ -118,5 +119,6 @@ def test_double_dash_forces_path_named_like_a_ref(repo: Path) -> None:
 
     assert show(repo, "HEAD:HEAD") == "before\n"
     assert show(repo, "HEAD:other") == "after\n"
-    assert (repo / "HEAD").read_text() == "after\n"
+    assert (repo / "HEAD").read_text() == "before\n"
+    assert "after" in git(repo, "stash", "show", "-p")
     assert git(repo, "log", "-1", "--format=%s").strip() == "later"

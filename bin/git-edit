@@ -19,11 +19,11 @@ USAGE = f"""usage: {PROG} [--require-selection] [<commit>[:<path>]]
 HELP = f"""{USAGE}
 
 Interactively choose which hunks of <commit> (default: HEAD) to keep.
-The commit message is preserved. Unselected hunks are left as unstaged
-changes, and a file whose hunks are all unselected is reverted to its
-parent version (deleted if the commit added it). Selecting no hunks
-therefore drops that path's changes, or the whole commit's changes when
-no <path> is given; the dropped changes remain in the working tree.
+The commit message is preserved. Unselected hunks are saved in a stash,
+and a file whose hunks are all unselected is reverted to its parent
+version (deleted if the commit added it). Selecting no hunks therefore
+drops that path's changes, or the whole commit's changes when no <path>
+is given; the dropped changes are saved in a stash.
 
 With --require-selection, selecting no hunks leaves the commit unchanged
 instead.
@@ -43,9 +43,10 @@ when a path has the same name. Prefix the path with -- to force path
 interpretation: 'git edit -- HEAD' edits the file named HEAD, and
 'git edit -- main^' edits the file main in its previous commit.
 
-When editing an older commit, unselected changes are stashed and
-restored after the rewritten history has been replayed. Merges in that
-history are preserved, but the edited commit itself cannot be a merge.
+When editing an older commit, unselected changes are stashed while the
+rewritten history is replayed. These stashes are left available for
+``git stash apply`` so the worktree remains clean. Merges in that history
+are preserved, but the edited commit itself cannot be a merge.
 Binary changes cannot be hunk-selected: whole-commit mode keeps them
 automatically, even when no hunks are selected, and a binary <path> is
 rejected. Skip-worktree paths are kept as-is and cannot be hunk-selected.
@@ -188,6 +189,34 @@ def rev_parse_optional(ref, env):
     return value.decode() if value else None
 
 
+def worktree_has_changes(env):
+    status = _git(
+        ["status", "--porcelain", "--untracked-files=no"],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if status.returncode != 0:
+        detail = status.stderr.decode("utf-8", "replace").strip()
+        raise AmeditError(detail or "could not inspect the working tree")
+    return bool(status.stdout.strip())
+
+
+def stash_worktree(env, message):
+    """Save local changes and leave the worktree and index clean."""
+    if not worktree_has_changes(env):
+        return None
+    before = rev_parse_optional("refs/stash", env)
+    git_run(
+        ["stash", "push", "--message", message],
+        env=env,
+    )
+    after = rev_parse_optional("refs/stash", env)
+    if not after or after == before or worktree_has_changes(env):
+        raise AmeditError("could not save the working tree and index in a stash")
+    return after
+
+
 def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
     """Say what an interrupted run left behind and how to finish it."""
     current_head = rev_parse_optional("HEAD", env)
@@ -302,10 +331,11 @@ def diff_has_changes(args, env):
     raise AmeditError(detail or "could not inspect the working tree")
 
 
-def report_dropped(commit, path):
+def report_dropped(commit, path, stash_sha):
     scope = f"changes to {path}" if path is not None else "changes"
+    location = f"(saved in stash {stash_sha})" if stash_sha else "(left in the working tree)"
     print(
-        f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} " "(left in the working tree)",
+        f"{PROG}: no hunks selected; dropped {scope} from {commit[:12]} {location}",
         file=sys.stderr,
     )
 
@@ -771,8 +801,17 @@ def main(argv):
             raise
 
         if not rebasing:
+            stash_sha = stash_worktree(
+                real_env,
+                f"{PROG}: unselected changes from {target[:12]}",
+            )
+            if stash_sha:
+                print(
+                    f"{PROG}: unselected changes are in stash {stash_sha}",
+                    file=sys.stderr,
+                )
             if dropped:
-                report_dropped(target, path)
+                report_dropped(target, path, stash_sha)
             return 0
 
         newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
@@ -841,28 +880,13 @@ def main(argv):
         keep_rebase = False
 
         if stash_sha:
-            try:
-                git_run(["stash", "apply", stash_sha], env=real_env)
-            except AmeditError:
-                print(
-                    f"{PROG}: rebase finished, but the unselected changes " "did not apply cleanly",
-                    file=sys.stderr,
-                )
-                print(
-                    f"{PROG}: resolve the conflicts; the stash is still " f"available as {stash_sha}",
-                    file=sys.stderr,
-                )
-                return 1
-            if rev_parse_optional("refs/stash", real_env) == stash_sha:
-                git_run(["stash", "drop", "--quiet", "stash@{0}"], env=real_env)
-            else:
-                print(
-                    f"{PROG}: applied stash {stash_sha} (left in the stash list)",
-                    file=sys.stderr,
-                )
+            print(
+                f"{PROG}: unselected changes are in stash {stash_sha}",
+                file=sys.stderr,
+            )
 
         if dropped:
-            report_dropped(target, path)
+            report_dropped(target, path, stash_sha)
         return 0
     except AmeditError as exc:
         if rebasing and not keep_rebase:
