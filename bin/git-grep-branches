@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Search the tip of every local and remote branch, or every commit reachable
+# from those branches.
+set -euo pipefail
+
+usage () {
+    cat <<'EOF'
+Usage: git grep-branches [options] <pattern> [-- <pathspec>...]
+
+Search every local and remote branch without checking it out. Git grep options
+may be used before the pattern.
+
+Options:
+  --count, -c  Report one total matching-line count per ref
+  --history    Search every commit reachable from every branch
+  --local      Search local branches
+  --remote     Search remote-tracking branches
+  --tags       Include tags in the refs searched
+  -h, --help   Show this help
+EOF
+}
+
+die () {
+    printf 'git grep-branches: %s\n' "$*" >&2
+    exit 2
+}
+
+count=0
+history=0
+local_refs=0
+remote_refs=0
+tags=0
+grep_args=()
+pathspecs=()
+after_separator=0
+
+while (($#)); do
+    arg=$1
+    shift
+
+    if ((after_separator)); then
+        pathspecs+=("$arg")
+        continue
+    fi
+
+    case $arg in
+        --)
+            after_separator=1
+            ;;
+        --count|-c)
+            count=1
+            ;;
+        --history)
+            history=1
+            ;;
+        --local)
+            local_refs=1
+            ;;
+        --remote)
+            remote_refs=1
+            ;;
+        --tags)
+            tags=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            grep_args+=("$arg")
+            ;;
+    esac
+done
+
+((${#grep_args[@]})) || die 'a search pattern is required'
+
+git rev-parse --git-dir >/dev/null 2>&1 ||
+    die 'not inside a Git repository'
+
+ref_patterns=()
+if ((local_refs || (!local_refs && !remote_refs))); then
+    ref_patterns+=(refs/heads)
+fi
+if ((remote_refs || (!local_refs && !remote_refs))); then
+    ref_patterns+=(refs/remotes)
+fi
+if ((tags)); then
+    ref_patterns+=(refs/tags)
+fi
+
+mapfile -t refs < <(
+    git for-each-ref \
+        --format='%(refname)' \
+        "${ref_patterns[@]}" |
+        while IFS= read -r ref; do
+            case $ref in
+                refs/remotes/*/HEAD) ;;
+                *) printf '%s\n' "$ref" ;;
+            esac
+        done
+)
+
+((${#refs[@]})) || die 'no local or remote branches found'
+
+grep_options=(--no-color)
+if ((count)); then
+    grep_options+=(--count)
+fi
+grep_args=("${grep_options[@]}" "${grep_args[@]}")
+
+count_ref () {
+    local ref=$1
+    local total=0
+    local output value commit grep_status
+
+    if ((history)); then
+        while IFS= read -r commit; do
+            if output=$(git grep "${grep_args[@]}" "$commit" -- "${pathspecs[@]}"); then
+                if [[ -n $output ]]; then
+                    value=$(printf '%s\n' "$output" | awk -F: '{ total += $NF } END { print total + 0 }')
+                    total=$((total + value))
+                fi
+            else
+                grep_status=$?
+                case $grep_status in
+                    1) ;;
+                    *) return "$grep_status" ;;
+                esac
+            fi
+        done < <(git rev-list "$ref")
+    else
+        if output=$(git grep "${grep_args[@]}" "$ref" -- "${pathspecs[@]}"); then
+            if [[ -n $output ]]; then
+                total=$(printf '%s\n' "$output" | awk -F: '{ total += $NF } END { print total + 0 }')
+            fi
+        else
+            grep_status=$?
+            case $grep_status in
+                1) ;;
+                *) return "$grep_status" ;;
+            esac
+        fi
+    fi
+
+    if ((total > 0)); then
+        printf '%s %s\n' "$ref" "$total"
+        return 0
+    fi
+    return 1
+}
+
+if ((count)); then
+    status=1
+    for ref in "${refs[@]}"; do
+        if count_ref "$ref"; then
+            status=0
+        else
+            grep_status=$?
+            case $grep_status in
+                1) ;;
+                *) exit "$grep_status" ;;
+            esac
+        fi
+    done
+    exit "$status"
+fi
+
+if (( ! history )); then
+    set +e
+    git grep "${grep_args[@]}" "${refs[@]}" -- "${pathspecs[@]}"
+    status=$?
+    set -e
+    exit "$status"
+fi
+
+status=1
+for ref in "${refs[@]}"; do
+    while IFS= read -r commit; do
+        output=''
+        if output=$(git grep "${grep_args[@]}" "$commit" -- "${pathspecs[@]}"); then
+            if [[ -n $output ]]; then
+                while IFS= read -r line; do
+                    line=${line#"$commit:"}
+                    printf '%s %s:%s\n' "$ref" "$commit" "$line"
+                done <<< "$output"
+            fi
+            status=0
+        else
+            grep_status=$?
+            case $grep_status in
+                1) ;;
+                *) exit "$grep_status" ;;
+            esac
+        fi
+    done < <(git rev-list "$ref")
+done
+
+exit "$status"
