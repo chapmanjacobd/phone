@@ -15,7 +15,7 @@ function zg --argument-names query --description 'Jump to or create a worktree f
     end
 
     if test "$query" = -
-        git switch -
+        prevd
         return
     end
 
