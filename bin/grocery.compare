@@ -15,6 +15,7 @@ Examples:
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -583,7 +584,11 @@ def truncate(value: str, width: int) -> str:
 def terminal_link(label: str, url: str) -> str:
     if not url:
         return ""
-    return f"\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\"
+    sequence = f"\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\"
+    if os.environ.get("TMUX"):
+        escaped = sequence.replace("\x1b", "\x1b\x1b")
+        return f"\x1bPtmux;{escaped}\x1b\\"
+    return sequence
 
 
 def print_table(records: list[dict]) -> None:

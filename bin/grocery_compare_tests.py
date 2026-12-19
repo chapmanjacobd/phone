@@ -1,5 +1,7 @@
 #!/usr/bin/env pytest
 
+import os
+
 
 def test_build_search_url_quotes_query_for_each_store(load_script):
     grocery_compare = load_script("grocery.compare", "grocery_compare")
@@ -82,8 +84,13 @@ def test_terminal_link_uses_url_as_click_target_and_short_label(load_script):
 
     link = grocery_compare.terminal_link("URL", "https://example.test/product")
 
-    assert "\x1b]8;;https://example.test/product\x1b\\" in link
-    assert link.endswith("URL\x1b]8;;\x1b\\")
+    assert "https://example.test/product" in link
+    assert "URL" in link
+    if os.environ.get("TMUX"):
+        assert link.startswith("\x1bPtmux;\x1b\x1b]")
+        assert link.endswith("\x1b\\")
+    else:
+        assert link == ("\x1b]8;;https://example.test/product\x1b\\URL\x1b]8;;\x1b\\")
 
 
 def test_jewel_api_request_is_store_scoped(load_script):
