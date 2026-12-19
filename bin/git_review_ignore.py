@@ -1,10 +1,12 @@
 """Shared ignore patterns for git sample-files and git audit.
 
 Patterns are shell-style globs matched case-insensitively against both the
-repository-relative path and the basename. The default config file is
-``$XDG_CONFIG_HOME/git/review-ignore`` (``~/.config/git/review-ignore`` when
-XDG_CONFIG_HOME is unset). Set ``GIT_REVIEW_IGNORE`` to use another file.
-Blank lines and lines starting with ``#`` are ignored.
+repository-relative path and the basename. Prefix a pattern with ``!`` to
+re-include matching paths; later patterns override earlier ones. The default
+config file is ``$XDG_CONFIG_HOME/git/review-ignore``
+(``~/.config/git/review-ignore`` when XDG_CONFIG_HOME is unset). Set
+``GIT_REVIEW_IGNORE`` to use another file. Blank lines and lines starting with
+``#`` are ignored.
 """
 
 from __future__ import annotations
@@ -130,13 +132,21 @@ def load_patterns() -> tuple[str, ...]:
 
 
 def is_ignored(path: str, patterns: Sequence[str]) -> bool:
-    """Return whether *path* matches any ignore pattern."""
+    """Return whether *path* matches any ignore pattern.
+
+    Patterns prefixed with ``!`` re-include matching paths, and the last
+    matching pattern wins.
+    """
     lowered = path.lower()
     basename = lowered.rsplit("/", 1)[-1]
+    ignored = False
     for raw_pattern in patterns:
-        pattern = raw_pattern.lower()
+        negated = raw_pattern.startswith("!")
+        pattern = (raw_pattern[1:] if negated else raw_pattern).lower()
+        if not pattern:
+            continue
         if fnmatch.fnmatchcase(lowered, pattern) or fnmatch.fnmatchcase(
             basename, pattern
         ):
-            return True
-    return False
+            ignored = not negated
+    return ignored

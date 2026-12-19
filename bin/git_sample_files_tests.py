@@ -169,6 +169,27 @@ def test_config_file_controls_ignored_patterns(git_repo: GitRepo) -> None:
     assert set(paths) == {"src/app.py", "assets/logo.svg"}
 
 
+def test_config_file_negations_reinclude_matching_paths(git_repo: GitRepo) -> None:
+    """Negated globs re-include files matched by earlier ignore patterns."""
+    for path in (
+        "src/app.py",
+        "README.md",
+        "docs/guide.md",
+        "plans/roadmap.md",
+        "docs/plans/spec.md",
+        "docs/myplans/notes.md",
+    ):
+        git_repo.commit_file(path, "text\n", path)
+    write_ignore_config("*.md\n!plans/*\n!*/plans/*\n")
+
+    paths = sampled_paths(git_repo, "--count=100")
+    assert set(paths) == {
+        "src/app.py",
+        "plans/roadmap.md",
+        "docs/plans/spec.md",
+    }
+
+
 def test_env_var_selects_ignore_config(
     git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

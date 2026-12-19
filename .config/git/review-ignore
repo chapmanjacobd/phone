@@ -1,5 +1,6 @@
 # Files ignored by `git sample-files` and `git audit`.
 # Shell-style globs matched case-insensitively against full path and basename.
+# Prefix a pattern with `!` to re-include matching paths; later patterns win.
 # This file replaces the built-in defaults when present.
 # Blank lines and comments are ignored. Override path with GIT_REVIEW_IGNORE.
 
@@ -7,6 +8,11 @@
 *depreciated*
 *.unused
 docs/production/*
+
+# Markdown outside plans/ directories
+*.md
+!plans/*
+!*/plans/*
 
 # Data
 *.json

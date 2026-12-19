@@ -96,6 +96,25 @@ def test_audit_honors_review_ignore_config(
     assert "ALPHA_CODE" not in out
 
 
+def test_audit_honors_negated_review_ignore_patterns(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Negated review-ignore globs re-include files for auditing."""
+    git_repo.commit_file("src/app.py", "ALPHA_CODE\n", "app")
+    git_repo.commit_file("plans/spec.py", "PLAN_CODE\n", "plan")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "review-ignore"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("*.py\n!plans/*\n!*/plans/*\n", encoding="utf-8")
+
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
+    out = capsys.readouterr().out
+    assert "PLAN_CODE" in out
+    assert "ALPHA_CODE" not in out
+
+
 def test_audit_remembers_seen_files_and_rechecks_changed_content(
     ga,
     git_repo: GitRepo,
