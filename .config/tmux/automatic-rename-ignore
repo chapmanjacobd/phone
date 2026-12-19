@@ -3,3 +3,4 @@ fish
 sleep
 systemd-run
 bwrap
+unshare
