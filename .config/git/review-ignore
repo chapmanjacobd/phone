@@ -5,6 +5,7 @@
 
 *deprecated*
 *depreciated*
+*.unused
 
 # Data
 *.json
