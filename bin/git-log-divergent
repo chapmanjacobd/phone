@@ -1,125 +1,174 @@
-#!/usr/bin/env bash
-# Show the commits that are only on HEAD and only on <target>, ignoring commits
-# whose patch is already on the other side, and say whether merging <target>
-# into HEAD would conflict.
-#
-# Usage: git log-divergent [<target>] [--graph]
-#
-# <target> defaults to HEAD's upstream, then the origin default branch.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Show the commits that are only on HEAD and only on a target branch."""
 
-die () {
-	echo "git log-divergent: $*" >&2
-	exit 1
-}
+from __future__ import annotations
 
-default_target () {
-	local ref
-	for ref in origin/HEAD origin/main origin/master main master; do
-		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
-		if [ "$ref" = origin/HEAD ]; then
-			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
-		else
-			printf '%s\n' "$ref"
-		fi
-		return 0
-	done
-	return 1
-}
+import sys
+from pathlib import Path
 
-graph=0
-target=''
-while [ $# -gt 0 ]; do
-	case $1 in
-	-g | --graph) graph=1 ;;
-	-*) die "unknown option: $1" ;;
-	*)
-		[ -z "$target" ] || die "unexpected argument: $1"
-		target=$1
-		;;
-	esac
-	shift
-done
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-branch=$(git rev-parse --abbrev-ref HEAD)
+from git_divergent import DivergentError, die, git, resolve_target, text
 
-if [ -z "$target" ]; then
-	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
-		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
-	else
-		target=$(default_target) ||
-			die "no upstream for $branch and no default branch to compare against"
-		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
-	fi
-else
-	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
-		die "cannot resolve '$target' to a commit"
-fi
+NAME = "git log-divergent"
 
-base=$(git merge-base HEAD "$target" 2>/dev/null) ||
-	die "$branch and $target have no common ancestor"
 
-read -r behind ahead < <(git rev-list --left-right --count "$target...HEAD")
-read -r behind_unique ahead_unique < <(git rev-list --left-right --cherry-pick --count "$target...HEAD")
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
 
-printf '%s vs %s: %d ahead, %d behind\n' "$branch" "$target" "$ahead_unique" "$behind_unique"
-if [ "$ahead" -ne "$ahead_unique" ] || [ "$behind" -ne "$behind_unique" ]; then
-	printf '  (%d ahead, %d behind counting commits whose patch is already on the other side)\n' "$ahead" "$behind"
-fi
-printf 'merge base: %s\n' "$(git -P log -1 --format='%h %s' "$base")"
+    graph = False
+    target = ""
+    for arg in args:
+        if arg in ("-g", "--graph"):
+            graph = True
+        elif arg.startswith("-"):
+            print(f"{NAME}: unknown option: {arg}", file=sys.stderr)
+            return 1
+        elif target:
+            print(f"{NAME}: unexpected argument: {arg}", file=sys.stderr)
+            return 1
+        else:
+            target = arg
 
-if [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ]; then
-	printf '\nNothing divergent.\n'
-	exit 0
-fi
+    try:
+        branch_result = git(["rev-parse", "--abbrev-ref", "HEAD"])
+        if branch_result.returncode != 0:
+            sys.stderr.buffer.write(branch_result.stderr)
+            return branch_result.returncode
+        branch = text(branch_result.stdout)
 
-list_side () {
-	local label=$1 count=$2 side=$3
+        target = resolve_target(NAME, branch, target or None)
 
-	if [ "$count" -eq 0 ]; then
-		printf '\n%s: none\n' "$label"
-		return
-	fi
+        base_result = git(["merge-base", "HEAD", target])
+        if base_result.returncode != 0:
+            die(NAME, f"{branch} and {target} have no common ancestor")
+        base = text(base_result.stdout)
 
-	printf '\n%s (%d):\n' "$label" "$count"
-	git -P log --cherry-pick "$side" --no-decorate \
-		--format='  %C(bold yellow)%h%C(reset) %s %C(dim)(%an, %ar)%C(reset)' \
-		"$target...HEAD"
-}
+        counts = git(["rev-list", "--left-right", "--count", f"{target}...HEAD"])
+        if counts.returncode != 0:
+            sys.stderr.buffer.write(counts.stderr)
+            return counts.returncode
+        behind, ahead = (int(value) for value in text(counts.stdout).split())
 
-if [ "$graph" -eq 1 ]; then
-	printf '\n'
-	git -P log --oneline --graph --decorate --left-right --cherry-pick --boundary "$target...HEAD"
-else
-	list_side "Only on $target" "$behind_unique" --left-only
-	list_side "Only on $branch" "$ahead_unique" --right-only
-fi
+        unique = git(
+            [
+                "rev-list",
+                "--left-right",
+                "--cherry-pick",
+                "--count",
+                f"{target}...HEAD",
+            ]
+        )
+        if unique.returncode != 0:
+            sys.stderr.buffer.write(unique.stderr)
+            return unique.returncode
+        behind_unique, ahead_unique = (
+            int(value) for value in text(unique.stdout).split()
+        )
 
-check_merge () {
-	local output rc
-	if output=$(git merge-tree --write-tree --name-only --no-messages HEAD "$target" 2>&1); then
-		rc=0
-	else
-		rc=$?
-	fi
+        print(f"{branch} vs {target}: {ahead_unique} ahead, {behind_unique} behind")
+        if ahead != ahead_unique or behind != behind_unique:
+            print(
+                f"  ({ahead} ahead, {behind} behind counting commits whose "
+                "patch is already on the other side)"
+            )
+        merge_base = git(["-P", "log", "-1", "--format=%h %s", base])
+        print(f"merge base: {text(merge_base.stdout)}")
 
-	if [ "$rc" -eq 0 ]; then
-		printf '\nMerge: %s into %s is clean, no conflicts\n' "$target" "$branch"
-		return 0
-	fi
+        if ahead == 0 and behind == 0:
+            print("\nNothing divergent.")
+            return 0
 
-	if [ "$rc" -ne 1 ]; then
-		printf '\nMerge: check failed, git merge-tree exited %d:\n%s\n' "$rc" "$output" >&2
-		return 0
-	fi
+        def list_side(label: str, count: int, side: str) -> int:
+            if count == 0:
+                print(f"\n{label}: none")
+                return 0
+            print(f"\n{label} ({count}):")
+            sys.stdout.flush()
+            result = git(
+                [
+                    "-P",
+                    "log",
+                    "--cherry-pick",
+                    side,
+                    "--no-decorate",
+                    (
+                        "--format=  %C(bold yellow)%h%C(reset) %s "
+                        "%C(dim)(%an, %ar)%C(reset)"
+                    ),
+                    f"{target}...HEAD",
+                ],
+                capture=False,
+            )
+            return result.returncode
 
-	# Output is the merged tree's object id, then one conflicted path per line.
-	local conflicts count
-	conflicts=$(printf '%s\n' "$output" | tail -n +2)
-	count=$(printf '%s\n' "$conflicts" | awk 'NF {n++} END {print n + 0}')
+        if graph:
+            print()
+            sys.stdout.flush()
+            result = git(
+                [
+                    "-P",
+                    "log",
+                    "--oneline",
+                    "--graph",
+                    "--decorate",
+                    "--left-right",
+                    "--cherry-pick",
+                    "--boundary",
+                    f"{target}...HEAD",
+                ],
+                capture=False,
+            )
+            if result.returncode != 0:
+                return result.returncode
+        else:
+            rc = list_side(f"Only on {target}", behind_unique, "--left-only")
+            if rc != 0:
+                return rc
+            rc = list_side(f"Only on {branch}", ahead_unique, "--right-only")
+            if rc != 0:
+                return rc
 
-	printf '\nMerge: %s into %s conflicts in %d file(s)\n' "$target" "$branch" "$count"
-	printf '%s\n' "$conflicts" | sed 's/^/  /'
-}
+        merge_tree = git(
+            [
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "HEAD",
+                target,
+            ],
+            merged=True,
+        )
+        output = text(merge_tree.stdout)
+        if merge_tree.returncode == 0:
+            print(f"\nMerge: {target} into {branch} is clean, no conflicts")
+            return 0
+        if merge_tree.returncode != 1:
+            print(
+                f"\nMerge: check failed, git merge-tree exited "
+                f"{merge_tree.returncode}:\n{output}",
+                file=sys.stderr,
+            )
+            return 0
 
-check_merge
+        if "\n" in output:
+            conflicts = output.split("\n", 1)[1]
+        else:
+            conflicts = ""
+        conflict_lines = conflicts.split("\n") if conflicts else []
+        count = sum(1 for line in conflict_lines if line.split())
+        print(f"\nMerge: {target} into {branch} conflicts in {count} file(s)")
+        if conflicts:
+            for line in conflicts.split("\n"):
+                print(f"  {line}")
+        else:
+            print()
+        return 0
+    except DivergentError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

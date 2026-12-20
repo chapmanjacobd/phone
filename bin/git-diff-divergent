@@ -1,81 +1,101 @@
-#!/usr/bin/env bash
-# Show the patches of the commits that are only on HEAD and only on <target>.
-# Nothing is merged or checked out, so the working tree and index stay as they
-# are.
-#
-# Usage: git diff-divergent [<target>] [git log options]
-#
-# <target> defaults to HEAD's upstream, then the origin default branch.
-# Extra arguments are passed to git log.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Show the patches of commits unique to HEAD and to a target branch."""
 
-die () {
-	echo "git diff-divergent: $*" >&2
-	exit 1
-}
+from __future__ import annotations
 
-default_target () {
-	local ref
-	for ref in origin/HEAD origin/main origin/master main master; do
-		git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || continue
-		if [ "$ref" = origin/HEAD ]; then
-			git rev-parse --abbrev-ref --symbolic-full-name origin/HEAD
-		else
-			printf '%s\n' "$ref"
-		fi
-		return 0
-	done
-	return 1
-}
+import sys
+from pathlib import Path
 
-target=''
-if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
-	target=$1
-	shift
-fi
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-branch=$(git rev-parse --abbrev-ref HEAD)
+from git_divergent import DivergentError, git, resolve_target, text
 
-if [ -z "$target" ]; then
-	if git rev-parse --verify --quiet '@{u}^{commit}' >/dev/null; then
-		target=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}')
-	else
-		target=$(default_target) ||
-			die "no upstream for $branch and no default branch to compare against"
-		printf 'note: no upstream for %s, comparing against %s\n' "$branch" "$target" >&2
-	fi
-else
-	git rev-parse --verify --quiet "$target^{commit}" >/dev/null ||
-		die "cannot resolve '$target' to a commit"
-fi
+NAME = "git diff-divergent"
 
-read -r behind ahead < <(git rev-list --left-right --cherry-pick --count "$target...HEAD")
 
-printf '%s vs %s: %d ahead, %d behind\n\n' "$branch" "$target" "$ahead" "$behind"
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
 
-if [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ]; then
-	read -r behind_raw ahead_raw < <(git rev-list --left-right --count "$target...HEAD")
-	if [ "$ahead_raw" -eq 0 ] && [ "$behind_raw" -eq 0 ]; then
-		printf 'Nothing divergent.\n'
-	else
-		printf 'No unique commits; the sides differ only by patch-equivalent commits.\n'
-	fi
-	exit 0
-fi
+    target = ""
+    if args and not args[0].startswith("-"):
+        target = args[0]
+        args = args[1:]
 
-show_side () {
-	local label=$1 count=$2 side=$3
-	shift 3
+    try:
+        branch_result = git(["rev-parse", "--abbrev-ref", "HEAD"])
+        if branch_result.returncode != 0:
+            sys.stderr.buffer.write(branch_result.stderr)
+            return branch_result.returncode
+        branch = text(branch_result.stdout)
 
-	if [ "$count" -eq 0 ]; then
-		printf '%s: none\n\n' "$label"
-		return
-	fi
+        target = resolve_target(NAME, branch, target or None)
 
-	printf '%s (%d):\n\n' "$label" "$count"
-	git -P log --reverse -p --cherry-pick "$side" "$target...HEAD" "$@"
-	printf '\n'
-}
+        counts = git(
+            [
+                "rev-list",
+                "--left-right",
+                "--cherry-pick",
+                "--count",
+                f"{target}...HEAD",
+            ]
+        )
+        if counts.returncode != 0:
+            sys.stderr.buffer.write(counts.stderr)
+            return counts.returncode
+        behind, ahead = (int(value) for value in text(counts.stdout).split())
 
-show_side "Only on $target" "$behind" --left-only "$@"
-show_side "Only on $branch" "$ahead" --right-only "$@"
+        print(f"{branch} vs {target}: {ahead} ahead, {behind} behind\n")
+
+        if ahead == 0 and behind == 0:
+            raw = git(["rev-list", "--left-right", "--count", f"{target}...HEAD"])
+            if raw.returncode != 0:
+                sys.stderr.buffer.write(raw.stderr)
+                return raw.returncode
+            behind_raw, ahead_raw = (int(v) for v in text(raw.stdout).split())
+            if ahead_raw == 0 and behind_raw == 0:
+                print("Nothing divergent.")
+            else:
+                print(
+                    "No unique commits; the sides differ only by "
+                    "patch-equivalent commits."
+                )
+            return 0
+
+        def show_side(label: str, count: int, side: str, extra: list[str]) -> int:
+            if count == 0:
+                print(f"{label}: none\n")
+                return 0
+            print(f"{label} ({count}):\n")
+            sys.stdout.flush()
+            result = git(
+                [
+                    "-P",
+                    "log",
+                    "--reverse",
+                    "-p",
+                    "--cherry-pick",
+                    side,
+                    f"{target}...HEAD",
+                    *extra,
+                ],
+                capture=False,
+            )
+            if result.returncode != 0:
+                return result.returncode
+            print()
+            return 0
+
+        rc = show_side(f"Only on {target}", behind, "--left-only", args)
+        if rc != 0:
+            return rc
+        rc = show_side(f"Only on {branch}", ahead, "--right-only", args)
+        if rc != 0:
+            return rc
+        return 0
+    except DivergentError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
