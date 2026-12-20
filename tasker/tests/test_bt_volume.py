@@ -472,6 +472,7 @@ def test_connect_applies_the_level_without_muting_when_route_is_already_bluetoot
 
     assert result.returncode == 0
     assert _volume_log(tmp_path) == ["music 26"]
+    assert _notification_volume_log(tmp_path) == ["notification 15"]
     state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
     assert state["speaker"] == 18
 

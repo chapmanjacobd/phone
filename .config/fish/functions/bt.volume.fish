@@ -431,12 +431,13 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                         end
                     end
 
-                    set --local notification_value (__bt_volume_notification_target $value)
-                    __bt_volume_notification_set $notification_value
-                    or begin
-                        echo "bt.volume: could not set the notification volume" >&2
-                        return 1
-                    end
+            end
+
+            set --local notification_value (__bt_volume_notification_target $value)
+            __bt_volume_notification_set $notification_value
+            or begin
+                echo "bt.volume: could not set the notification volume" >&2
+                return 1
             end
 
             __bt_volume_write $state_file phase connected string
