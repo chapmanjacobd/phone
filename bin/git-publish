@@ -1,0 +1,1367 @@
+#!/usr/bin/env python3
+"""Publish approved HEAD snapshots to a separate public repository.
+
+The private repository keeps its real history.  Approving a file records its
+content and mode at HEAD in .git/git-publish/state.sqlite.  Publishing turns
+all approved changes since the last push into one new commit in a bare public
+repository under .git/git-publish/public/, then pushes that commit to a
+separately configured public remote.  Private commit history, messages, and
+authors are never copied into the public repository.
+
+    git publish                          # review HEAD files and approve snapshots
+    git publish push                     # publish approved changes in one commit
+    git publish push --dry-run           # show what would be published
+    git publish status                   # show remotes and pending changes
+    git publish doctor                   # check public/private isolation
+    git publish init [URL]               # create state and public bare repo
+    git publish remote add NAME URL      # manage public remotes
+    git publish remote list
+    git publish remote set-url NAME URL
+    git publish remote set-branch NAME BRANCH
+    git publish remote default NAME
+    git publish remote remove NAME
+
+Keys:
+    y / a   approve the displayed file's HEAD content
+    u       unapprove the displayed file; next publish removes it
+    p       publish approved changes in one commit
+    ]       next file             [  previous
+    ?       show the keys         q  quit
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import git_review_ignore as review_ignore
+import git_state
+
+PROG = "git publish"
+STATE_DIR = "git-publish"
+STATE_FILE = git_state.STATE_FILENAME
+PUBLIC_DIR = "public"
+REGULAR_MODES = frozenset({"100644", "100755"})
+PUBLISH_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "git publish",
+    "GIT_AUTHOR_EMAIL": "git-publish@localhost",
+    "GIT_COMMITTER_NAME": "git publish",
+    "GIT_COMMITTER_EMAIL": "git-publish@localhost",
+}
+SYNTHETIC_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "git publish",
+    "GIT_AUTHOR_EMAIL": "git-publish@localhost",
+    "GIT_COMMITTER_NAME": "git publish",
+    "GIT_COMMITTER_EMAIL": "git-publish@localhost",
+    "GIT_AUTHOR_DATE": "1700000000 +0000",
+    "GIT_COMMITTER_DATE": "1700000000 +0000",
+}
+STATE_SCHEMA = """
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE remotes (
+    name       TEXT PRIMARY KEY,
+    url        TEXT NOT NULL,
+    branch     TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE approved (
+    path        TEXT PRIMARY KEY,
+    blob_sha    TEXT NOT NULL,
+    mode        TEXT NOT NULL,
+    source_head TEXT,
+    approved_at TEXT NOT NULL
+);
+CREATE TABLE published (
+    path          TEXT PRIMARY KEY,
+    public_blob   TEXT NOT NULL,
+    public_commit TEXT NOT NULL,
+    published_at  TEXT NOT NULL
+);
+CREATE TABLE events (
+    id            INTEGER PRIMARY KEY,
+    timestamp     TEXT NOT NULL,
+    action        TEXT NOT NULL,
+    path          TEXT,
+    blob_sha      TEXT,
+    public_commit TEXT
+);
+"""
+KEYS = """\
+y / a   approve the displayed file's HEAD content
+u       unapprove the displayed file; next publish removes it
+p       publish approved changes in one commit
+]       next file                 [  previous
+?       this help                 q  quit
+"""
+OVERALL_HELP = """\
+usage: git publish [review options]
+       git publish push [--remote NAME] [--branch BRANCH] [--dry-run]
+       git publish status
+       git publish doctor
+       git publish init [URL] [--branch BRANCH] [--name NAME]
+       git publish remote add NAME URL [--branch BRANCH] [--default]
+       git publish remote list
+       git publish remote set-url NAME URL
+       git publish remote set-branch NAME BRANCH
+       git publish remote default NAME
+       git publish remote remove NAME
+"""
+
+
+class PublishError(Exception):
+    """A problem that should end the command with a message, not a traceback."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One tracked file at HEAD, or an approved path missing from HEAD."""
+
+    path: str
+    mode: str | None
+    oid: str | None
+
+
+@dataclass(frozen=True)
+class Remote:
+    """One configured public remote."""
+
+    name: str
+    url: str
+    branch: str
+    is_default: bool
+
+
+# ------------------------------------------------------------------ git access
+
+
+def git(root, args, env=None, input=None):
+    """Run git in *root* and return the completed process as text."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        env=env,
+        input=input,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+
+
+def git_bytes(root, args, input=None):
+    """Run git in *root* and return the completed process as bytes."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        input=input,
+        capture_output=True,
+        check=False,
+    )
+
+
+def repo_root():
+    """Return the top of the current work tree."""
+    result = git(os.getcwd(), ["rev-parse", "--show-toplevel"])
+    if result.returncode != 0:
+        raise PublishError("not inside a git repository")
+    return result.stdout.strip()
+
+
+def publish_dir(root):
+    """Return the shared publish state directory for *root*."""
+    result = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / STATE_DIR
+
+
+def state_path(root):
+    """Return the SQLite state file path."""
+    return publish_dir(root) / STATE_FILE
+
+
+def public_repo_path(root):
+    """Return the bare public repository path."""
+    return publish_dir(root) / PUBLIC_DIR
+
+
+def state_store(root):
+    """Return the state store for *root*."""
+    return git_state.SqliteState(state_path(root), STATE_SCHEMA)
+
+
+def now_iso():
+    """Return the current UTC time in ISO-8601 format."""
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+# ------------------------------------------------------------------- UI helpers
+
+
+class Style:
+    """ANSI styling that disappears when colors are unwanted."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
+
+    def dim(self, text):
+        return self("2", text)
+
+    def bold(self, text):
+        return self("1", text)
+
+    def good(self, text):
+        return self("32", text)
+
+    def warn(self, text):
+        return self("33", text)
+
+
+def terminal_width():
+    """Return the usable width for headers."""
+    return min(shutil.get_terminal_size((80, 24)).columns, 100)
+
+
+def show_diff(root, args, use_pager):
+    """Show a git diff through git's pager (or plainly when not a terminal)."""
+    env = os.environ.copy()
+    if not use_pager:
+        env["GIT_PAGER"] = "cat"
+        env["PAGER"] = "cat"
+    command = ["git", *args]
+    if sys.stdout.isatty():
+        return subprocess.call(command, cwd=root, env=env)
+    result = subprocess.run(
+        command,
+        cwd=root,
+        env=env,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def read_key(prompt):
+    """Read one key, returning None on end of input and '' for Enter."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        key = line.strip()[:1]
+        sys.stdout.write(key + "\n")
+        return key
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        key = os.read(fd, 1).decode("utf-8", "ignore")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stdout.write("\n")
+    if key == "":
+        return None
+    if key in ("\x03", "\x04"):
+        return "q"
+    if key in ("\r", "\n"):
+        return ""
+    return key
+
+
+# ------------------------------------------------------------------ file access
+
+
+def review_patterns():
+    """Return the shared review-ignore patterns."""
+    try:
+        return review_ignore.load_patterns()
+    except OSError as exc:
+        raise PublishError(f"could not read review-ignore config: {exc}") from exc
+
+
+def head_entries(root, patterns):
+    """Return eligible tracked regular files at HEAD in path order."""
+    result = git(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "HEAD does not name a commit")
+    entries = []
+    for record in result.stdout.split("\0"):
+        if not record:
+            continue
+        meta, separator, path = record.partition("\t")
+        if not separator:
+            continue
+        fields = meta.split()
+        if len(fields) != 3:
+            continue
+        mode, kind, oid = fields
+        if kind != "blob" or mode not in REGULAR_MODES:
+            continue
+        if review_ignore.is_ignored(path, patterns):
+            continue
+        entries.append(Entry(path, mode, oid))
+    entries.sort(key=lambda entry: entry.path)
+    return entries
+
+
+def load_review_state(root):
+    """Return the approved path->(blob, mode) and published path->blob maps."""
+    store = state_store(root)
+    try:
+        with store.read() as conn:
+            if conn is None:
+                return {}, {}
+            approved = {
+                path: (blob, mode)
+                for path, blob, mode in conn.execute(
+                    "SELECT path, blob_sha, mode FROM approved"
+                )
+            }
+            published = {
+                path: blob
+                for path, blob in conn.execute("SELECT path, public_blob FROM published")
+            }
+            return approved, published
+    except (OSError, sqlite3.Error) as exc:
+        print(f"{PROG}: ignoring publish state: {exc}", file=sys.stderr)
+        return {}, {}
+
+
+def approve_file(root, entry, head):
+    """Record *entry*'s HEAD content as approved."""
+    with state_store(root).write() as conn:
+        conn.execute(
+            "INSERT INTO approved (path, blob_sha, mode, source_head, approved_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET "
+            "blob_sha = excluded.blob_sha, mode = excluded.mode, "
+            "source_head = excluded.source_head, approved_at = excluded.approved_at",
+            (entry.path, entry.oid, entry.mode, head, now_iso()),
+        )
+        conn.execute(
+            "INSERT INTO events (timestamp, action, path, blob_sha) "
+            "VALUES (?, 'approve', ?, ?)",
+            (now_iso(), entry.path, entry.oid),
+        )
+
+
+def unapprove_file(root, path):
+    """Drop approval for *path*; return whether it was approved."""
+    with state_store(root).write() as conn:
+        cursor = conn.execute("DELETE FROM approved WHERE path = ?", (path,))
+        if cursor.rowcount == 0:
+            return False
+        conn.execute(
+            "INSERT INTO events (timestamp, action, path) VALUES (?, 'unapprove', ?)",
+            (now_iso(), path),
+        )
+        return True
+
+
+# ------------------------------------------------------------ synthetic review
+
+
+def synthetic_env():
+    """Return a deterministic identity for ephemeral review commits."""
+    env = os.environ.copy()
+    env.update(SYNTHETIC_GIT_ENV)
+    return env
+
+
+def synthetic_base_commit(root):
+    """Create an empty-tree commit as the pretend review upstream."""
+    result = git(root, ["hash-object", "-w", "-t", "tree", "/dev/null"])
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not create the empty tree")
+    empty_tree = result.stdout.strip()
+    result = git(
+        root,
+        ["commit-tree", empty_tree, "-m", "git publish base"],
+        env=synthetic_env(),
+    )
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not create the review base")
+    return result.stdout.strip()
+
+
+def synthetic_tree(root, entries):
+    """Write a dangling tree containing *entries* and return its object ID."""
+    fd, index_path = tempfile.mkstemp(prefix="git-publish-index-")
+    os.close(fd)
+    os.unlink(index_path)
+    env = synthetic_env()
+    env["GIT_INDEX_FILE"] = index_path
+    try:
+        result = git(root, ["read-tree", "--empty"], env=env)
+        if result.returncode != 0:
+            raise PublishError(result.stderr.strip() or "could not empty review index")
+        for entry in entries:
+            result = git(
+                root,
+                [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    f"{entry.mode},{entry.oid},{entry.path}",
+                ],
+                env=env,
+            )
+            if result.returncode != 0:
+                raise PublishError(result.stderr.strip() or "could not add review file")
+        result = git(root, ["write-tree"], env=env)
+        if result.returncode != 0:
+            raise PublishError(result.stderr.strip() or "could not write review tree")
+        return result.stdout.strip()
+    finally:
+        for leftover in (index_path, index_path + ".lock"):
+            try:
+                os.unlink(leftover)
+            except FileNotFoundError:
+                pass
+
+
+def synthetic_commit(root, entry, base, baseline_oid=None):
+    """Create a dangling commit showing *entry* against an optional baseline."""
+    tree = synthetic_tree(root, [entry])
+    parent = base
+    if baseline_oid:
+        baseline_entry = Entry(entry.path, entry.mode, baseline_oid)
+        baseline_tree = synthetic_tree(root, [baseline_entry])
+        result = git(
+            root,
+            ["commit-tree", baseline_tree, "-p", base, "-m", "git publish baseline"],
+            env=synthetic_env(),
+        )
+        if result.returncode != 0:
+            raise PublishError(
+                result.stderr.strip() or "could not create review baseline"
+            )
+        parent = result.stdout.strip()
+    result = git(
+        root,
+        ["commit-tree", tree, "-p", parent, "-m", f"publish {entry.path}"],
+        env=synthetic_env(),
+    )
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not create review commit")
+    return result.stdout.strip()
+
+
+# -------------------------------------------------------------------- remotes
+
+
+def read_remotes(conn):
+    """Return configured public remotes in name order."""
+    if conn is None:
+        return []
+    return [
+        Remote(name, url, branch, bool(is_default))
+        for name, url, branch, is_default in conn.execute(
+            "SELECT name, url, branch, is_default FROM remotes ORDER BY name"
+        )
+    ]
+
+
+def choose_remote(remotes, name=None, branch=None):
+    """Pick the requested or default public remote."""
+    if not remotes:
+        raise PublishError(
+            "no public remote configured; add one with "
+            "'git publish remote add origin <url>'"
+        )
+    if name:
+        for remote in remotes:
+            if remote.name == name:
+                return Remote(remote.name, remote.url, branch or remote.branch, remote.is_default)
+        raise PublishError(f"unknown public remote: {name}")
+    defaults = [remote for remote in remotes if remote.is_default]
+    if len(defaults) == 1:
+        remote = defaults[0]
+    elif len(remotes) == 1:
+        remote = remotes[0]
+    elif defaults:
+        raise PublishError("multiple public remotes are marked default")
+    else:
+        raise PublishError("multiple public remotes configured; pass --remote NAME")
+    return Remote(remote.name, remote.url, branch or remote.branch, remote.is_default)
+
+
+def ensure_state(root):
+    """Create the state database if it does not exist yet."""
+    with state_store(root).write():
+        pass
+
+
+def ensure_public_repo(root, branch):
+    """Create and return the bare public repository."""
+    path = public_repo_path(root)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        result = git(root, ["init", "-q", "--bare", str(path)])
+        if result.returncode != 0:
+            raise PublishError(
+                result.stderr.strip() or f"could not create public repo {path}"
+            )
+    result = git(root, ["--git-dir", str(path), "rev-parse", "--is-bare-repository"])
+    if result.returncode != 0 or result.stdout.strip() != "true":
+        raise PublishError(f"public repo is not a bare repository: {path}")
+    result = git(
+        root,
+        ["--git-dir", str(path), "symbolic-ref", "HEAD", f"refs/heads/{branch}"],
+    )
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not set public HEAD")
+    return path
+
+
+# ------------------------------------------------------------------ publishing
+
+
+def pending_changes(approved, published):
+    """Return paths whose approved content differs from the published content."""
+    paths = set(approved) | set(published)
+    return sorted(
+        path
+        for path in paths
+        if approved.get(path, (None, None))[0] != published.get(path)
+    )
+
+
+def fetch_remote_tip(root, public, remote, branch):
+    """Fetch *branch* from the public remote and return its tip, or None."""
+    result = git(
+        root,
+        [
+            "--git-dir",
+            str(public),
+            "ls-remote",
+            "--heads",
+            remote.url,
+            f"refs/heads/{branch}",
+        ],
+    )
+    if result.returncode != 0:
+        raise PublishError(
+            f"cannot reach public remote {remote.name}: {result.stderr.strip()}"
+        )
+    if not result.stdout.strip():
+        return None
+    sha = result.stdout.split()[0]
+    result = git(
+        root,
+        [
+            "--git-dir",
+            str(public),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            remote.url,
+            f"+refs/heads/{branch}:refs/remotes/{remote.name}/{branch}",
+        ],
+    )
+    if result.returncode != 0:
+        raise PublishError(
+            f"could not fetch {remote.name}/{branch}: {result.stderr.strip()}"
+        )
+    result = git(
+        root,
+        ["--git-dir", str(public), "cat-file", "-e", f"{sha}^{{commit}}"],
+    )
+    if result.returncode != 0:
+        raise PublishError(f"fetched commit {sha} is not available")
+    return sha
+
+
+def build_public_tree(root, public, approved):
+    """Copy approved blobs into the public object store and write a tree."""
+    tmpdir = tempfile.mkdtemp(prefix="git-publish-public-")
+    index_path = os.path.join(tmpdir, "index")
+    env = os.environ.copy()
+    env["GIT_INDEX_FILE"] = index_path
+    try:
+        result = git(root, ["--git-dir", str(public), "read-tree", "--empty"], env=env)
+        if result.returncode != 0:
+            raise PublishError(result.stderr.strip() or "could not empty public index")
+        for path, (blob, mode) in sorted(approved.items()):
+            content = git_bytes(root, ["cat-file", "blob", blob])
+            if content.returncode != 0:
+                raise PublishError(f"cannot read approved blob for {path}")
+            hashed = git_bytes(
+                root,
+                ["--git-dir", str(public), "hash-object", "-w", "--stdin"],
+                input=content.stdout,
+            )
+            if hashed.returncode != 0:
+                raise PublishError(f"cannot copy approved blob for {path}")
+            public_blob = hashed.stdout.decode().strip()
+            result = git(
+                root,
+                [
+                    "--git-dir",
+                    str(public),
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    f"{mode},{public_blob},{path}",
+                ],
+                env=env,
+            )
+            if result.returncode != 0:
+                raise PublishError(result.stderr.strip() or f"could not add {path}")
+        result = git(root, ["--git-dir", str(public), "write-tree"], env=env)
+        if result.returncode != 0:
+            raise PublishError(result.stderr.strip() or "could not write public tree")
+        return result.stdout.strip()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def create_public_commit(root, public, tree, parent):
+    """Create one sanitized public commit containing *tree*."""
+    env = os.environ.copy()
+    env.update(PUBLISH_GIT_ENV)
+    args = ["--git-dir", str(public), "commit-tree", tree]
+    if parent:
+        args.extend(["-p", parent])
+    args.extend(["-m", "Publish approved files"])
+    result = git(root, args, env=env)
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not create public commit")
+    return result.stdout.strip()
+
+
+def update_published(root, approved, commit, record_event=True):
+    """Make the published table mirror *approved* at *commit*."""
+    with state_store(root).write() as conn:
+        conn.execute("DELETE FROM published")
+        timestamp = now_iso()
+        conn.executemany(
+            "INSERT INTO published (path, public_blob, public_commit, published_at) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (path, blob, commit, timestamp)
+                for path, (blob, _mode) in sorted(approved.items())
+            ],
+        )
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('last_published_commit', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (commit,),
+        )
+        if record_event:
+            conn.execute(
+                "INSERT INTO events (timestamp, action, public_commit) "
+                "VALUES (?, 'publish', ?)",
+                (timestamp, commit),
+            )
+
+
+def publish_push(root, remote_name=None, branch=None, dry_run=False):
+    """Publish approved changes in one commit and push it."""
+    store = state_store(root)
+    try:
+        with store.read() as conn:
+            if conn is None:
+                raise PublishError(
+                    "no publish state; approve files with 'git publish' first"
+                )
+            remotes = read_remotes(conn)
+            approved = {
+                path: (blob, mode)
+                for path, blob, mode in conn.execute(
+                    "SELECT path, blob_sha, mode FROM approved"
+                )
+            }
+            published = {
+                path: blob
+                for path, blob in conn.execute(
+                    "SELECT path, public_blob FROM published"
+                )
+            }
+    except (OSError, sqlite3.Error) as exc:
+        raise PublishError(f"could not read publish state: {exc}") from exc
+
+    remote = choose_remote(remotes, remote_name, branch)
+    changes = pending_changes(approved, published)
+    if dry_run:
+        if not changes:
+            print("nothing to publish")
+            return 0
+        print(
+            f"would publish {len(changes)} file(s) to "
+            f"{remote.name}/{remote.branch} from {remote.url}"
+        )
+        for path in changes:
+            print(f"  {path}")
+        return 0
+
+    public = ensure_public_repo(root, remote.branch)
+    remote_tip = fetch_remote_tip(root, public, remote, remote.branch)
+    if not approved and remote_tip is None:
+        print("nothing to publish")
+        return 0
+
+    tree = build_public_tree(root, public, approved)
+    parent_tree = None
+    if remote_tip:
+        result = git(root, ["--git-dir", str(public), "rev-parse", f"{remote_tip}^{{tree}}"])
+        if result.returncode != 0:
+            raise PublishError(result.stderr.strip() or "could not read public tree")
+        parent_tree = result.stdout.strip()
+
+    if tree == parent_tree:
+        if remote_tip:
+            update_published(root, approved, remote_tip, record_event=False)
+        print("nothing to publish")
+        return 0
+
+    commit = create_public_commit(root, public, tree, remote_tip)
+    result = git(
+        root,
+        ["--git-dir", str(public), "update-ref", f"refs/heads/{remote.branch}", commit],
+    )
+    if result.returncode != 0:
+        raise PublishError(result.stderr.strip() or "could not update public branch")
+
+    argv = ["git", "--git-dir", str(public), "push"]
+    if remote_tip:
+        argv.append(
+            f"--force-with-lease=refs/heads/{remote.branch}:{remote_tip}"
+        )
+    argv.extend([remote.url, f"{commit}:refs/heads/{remote.branch}"])
+    result = subprocess.run(
+        argv,
+        cwd=root,
+        text=True,
+        errors="surrogateescape",
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise PublishError(
+            f"push to {remote.name}/{remote.branch} failed: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+
+    update_published(root, approved, commit)
+    print(
+        f"published {len(changes)} file(s) to {remote.name}/{remote.branch}"
+    )
+    return 0
+
+
+# -------------------------------------------------------------------- reviewer
+
+
+class Reviewer:
+    """The keys and state of one publish review session."""
+
+    def __init__(
+        self,
+        root,
+        style,
+        use_pager,
+        dry_run,
+        reverse=False,
+        remote_name=None,
+        branch=None,
+    ):
+        self.root = root
+        self.style = style
+        self.use_pager = use_pager
+        self.dry_run = dry_run
+        self.remote_name = remote_name
+        self.branch = branch
+        result = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+        if result.returncode != 0:
+            raise PublishError("HEAD does not name a commit")
+        self.head = result.stdout.strip()
+        self.approved, self.published = load_review_state(root)
+        entries = head_entries(root, review_patterns())
+        if reverse:
+            entries.reverse()
+        head_paths = {entry.path for entry in entries}
+        for path in sorted(self.approved):
+            if path not in head_paths:
+                entries.append(Entry(path, None, None))
+        self.files = entries
+        self.index = 0
+        self._base = None
+        self._commits = {}
+        self._oid_cache = {}
+
+    def is_approved(self, entry):
+        """Return whether *entry*'s current content and mode are approved."""
+        if entry.oid is None:
+            return False
+        return self.approved.get(entry.path) == (entry.oid, entry.mode)
+
+    def is_stale(self, entry):
+        """Return whether *entry* has an approval for different content."""
+        return entry.path in self.approved and not self.is_approved(entry)
+
+    def approved_head_count(self):
+        """Return how many HEAD files are approved at their current content."""
+        return sum(1 for entry in self.files if self.is_approved(entry))
+
+    def pending_paths(self):
+        """Return paths whose approved state differs from the published state."""
+        approved = {
+            path: (blob, mode) for path, (blob, mode) in self.approved.items()
+        }
+        return pending_changes(approved, self.published)
+
+    def notice(self, text):
+        print(self.style.dim(text))
+
+    def status_parts(self, entry):
+        """Name the approval/publication state and overall progress."""
+        if self.is_approved(entry):
+            if self.published.get(entry.path) == entry.oid:
+                state = self.style.good("approved, published")
+            else:
+                state = self.style.good("approved, unpublished")
+        elif self.is_stale(entry):
+            state = self.style.warn("approved old version")
+        else:
+            state = self.style.dim("not approved")
+        progress = f"{len(self.pending_paths())} pending"
+        return [state, self.style.dim(progress)]
+
+    def synthetic_commit(self, entry):
+        """Return the ephemeral commit that shows *entry* and its unseen diff."""
+        baseline = None
+        approved = self.approved.get(entry.path)
+        if approved and approved[0] != entry.oid:
+            oid = approved[0]
+            if oid not in self._oid_cache:
+                result = git(self.root, ["cat-file", "-e", f"{oid}^{{blob}}"])
+                self._oid_cache[oid] = result.returncode == 0
+            if self._oid_cache[oid]:
+                baseline = oid
+        key = (entry.path, entry.mode, entry.oid, baseline)
+        if key not in self._commits:
+            if self._base is None:
+                self._base = synthetic_base_commit(self.root)
+            self._commits[key] = synthetic_commit(
+                self.root, entry, self._base, baseline
+            )
+        return self._commits[key]
+
+    def draw(self):
+        entry = self.files[self.index]
+        print(self.style.dim("─" * terminal_width()))
+        print(
+            f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  "
+            f"{entry.path}"
+        )
+        print("  ·  ".join(self.status_parts(entry)))
+        if entry.oid is None:
+            print(self.style.dim("approved path is not in HEAD; press u to remove it"))
+            return
+        show_diff(
+            self.root,
+            [
+                "show",
+                "--format=",
+                "--stat",
+                "--patch",
+                self.synthetic_commit(entry),
+            ],
+            self.use_pager,
+        )
+
+    def prompt(self):
+        return (
+            "\n"
+            + self.style.dim(
+                " [y]/[a] approve   [u] unapprove   [p] publish"
+                "   [ ] file   [?] help   [q]uit"
+            )
+            + "\n > "
+        )
+
+    def next_pending_index(self):
+        """Move to the next unapproved or stale file, wrapping, or return False."""
+        total = len(self.files)
+        for offset in range(1, total + 1):
+            candidate = (self.index + offset) % total
+            entry = self.files[candidate]
+            if entry.oid is not None and not self.is_approved(entry):
+                self.index = candidate
+                return True
+        return False
+
+    def approve_current(self):
+        """Approve the displayed file's HEAD content and advance to pending work."""
+        entry = self.files[self.index]
+        if entry.oid is None:
+            self.notice("this path is not in HEAD; press u to unapprove it")
+            return True
+        if self.is_approved(entry):
+            self.notice(f"already approved: {entry.path}")
+        else:
+            if not self.dry_run:
+                approve_file(self.root, entry, self.head)
+            self.approved[entry.path] = (entry.oid, entry.mode)
+            self.notice(f"approved: {entry.path}")
+        if not self.next_pending_index():
+            self.notice("all files are approved; press p to publish or q to quit")
+        return True
+
+    def unapprove_current(self):
+        """Drop the displayed file's approval."""
+        entry = self.files[self.index]
+        if entry.path not in self.approved:
+            self.notice("this file is not approved")
+            return True
+        if not self.dry_run:
+            unapprove_file(self.root, entry.path)
+        self.approved.pop(entry.path, None)
+        self.notice(
+            f"unapproved: {entry.path} (private copy unchanged; "
+            "removed from public on next publish)"
+        )
+        return True
+
+    def publish(self):
+        """Publish approved changes."""
+        if self.dry_run:
+            pending = self.pending_paths()
+            if not pending:
+                self.notice("nothing to publish")
+                return True
+            print(self.style.bold("would publish: ") + ", ".join(pending))
+            return True
+        try:
+            publish_push(
+                self.root,
+                self.remote_name,
+                self.branch,
+                dry_run=False,
+            )
+        except PublishError as exc:
+            self.notice(str(exc))
+            return True
+        _approved, self.published = load_review_state(self.root)
+        return True
+
+    def report_progress(self):
+        """Report how many approved changes remain unpublished."""
+        pending = self.pending_paths()
+        if pending:
+            print(f"{len(pending)} pending publish change(s)")
+        else:
+            print("nothing pending to publish")
+
+    def loop(self):
+        redraw = True
+        while True:
+            if redraw:
+                self.draw()
+                prompt = self.prompt()
+            else:
+                prompt = " > "
+            key = read_key(prompt)
+            if key is None or key == "q":
+                break
+            redraw = True
+            if key == "":
+                pass
+            elif key == "]":
+                if self.index + 1 < len(self.files):
+                    self.index += 1
+                else:
+                    self.notice("last file")
+                    redraw = False
+            elif key == "[":
+                if self.index > 0:
+                    self.index -= 1
+                else:
+                    self.notice("first file")
+                    redraw = False
+            elif key in ("y", "a"):
+                self.approve_current()
+            elif key == "u":
+                self.unapprove_current()
+            elif key == "p":
+                self.publish()
+            elif key == "?":
+                print("\n" + KEYS, end="")
+                redraw = False
+            else:
+                self.notice(f"unknown key: {key!r}")
+                redraw = False
+        self.report_progress()
+        return 0
+
+    def run(self):
+        """Resume at the first unapproved file and review."""
+        if not self.files:
+            print("No files in HEAD to publish.")
+            return 0
+        pending = [
+            index
+            for index, entry in enumerate(self.files)
+            if entry.oid is not None and not self.is_approved(entry)
+        ]
+        if pending:
+            self.index = pending[0]
+        else:
+            self.index = 0
+        if self.approved:
+            self.notice(
+                f"resumed with {self.approved_head_count()} of "
+                f"{len(self.files)} file(s) approved"
+            )
+        return self.loop()
+
+
+# ------------------------------------------------------------------ subcommands
+
+
+def init_main(root, url, branch, name):
+    """Create state and the public bare repo, optionally adding a remote."""
+    ensure_public_repo(root, branch)
+    ensure_state(root)
+    if url:
+        with state_store(root).write() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM remotes WHERE name = ?", (name,)
+            ).fetchone()
+            if exists:
+                raise PublishError(f"public remote already exists: {name}")
+            conn.execute("UPDATE remotes SET is_default = 0")
+            conn.execute(
+                "INSERT INTO remotes (name, url, branch, is_default) "
+                "VALUES (?, ?, ?, 1)",
+                (name, url, branch),
+            )
+    print(f"initialized public repo: {public_repo_path(root)}")
+    return 0
+
+
+def remote_add_main(root, name, url, branch, make_default):
+    """Add a public remote."""
+    ensure_state(root)
+    with state_store(root).write() as conn:
+        exists = conn.execute("SELECT 1 FROM remotes WHERE name = ?", (name,)).fetchone()
+        if exists:
+            raise PublishError(f"public remote already exists: {name}")
+        count = conn.execute("SELECT COUNT(*) FROM remotes").fetchone()[0]
+        is_default = 1 if make_default or count == 0 else 0
+        if is_default:
+            conn.execute("UPDATE remotes SET is_default = 0")
+        conn.execute(
+            "INSERT INTO remotes (name, url, branch, is_default) VALUES (?, ?, ?, ?)",
+            (name, url, branch, is_default),
+        )
+    print(f"added public remote {name}: {url} ({branch})")
+    return 0
+
+
+def remote_list_main(root):
+    """List configured public remotes."""
+    with state_store(root).read() as conn:
+        remotes = read_remotes(conn)
+    if not remotes:
+        print("no public remotes configured")
+        return 0
+    for remote in remotes:
+        marker = "  (default)" if remote.is_default else ""
+        print(
+            f"{remote.name}  {remote.url}  branch={remote.branch}{marker}"
+        )
+    return 0
+
+
+def remote_update_main(root, action, name, value=None):
+    """Update or remove one public remote."""
+    with state_store(root).read() as conn:
+        if conn is None or conn.execute(
+            "SELECT 1 FROM remotes WHERE name = ?", (name,)
+        ).fetchone() is None:
+            raise PublishError(f"unknown public remote: {name}")
+    with state_store(root).write() as conn:
+        if action == "set-url":
+            conn.execute("UPDATE remotes SET url = ? WHERE name = ?", (value, name))
+        elif action == "set-branch":
+            conn.execute(
+                "UPDATE remotes SET branch = ? WHERE name = ?", (value, name)
+            )
+        elif action == "default":
+            conn.execute("UPDATE remotes SET is_default = 0")
+            conn.execute("UPDATE remotes SET is_default = 1 WHERE name = ?", (name,))
+        elif action == "remove":
+            was_default = conn.execute(
+                "SELECT is_default FROM remotes WHERE name = ?", (name,)
+            ).fetchone()[0]
+            conn.execute("DELETE FROM remotes WHERE name = ?", (name,))
+            if was_default:
+                remaining = conn.execute(
+                    "SELECT name FROM remotes ORDER BY name LIMIT 1"
+                ).fetchone()
+                if remaining:
+                    conn.execute(
+                        "UPDATE remotes SET is_default = 1 WHERE name = ?",
+                        (remaining[0],),
+                    )
+    print(f"{action} {name}")
+    return 0
+
+
+def status_main(root):
+    """Print publish state and pending work."""
+    print(f"state: {state_path(root)}")
+    print(f"public repo: {public_repo_path(root)}")
+    with state_store(root).read() as conn:
+        if conn is None:
+            print("no publish state")
+            return 0
+        remotes = read_remotes(conn)
+        approved = {
+            path: blob
+            for path, blob in conn.execute("SELECT path, blob_sha FROM approved")
+        }
+        published = {
+            path: blob
+            for path, blob in conn.execute("SELECT path, public_blob FROM published")
+        }
+        last = conn.execute(
+            "SELECT value FROM meta WHERE key = 'last_published_commit'"
+        ).fetchone()
+    print("remotes:")
+    if not remotes:
+        print("  (none)")
+    for remote in remotes:
+        marker = " (default)" if remote.is_default else ""
+        print(f"  {remote.name}  {remote.url}  branch={remote.branch}{marker}")
+    pending = pending_changes(
+        {path: (blob, None) for path, blob in approved.items()}, published
+    )
+    print(f"approved: {len(approved)}")
+    print(f"published: {len(published)}")
+    print(f"pending: {len(pending)}")
+    if last:
+        print(f"last published commit: {last[0]}")
+    return 0
+
+
+def doctor_main(root):
+    """Check the public/private separation for obvious hazards."""
+    issues = []
+    public = public_repo_path(root)
+    if public.exists():
+        result = git(root, ["--git-dir", str(public), "rev-parse", "--is-bare-repository"])
+        if result.returncode != 0 or result.stdout.strip() != "true":
+            issues.append(f"public repo is not bare: {public}")
+        alternates = public / "objects" / "info" / "alternates"
+        if alternates.exists():
+            issues.append(f"public repo has object alternates: {alternates}")
+
+    public_urls = set()
+    with state_store(root).read() as conn:
+        for remote in read_remotes(conn):
+            public_urls.add(remote.url.rstrip("/"))
+    private = git(root, ["remote", "-v"])
+    if private.returncode == 0:
+        for line in private.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            name, url = parts[0], parts[1]
+            if url.rstrip("/") in public_urls:
+                issues.append(
+                    f"private remote {name} points at a public remote: {url}"
+                )
+
+    if issues:
+        for issue in issues:
+            print(f"problem: {issue}")
+        return 1
+    print("git publish: ok")
+    return 0
+
+
+def review_main(argv):
+    """Review HEAD files and approve snapshots."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Review HEAD files and approve snapshots for publication.",
+        epilog=KEYS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--remote", metavar="NAME", help="public remote to publish to")
+    parser.add_argument("--branch", metavar="NAME", help="public branch to publish to")
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="review without saving approvals or publishing",
+    )
+    parser.add_argument(
+        "--reverse",
+        action="store_true",
+        help="review files in reverse path order",
+    )
+    parser.add_argument(
+        "--no-pager",
+        action="store_true",
+        help="do not use git's pager for the diffs",
+    )
+    parser.add_argument("--no-color", action="store_true", help="disable colors")
+    opts = parser.parse_args(argv)
+    root = repo_root()
+    style = Style(
+        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
+    reviewer = Reviewer(
+        root,
+        style,
+        not opts.no_pager,
+        opts.dry_run,
+        opts.reverse,
+        opts.remote,
+        opts.branch,
+    )
+    return reviewer.run()
+
+
+def push_main(argv):
+    """Publish approved changes."""
+    parser = argparse.ArgumentParser(
+        prog=f"{PROG} push",
+        description="Publish approved changes in one commit and push them.",
+    )
+    parser.add_argument("--remote", metavar="NAME", help="public remote to push to")
+    parser.add_argument("--branch", metavar="NAME", help="public branch to push to")
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="print what would be published without pushing",
+    )
+    opts = parser.parse_args(argv)
+    root = repo_root()
+    return publish_push(root, opts.remote, opts.branch, opts.dry_run)
+
+
+def init_subcommand(argv):
+    """Handle `git publish init`."""
+    parser = argparse.ArgumentParser(prog=f"{PROG} init")
+    parser.add_argument("url", nargs="?", help="public remote URL")
+    parser.add_argument("--branch", default="main", help="public branch (default: main)")
+    parser.add_argument("--name", default="origin", help="remote name (default: origin)")
+    opts = parser.parse_args(argv)
+    return init_main(repo_root(), opts.url, opts.branch, opts.name)
+
+
+def remote_main(argv):
+    """Handle `git publish remote ...`."""
+    if not argv or argv[0] in ("-h", "--help"):
+        print(OVERALL_HELP, end="")
+        return 0
+    action = argv[0]
+    root = repo_root()
+    if action == "list":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote list")
+        parser.parse_args(argv[1:])
+        return remote_list_main(root)
+    if action == "add":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote add")
+        parser.add_argument("name")
+        parser.add_argument("url")
+        parser.add_argument("--branch", default="main")
+        parser.add_argument("--default", action="store_true")
+        opts = parser.parse_args(argv[1:])
+        return remote_add_main(root, opts.name, opts.url, opts.branch, opts.default)
+    if action == "set-url":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote set-url")
+        parser.add_argument("name")
+        parser.add_argument("url")
+        opts = parser.parse_args(argv[1:])
+        return remote_update_main(root, "set-url", opts.name, opts.url)
+    if action == "set-branch":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote set-branch")
+        parser.add_argument("name")
+        parser.add_argument("branch")
+        opts = parser.parse_args(argv[1:])
+        return remote_update_main(root, "set-branch", opts.name, opts.branch)
+    if action == "default":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote default")
+        parser.add_argument("name")
+        opts = parser.parse_args(argv[1:])
+        return remote_update_main(root, "default", opts.name)
+    if action == "remove":
+        parser = argparse.ArgumentParser(prog=f"{PROG} remote remove")
+        parser.add_argument("name")
+        opts = parser.parse_args(argv[1:])
+        return remote_update_main(root, "remove", opts.name)
+    raise PublishError(f"unknown remote command: {action}")
+
+
+def dispatch(argv):
+    """Dispatch a git-publish command line."""
+    if not argv:
+        return review_main([])
+    if argv[0] in ("-h", "--help"):
+        print(OVERALL_HELP, end="")
+        return 0
+    command = argv[0]
+    if command == "review":
+        return review_main(argv[1:])
+    if command == "push":
+        return push_main(argv[1:])
+    if command == "status":
+        argparse.ArgumentParser(prog=f"{PROG} status").parse_args(argv[1:])
+        return status_main(repo_root())
+    if command == "doctor":
+        argparse.ArgumentParser(prog=f"{PROG} doctor").parse_args(argv[1:])
+        return doctor_main(repo_root())
+    if command == "init":
+        return init_subcommand(argv[1:])
+    if command == "remote":
+        return remote_main(argv[1:])
+    if command.startswith("-"):
+        return review_main(argv)
+    raise PublishError(f"unknown command: {command}")
+
+
+def main(argv):
+    try:
+        return dispatch(argv)
+    except PublishError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
