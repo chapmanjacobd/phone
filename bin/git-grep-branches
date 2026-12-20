@@ -1,11 +1,13 @@
-#!/usr/bin/env bash
-# Search the tip of every local and remote branch, or every commit reachable
-# from those branches.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Search the tip of every branch, or every commit reachable from them."""
 
-usage () {
-    cat <<'EOF'
-Usage: git grep-branches [options] <pattern> [-- <pathspec>...]
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+USAGE = """Usage: git grep-branches [options] <pattern> [-- <pathspec>...]
 
 Search every local and remote branch without checking it out. Git grep options
 may be used before the pattern.
@@ -17,182 +19,186 @@ Options:
   --remote     Search remote-tracking branches
   --tags       Include tags in the refs searched
   -h, --help   Show this help
-EOF
-}
+"""
 
-die () {
-    printf 'git grep-branches: %s\n' "$*" >&2
-    exit 2
-}
+NAME = "git grep-branches"
 
-count=0
-history=0
-local_refs=0
-remote_refs=0
-tags=0
-grep_args=()
-pathspecs=()
-after_separator=0
 
-while (($#)); do
-    arg=$1
-    shift
+def die(message: str) -> int:
+    """Print a fatal error and return the usage status."""
+    print(f"{NAME}: {message}", file=sys.stderr)
+    return 2
 
-    if ((after_separator)); then
-        pathspecs+=("$arg")
-        continue
-    fi
 
-    case $arg in
-        --)
-            after_separator=1
-            ;;
-        --count|-c)
-            count=1
-            ;;
-        --history)
-            history=1
-            ;;
-        --local)
-            local_refs=1
-            ;;
-        --remote)
-            remote_refs=1
-            ;;
-        --tags)
-            tags=1
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            grep_args+=("$arg")
-            ;;
-    esac
-done
+def run_git(
+    args: list[str],
+    *,
+    capture: bool = True,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git with stdout captured and stderr inherited."""
+    if capture:
+        return subprocess.run(
+            ["git", *args],
+            stdout=subprocess.PIPE,
+            stderr=None,
+            check=False,
+        )
+    return subprocess.run(["git", *args], check=False)
 
-((${#grep_args[@]})) || die 'a search pattern is required'
 
-git rev-parse --git-dir >/dev/null 2>&1 ||
-    die 'not inside a Git repository'
+def count_lines(output: bytes) -> int:
+    """Sum the final colon-separated count field on each output line."""
+    total = 0
+    for line in output.splitlines():
+        last = line.rsplit(b":", 1)[-1]
+        try:
+            total += int(last)
+        except ValueError:
+            continue
+    return total
 
-ref_patterns=()
-if ((local_refs || (!local_refs && !remote_refs))); then
-    ref_patterns+=(refs/heads)
-fi
-if ((remote_refs || (!local_refs && !remote_refs))); then
-    ref_patterns+=(refs/remotes)
-fi
-if ((tags)); then
-    ref_patterns+=(refs/tags)
-fi
 
-mapfile -t refs < <(
-    git for-each-ref \
-        --format='%(refname)' \
-        "${ref_patterns[@]}" |
-        while IFS= read -r ref; do
-            case $ref in
-                refs/remotes/*/HEAD) ;;
-                *) printf '%s\n' "$ref" ;;
-            esac
-        done
-)
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
 
-((${#refs[@]})) || die 'no local or remote branches found'
+    count = False
+    history = False
+    local_refs = False
+    remote_refs = False
+    tags = False
+    grep_args: list[str] = []
+    pathspecs: list[str] = []
+    after_separator = False
 
-grep_options=(--no-color)
-if ((count)); then
-    grep_options+=(--count)
-fi
-grep_args=("${grep_options[@]}" "${grep_args[@]}")
+    for arg in args:
+        if after_separator:
+            pathspecs.append(arg)
+            continue
+        if arg == "--":
+            after_separator = True
+        elif arg in ("--count", "-c"):
+            count = True
+        elif arg == "--history":
+            history = True
+        elif arg == "--local":
+            local_refs = True
+        elif arg == "--remote":
+            remote_refs = True
+        elif arg == "--tags":
+            tags = True
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        else:
+            grep_args.append(arg)
 
-count_ref () {
-    local ref=$1
-    local total=0
-    local output value commit grep_status
+    if not grep_args:
+        return die("a search pattern is required")
 
-    if ((history)); then
-        while IFS= read -r commit; do
-            if output=$(git grep "${grep_args[@]}" "$commit" -- "${pathspecs[@]}"); then
-                if [[ -n $output ]]; then
-                    value=$(printf '%s\n' "$output" | awk -F: '{ total += $NF } END { print total + 0 }')
-                    total=$((total + value))
-                fi
-            else
-                grep_status=$?
-                case $grep_status in
-                    1) ;;
-                    *) return "$grep_status" ;;
-                esac
-            fi
-        done < <(git rev-list "$ref")
-    else
-        if output=$(git grep "${grep_args[@]}" "$ref" -- "${pathspecs[@]}"); then
-            if [[ -n $output ]]; then
-                total=$(printf '%s\n' "$output" | awk -F: '{ total += $NF } END { print total + 0 }')
-            fi
-        else
-            grep_status=$?
-            case $grep_status in
-                1) ;;
-                *) return "$grep_status" ;;
-            esac
-        fi
-    fi
+    check_repo = run_git(["rev-parse", "--git-dir"])
+    if check_repo.returncode != 0:
+        return die("not inside a Git repository")
 
-    if ((total > 0)); then
-        printf '%s %s\n' "$ref" "$total"
-        return 0
-    fi
-    return 1
-}
+    ref_patterns: list[str] = []
+    if local_refs or (not local_refs and not remote_refs):
+        ref_patterns.append("refs/heads")
+    if remote_refs or (not local_refs and not remote_refs):
+        ref_patterns.append("refs/remotes")
+    if tags:
+        ref_patterns.append("refs/tags")
 
-if ((count)); then
-    status=1
-    for ref in "${refs[@]}"; do
-        if count_ref "$ref"; then
-            status=0
-        else
-            grep_status=$?
-            case $grep_status in
-                1) ;;
-                *) exit "$grep_status" ;;
-            esac
-        fi
-    done
-    exit "$status"
-fi
+    refs_result = run_git(["for-each-ref", "--format=%(refname)", *ref_patterns])
+    if refs_result.returncode != 0:
+        return refs_result.returncode
+    refs: list[str] = []
+    for ref_bytes in refs_result.stdout.splitlines():
+        ref = os.fsdecode(ref_bytes)
+        if ref.startswith("refs/remotes/"):
+            remainder = ref[len("refs/remotes/") :]
+            if remainder.endswith("/HEAD"):
+                continue
+        refs.append(ref)
 
-if (( ! history )); then
-    set +e
-    git grep "${grep_args[@]}" "${refs[@]}" -- "${pathspecs[@]}"
-    status=$?
-    set -e
-    exit "$status"
-fi
+    if not refs:
+        return die("no local or remote branches found")
 
-status=1
-for ref in "${refs[@]}"; do
-    while IFS= read -r commit; do
-        output=''
-        if output=$(git grep "${grep_args[@]}" "$commit" -- "${pathspecs[@]}"); then
-            if [[ -n $output ]]; then
-                while IFS= read -r line; do
-                    line=${line#"$commit:"}
-                    printf '%s %s:%s\n' "$ref" "$commit" "$line"
-                done <<< "$output"
-            fi
-            status=0
-        else
-            grep_status=$?
-            case $grep_status in
-                1) ;;
-                *) exit "$grep_status" ;;
-            esac
-        fi
-    done < <(git rev-list "$ref")
-done
+    grep_options = ["--no-color"]
+    if count:
+        grep_options.append("--count")
+    grep_args = [*grep_options, *grep_args]
 
-exit "$status"
+    if count:
+
+        def count_ref(ref: str) -> int:
+            total = 0
+            if history:
+                commits_result = run_git(["rev-list", ref])
+                if commits_result.returncode != 0:
+                    return commits_result.returncode
+                commits = [
+                    os.fsdecode(line) for line in commits_result.stdout.splitlines()
+                ]
+                for commit in commits:
+                    result = run_git(["grep", *grep_args, commit, "--", *pathspecs])
+                    if result.returncode == 0:
+                        if result.stdout:
+                            total += count_lines(result.stdout)
+                    elif result.returncode != 1:
+                        return result.returncode
+            else:
+                result = run_git(["grep", *grep_args, ref, "--", *pathspecs])
+                if result.returncode == 0:
+                    if result.stdout:
+                        total = count_lines(result.stdout)
+                elif result.returncode != 1:
+                    return result.returncode
+
+            if total > 0:
+                sys.stdout.buffer.write(
+                    os.fsencode(ref) + b" " + str(total).encode("ascii") + b"\n"
+                )
+                return 0
+            return 1
+
+        status = 1
+        for ref in refs:
+            result = count_ref(ref)
+            if result == 0:
+                status = 0
+            elif result == 1:
+                continue
+            else:
+                return result
+        return status
+
+    if not history:
+        result = run_git(
+            ["grep", *grep_args, *refs, "--", *pathspecs],
+            capture=False,
+        )
+        return result.returncode
+
+    status = 1
+    for ref in refs:
+        commits_result = run_git(["rev-list", ref])
+        if commits_result.returncode != 0:
+            return commits_result.returncode
+        for commit_bytes in commits_result.stdout.splitlines():
+            commit = os.fsdecode(commit_bytes)
+            result = run_git(["grep", *grep_args, commit, "--", *pathspecs])
+            if result.returncode == 0:
+                if result.stdout:
+                    prefix = commit_bytes + b":"
+                    for line in result.stdout.splitlines():
+                        line = line.removeprefix(prefix)
+                        sys.stdout.buffer.write(
+                            os.fsencode(ref) + b" " + commit_bytes + b":" + line + b"\n"
+                        )
+                    status = 0
+            elif result.returncode != 1:
+                return result.returncode
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
