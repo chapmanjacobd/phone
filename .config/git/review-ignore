@@ -11,12 +11,20 @@ docs/production/*
 
 # Markdown outside plans/ directories
 *.md
-!plans/*
-!*/plans/*
+!plans/*.md
+!*/plans/*.md
+*.txt
+!plans/*.txt
+!*/plans/*.txt
 
 # Data
 *.json
 *.jsonl
+
+*.webmanifest
+*.css
+*.scss
+*.html
 
 # Graphics and media
 *.svg
