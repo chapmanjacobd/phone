@@ -49,16 +49,20 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import git_state
+
 PROG = "git review"
 PENDING_REF = "refs/git-review/pending-assistant"
 APPROVALS_DIR = "git-review"
-APPROVALS_FILE = "approvals.json"
+APPROVALS_FILE = git_state.STATE_FILENAME
+APPROVALS_SCHEMA = "CREATE TABLE approved (sha TEXT PRIMARY KEY)"
 HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
 LINE_MARGIN = 4
 
@@ -492,52 +496,47 @@ def clear_pending(root):
 
 
 def approvals_path(root):
-    """Return the file that keeps approvals between review sessions."""
+    """Return the SQLite file that keeps approvals between review sessions."""
     result = git(root, ["rev-parse", "--absolute-git-dir"])
     if result.returncode != 0:
         raise ReviewError(result.stderr.strip() or "not inside a git repository")
     return Path(result.stdout.strip()) / APPROVALS_DIR / APPROVALS_FILE
 
 
+def approvals_state(root):
+    """Return the approval store for *root*."""
+    return git_state.SqliteState(approvals_path(root), APPROVALS_SCHEMA)
+
+
 def load_approvals(root):
     """Return the commit IDs approved by an earlier review session."""
     path = approvals_path(root)
+    state = approvals_state(root)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return set()
-    except (OSError, ValueError) as exc:
+        with state.read() as conn:
+            if conn is None:
+                return set()
+            return {row[0] for row in conn.execute("SELECT sha FROM approved")}
+    except (OSError, sqlite3.Error) as exc:
         print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
         return set()
-    approved = data.get("approved") if isinstance(data, dict) else None
-    if not isinstance(approved, list):
-        print(f"{PROG}: ignoring {path}: no approved list", file=sys.stderr)
-        return set()
-    return {sha for sha in approved if isinstance(sha, str)}
 
 
 def save_approvals(root, approved):
-    """Atomically replace the saved approvals, removing them when empty."""
-    path = approvals_path(root)
+    """Replace the saved approvals, removing them when empty."""
+    state = approvals_state(root)
     if not approved:
         try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"version": 1, "approved": sorted(approved)}) + "\n"
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".approvals-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.unlink(temp)
+            state.remove()
         except OSError:
             pass
-        raise
+        return
+    with state.write() as conn:
+        conn.execute("DELETE FROM approved")
+        conn.executemany(
+            "INSERT INTO approved (sha) VALUES (?)",
+            [(sha,) for sha in sorted(approved)],
+        )
 
 
 def rewrite_commit(root, target, amended):
@@ -1026,7 +1025,7 @@ class Reviewer:
             return
         try:
             save_approvals(self.root, self.approved & set(self.commits))
-        except (OSError, ReviewError) as exc:
+        except (OSError, sqlite3.Error, ReviewError) as exc:
             self.notice(f"could not save approvals: {exc}")
 
     def status_parts(self):

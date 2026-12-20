@@ -48,11 +48,11 @@
 # aborts any am session and stops without starting the next commit.
 #
 # Progress is saved after each answer and each commit that is applied, in
-# <destination>/.git/git-copy/progress. Re-running the same copy reuses those
-# answers and skips the commits already copied, so Ctrl-C and the next run
-# pick up near where the previous one stopped. The file is removed once there
-# is nothing left to resume. Paths refused by an ask policy are remembered
-# separately in <destination>/.git/git-copy/refused.json, which is kept. While
+# <destination>/.git/git-copy/state.sqlite. Re-running the same copy reuses
+# those answers and skips the commits already copied, so Ctrl-C and the next
+# run pick up near where the previous one stopped. The progress rows are
+# removed once there is nothing left to resume. Paths refused by an ask policy
+# are remembered in the same database, which is kept. While
 # the destination lacks a refused path, changes to it are left out of whichever
 # commit touches it, so one refused path does not block the rest of a mixed
 # commit. --add=include overrides the memory, as it does for additions. A path
@@ -98,19 +98,44 @@ from __future__ import annotations
 import argparse
 import atexit
 import io
-import json
 import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NoReturn, cast
+
+import git_state
 
 POLICIES = ("include", "ask", "skip", "existing")
 ADD_POLICIES = ("include", "ask", "skip")
+STATE_SCHEMA = """
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE decisions (
+    path        TEXT PRIMARY KEY,
+    value       INTEGER NOT NULL,
+    interactive INTEGER NOT NULL,
+    ord         INTEGER
+);
+CREATE TABLE sources (
+    path TEXT PRIMARY KEY
+);
+CREATE TABLE commits (
+    sha  TEXT PRIMARY KEY,
+    dest TEXT NOT NULL
+);
+CREATE TABLE refused (
+    path TEXT PRIMARY KEY
+);
+"""
 
 
 class Undo(Exception):
@@ -161,15 +186,6 @@ def parse_name_status(output: str) -> list[Change]:
             changes.append(Change(kind, fields[index]))
             index += 1
     return changes
-
-
-def decode_state_path(field: str) -> str:
-    """Read a path the state file saved as JSON, tolerating an older raw line."""
-    try:
-        value = json.loads(field)
-    except ValueError:
-        return field
-    return value if isinstance(value, str) else field
 
 
 @dataclass
@@ -261,7 +277,7 @@ def root_pathspec(path: str, prefix: str) -> str:
             if "top" in magic:
                 return path
             return f"{path[:closing + 1]}{prefix}{path[closing + 1:]}"
-    if path.startswith(":!") or path.startswith(":^"):
+    if path.startswith((":!", ":^")):
         return f"{path[:2]}{prefix}{path[2:]}"
     if path.startswith(":"):
         return path
@@ -488,8 +504,8 @@ class Copy:
             "-C", self.destination, "rev-parse", "--absolute-git-dir"
         )
         self.state_dir = os.path.join(self.git_dir, "git-copy")
-        self.state_file = os.path.join(self.state_dir, "progress")
-        self.refusal_file = os.path.join(self.state_dir, "refused.json")
+        self.state_file = os.path.join(self.state_dir, git_state.STATE_FILENAME)
+        self.state = git_state.SqliteState(Path(self.state_file), STATE_SCHEMA)
         self.state_sig = ""
 
         self.patch_dir = tempfile.mkdtemp()
@@ -652,146 +668,146 @@ class Copy:
         if self.opts.dry_run or not os.path.isfile(self.state_file):
             return
         try:
-            with open(
-                self.state_file, encoding="utf-8", errors="surrogateescape"
-            ) as state:
-                lines = state.read().split("\n")
-        except OSError:
+            with self.state.read() as conn:
+                if conn is None:
+                    return
+                meta = dict(conn.execute("SELECT key, value FROM meta"))
+                if meta.get("omitted") == "1":
+                    self.omitted = True
+                if meta.get("state_sig") != self.state_sig:
+                    return
+                for path, value, interactive in conn.execute(
+                    "SELECT path, value, interactive FROM decisions "
+                    "ORDER BY CASE WHEN ord IS NULL THEN 1 ELSE 0 END, ord"
+                ):
+                    self.new_decision[path] = int(value)
+                    if interactive:
+                        self.decision_interactive.add(path)
+                        self.decision_order.append(path)
+                for (path,) in conn.execute("SELECT path FROM sources"):
+                    self.new_source.add(path)
+                for sha, dest in conn.execute("SELECT sha, dest FROM commits"):
+                    self.applied_dest[sha] = dest
+        except (OSError, sqlite3.Error):
             return
-        if not lines:
-            return
-        head = lines[0].split("\t")
-        for line in lines[1:]:
-            if line.split("\t")[0] == "omitted":
-                # The flag says an earlier copy left a path out, which keeps
-                # the ledger --fill reads even when the saved answers are
-                # stale under different options.
-                self.omitted = True
-        if len(head) < 2 or head[0] != "sig" or head[1] != self.state_sig:
-            return
-
-        for line in lines[1:]:
-            if not line:
-                continue
-            parts = line.split("\t")
-            tag = parts[0]
-            key = decode_state_path(parts[1]) if len(parts) > 1 else ""
-            value = parts[2] if len(parts) > 2 else ""
-            interactive = parts[3] if len(parts) > 3 else ""
-            if tag == "new":
-                self.new_decision[key] = 1 if value == "1" else 0
-                if interactive == "1":
-                    self.decision_interactive.add(key)
-                    self.decision_order.append(key)
-            elif tag == "source":
-                self.new_source.add(key)
-            elif tag == "commit":
-                self.applied_dest[key] = value
 
     def save_state(self) -> None:
         if self.opts.dry_run or self.no_state_writes:
             return
-        try:
-            os.makedirs(self.state_dir, exist_ok=True)
-        except OSError:
+        if not (
+            self.new_decision
+            or self.new_source
+            or self.applied_dest
+            or self.omitted
+        ):
+            self.clear_state()
             return
-        tmp = f"{self.state_file}.tmp.{os.getpid()}"
         try:
-            with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as state:
-                state.write(f"sig\t{self.state_sig}\n")
-                for path in self.decision_order:
+            with self.state.write() as conn:
+                conn.execute("DELETE FROM decisions")
+                conn.execute("DELETE FROM sources")
+                conn.execute("DELETE FROM commits")
+                conn.execute(
+                    "DELETE FROM meta WHERE key IN ('state_sig', 'omitted')"
+                )
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('state_sig', ?)",
+                    (self.state_sig,),
+                )
+                if self.omitted:
+                    conn.execute(
+                        "INSERT INTO meta (key, value) VALUES ('omitted', '1')"
+                    )
+                for order, path in enumerate(self.decision_order):
                     if path not in self.new_decision:
                         continue
-                    state.write(
-                        f"new\t{json.dumps(path)}\t{self.new_decision[path]}\t1\n"
+                    conn.execute(
+                        "INSERT INTO decisions "
+                        "(path, value, interactive, ord) VALUES (?, ?, 1, ?)",
+                        (path, self.new_decision[path], order),
                     )
                 for path, value in self.new_decision.items():
                     if path in self.decision_interactive:
                         continue
-                    state.write(f"new\t{json.dumps(path)}\t{value}\t0\n")
-                for path in self.new_source:
-                    state.write(f"source\t{json.dumps(path)}\n")
-                state.writelines(
-                    f"commit\t{sha}\t{dst}\n" for sha, dst in self.applied_dest.items()
+                    conn.execute(
+                        "INSERT INTO decisions "
+                        "(path, value, interactive, ord) VALUES (?, ?, 0, NULL)",
+                        (path, value),
+                    )
+                conn.executemany(
+                    "INSERT INTO sources (path) VALUES (?)",
+                    [(path,) for path in self.new_source],
                 )
-                if self.omitted:
-                    state.write("omitted\t1\n")
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+                conn.executemany(
+                    "INSERT INTO commits (sha, dest) VALUES (?, ?)",
+                    list(self.applied_dest.items()),
+                )
+        except (OSError, sqlite3.Error):
+            return
+
+    def clear_state(self) -> None:
+        """Drop resumable progress while keeping remembered refusals."""
+        if self.opts.dry_run or not os.path.exists(self.state_file):
             return
         try:
-            os.replace(tmp, self.state_file)
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            with self.state.write() as conn:
+                conn.execute("DELETE FROM decisions")
+                conn.execute("DELETE FROM sources")
+                conn.execute("DELETE FROM commits")
+                conn.execute(
+                    "DELETE FROM meta WHERE key IN ('state_sig', 'omitted')"
+                )
+                has_refused = (
+                    conn.execute("SELECT 1 FROM refused LIMIT 1").fetchone()
+                    is not None
+                )
+            if not has_refused:
+                self.state.remove()
+        except (OSError, sqlite3.Error):
+            pass
 
     # -- paths the destination never wants ---------------------------------
 
     def load_refusals(self) -> None:
         """Read the paths this destination has been told to leave out."""
         try:
-            with open(
-                self.refusal_file,
-                encoding="utf-8",
-                errors="surrogateescape",
-            ) as handle:
-                data = json.load(handle)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
+            with self.state.read() as conn:
+                if conn is None:
+                    return
+                self.refused = {
+                    row[0] for row in conn.execute("SELECT path FROM refused")
+                }
+        except (OSError, sqlite3.Error) as exc:
             note(
                 f"git copy: ignoring unreadable refusal list in "
-                f"{self.refusal_file}: {exc}"
+                f"{self.state_file}: {exc}"
             )
             return
-        paths = data.get("refused", []) if isinstance(data, dict) else data
-        if isinstance(paths, list):
-            self.refused = {path for path in paths if isinstance(path, str)}
 
     def save_refusals(self) -> None:
         if self.opts.dry_run:
             return
         try:
-            os.makedirs(self.state_dir, exist_ok=True)
-        except OSError as exc:
+            if not self.refused and not os.path.exists(self.state_file):
+                return
+            with self.state.write() as conn:
+                conn.execute("DELETE FROM refused")
+                conn.executemany(
+                    "INSERT INTO refused (path) VALUES (?)",
+                    [(path,) for path in sorted(self.refused)],
+                )
+                remaining = conn.execute(
+                    "SELECT (SELECT COUNT(*) FROM decisions) "
+                    "+ (SELECT COUNT(*) FROM sources) "
+                    "+ (SELECT COUNT(*) FROM commits) "
+                    "+ (SELECT COUNT(*) FROM meta) "
+                    "+ (SELECT COUNT(*) FROM refused)"
+                ).fetchone()[0]
+            if not remaining:
+                self.state.remove()
+        except (OSError, sqlite3.Error) as exc:
             note(f"git copy: cannot save refused paths in {self.state_dir}: {exc}")
             return
-        if not self.refused:
-            try:
-                os.unlink(self.refusal_file)
-            except OSError:
-                pass
-            return
-        tmp = f"{self.refusal_file}.tmp.{os.getpid()}"
-        try:
-            with open(tmp, "w", encoding="ascii") as handle:
-                json.dump(
-                    {"refused": sorted(self.refused)},
-                    handle,
-                    ensure_ascii=True,
-                    indent=2,
-                )
-                handle.write("\n")
-        except OSError as exc:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            note(f"git copy: cannot save refused paths in {self.refusal_file}: {exc}")
-            return
-        try:
-            os.replace(tmp, self.refusal_file)
-        except OSError as exc:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            note(f"git copy: cannot save refused paths in {self.refusal_file}: {exc}")
 
     def apply_forgets(self) -> None:
         """Drop remembered refusals, and their answers in a resumed copy."""
@@ -1335,16 +1351,13 @@ class Copy:
         fill can use the map even when the saved answers no longer apply.
         """
         try:
-            with open(
-                self.state_file, encoding="utf-8", errors="surrogateescape"
-            ) as state:
-                lines = state.read().split("\n")
-        except OSError:
+            with self.state.read() as conn:
+                if conn is None:
+                    return
+                for sha, dest in conn.execute("SELECT sha, dest FROM commits"):
+                    self.applied_dest[sha] = dest
+        except (OSError, sqlite3.Error):
             return
-        for line in lines:
-            parts = line.split("\t")
-            if parts[0] == "commit" and len(parts) >= 3:
-                self.applied_dest[parts[1]] = parts[2]
 
     def tree_entry(
         self, rev: str, path: str, *, dest: bool = False
@@ -2817,10 +2830,7 @@ class Copy:
                 if self.omitted:
                     self.save_state()
                 else:
-                    try:
-                        os.unlink(self.state_file)
-                    except OSError:
-                        pass
+                    self.clear_state()
             if self.new_declined:
                 self.print_declined_paths()
                 return 0
@@ -2855,10 +2865,7 @@ class Copy:
             return 0
 
         if not self.omitted:
-            try:
-                os.unlink(self.state_file)
-            except OSError:
-                pass
+            self.clear_state()
         return 0
 
 

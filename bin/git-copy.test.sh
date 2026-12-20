@@ -281,9 +281,9 @@ fi
 new_dst dry-run-state
 progress_dir=$(git -C "$root/dry-run-state" rev-parse --absolute-git-dir)/git-copy
 mkdir -p "$progress_dir"
-printf 'sentinel\n' >"$progress_dir/progress"
+printf 'sentinel\n' >"$progress_dir/state.sqlite"
 check_status 1 git copy -n "$mixed" "$root/dry-run-state" -- missing
-[ -f "$progress_dir/progress" ] ||
+[ -f "$progress_dir/state.sqlite" ] ||
     fail 'dry-run deleted resumable progress'
 
 # Skipping every kind applies changes to files the destination already has and
@@ -1163,7 +1163,7 @@ want='base
 add tool and notes'
 [ "$(subjects "$root/new-ask-default")" = "$want" ] ||
     fail "new-ask-default subjects: $(subjects "$root/new-ask-default")"
-[ ! -e "$(git -C "$root/new-ask-default" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
+[ ! -e "$(git -C "$root/new-ask-default" rev-parse --absolute-git-dir)/git-copy/state.sqlite" ] ||
     fail 'new-ask-default left progress behind after copying everything'
 
 # An unrecognized answer is rejected and asked again, and u undoes the
@@ -1449,9 +1449,9 @@ if ! out=$(printf 'n\n' | git copy $ask_all "$remembered_add" \
 fi
 [ ! -e "$root/new-ask-remember/remember-me" ] ||
     fail 'new-ask-remember copied a declined path'
-refusals=$(git -C "$root/new-ask-remember" rev-parse --absolute-git-dir)/git-copy/refused.json
+refusals=$(git -C "$root/new-ask-remember" rev-parse --absolute-git-dir)/git-copy/state.sqlite
 [ -f "$refusals" ] || fail 'new-ask-remember did not save the refusal'
-grep -q '"remember-me"' "$refusals" ||
+[ "$(sqlite3 -init /dev/null -batch -noheader -list "$refusals" "SELECT path FROM refused")" = remember-me ] ||
     fail 'new-ask-remember did not list the refused path'
 
 if ! out=$(git copy $ask_all "$remembered_add" "$root/new-ask-remember" \
@@ -1813,7 +1813,8 @@ if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
 fi
 [ "$(cat "$root/new-ask-remember/remember-me")" = changed ] ||
     fail 'new-ask-remember --forget did not copy the path'
-[ ! -e "$refusals" ] || fail 'new-ask-remember --forget kept the refusal'
+[ -z "$(sqlite3 -init /dev/null -batch -noheader -list "$refusals" "SELECT path FROM refused")" ] ||
+    fail 'new-ask-remember --forget kept the refusal'
 
 # The default include policy still copies a remembered path without asking.
 printf 'include me\n' >"$src/include-me"
@@ -1847,11 +1848,9 @@ fi
     fail 'new-ask-remember-undo did not copy the path accepted after the undo'
 [ -e "$root/new-ask-remember-undo/remember-undo/b" ] &&
     fail 'new-ask-remember-undo copied the declined path'
-refusals=$(git -C "$root/new-ask-remember-undo" rev-parse --absolute-git-dir)/git-copy/refused.json
-grep -q '"remember-undo/b"' "$refusals" ||
+refusals=$(git -C "$root/new-ask-remember-undo" rev-parse --absolute-git-dir)/git-copy/state.sqlite
+[ "$(sqlite3 -init /dev/null -batch -noheader -list "$refusals" "SELECT path FROM refused")" = remember-undo/b ] ||
     fail 'new-ask-remember-undo did not remember the declined path'
-grep -q '"remember-undo/a"' "$refusals" &&
-    fail 'new-ask-remember-undo kept the undone refusal'
 
 # --forget-all clears the memory before the copy asks again.
 if ! out=$(printf 'n\n' | git copy $ask_all --forget-all "$remember_undo" \
@@ -1943,7 +1942,7 @@ add resume files
 resume first'
 [ "$(subjects "$root/resume-progress")" = "$want" ] ||
     fail "resume-progress interrupted subjects: $(subjects "$root/resume-progress")"
-state=$(git -C "$root/resume-progress" rev-parse --absolute-git-dir)/git-copy/progress
+state=$(git -C "$root/resume-progress" rev-parse --absolute-git-dir)/git-copy/state.sqlite
 [ -f "$state" ] || fail 'resume-progress did not save progress'
 
 got=0
@@ -2054,7 +2053,7 @@ esac
 case $out in
     *'Copy it?'*) fail 'dirty asked about a path before checking the destination' ;;
 esac
-[ ! -e "$(git -C "$root/dirty" rev-parse --absolute-git-dir)/git-copy/progress" ] ||
+[ ! -e "$(git -C "$root/dirty" rev-parse --absolute-git-dir)/git-copy/state.sqlite" ] ||
     fail 'dirty left progress behind'
 
 # An am session already in progress is named, rather than the worktree being

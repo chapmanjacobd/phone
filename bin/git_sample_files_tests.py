@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +46,18 @@ def sampled_paths(repo: GitRepo, *args: str, cwd: Path | None = None) -> list[st
     result = sample(repo, *args, cwd=cwd)
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
+
+
+def test_seen_state_is_a_sqlite_database(git_repo: GitRepo) -> None:
+    """Sampled file state lives in SQLite rather than JSON."""
+    git_repo.commit_file("a.py", "x = 1\n", "a")
+
+    assert sampled_paths(git_repo, "--count=1") == ["a.py"]
+
+    path = git_repo.git_dir() / "git-sample-files" / "state.sqlite"
+    assert path.read_bytes().startswith(b"SQLite format 3\0")
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT path FROM seen").fetchall() == [("a.py",)]
 
 
 def test_samples_unseen_files_until_exhausted(git_repo: GitRepo) -> None:

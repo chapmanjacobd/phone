@@ -21,22 +21,22 @@ when that file does not exist. Set GIT_REVIEW_IGNORE to use another file.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
-import os
 import random
+import sqlite3
 import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 import git_review_ignore as review_ignore
+import git_state
 
 PROG = "git sample-files"
 LOG = logging.getLogger("git-sample-files")
 STATE_DIR = "git-sample-files"
-SEEN_FILE = "seen.json"
+SEEN_FILE = git_state.STATE_FILENAME
+SEEN_SCHEMA = "CREATE TABLE seen (path TEXT PRIMARY KEY)"
 REGULAR_MODES = frozenset({"100644", "100755"})
 BINARY_PROBE_BYTES = 8192
 
@@ -76,40 +76,32 @@ def seen_path(root: Path) -> Path:
 
 def load_seen(path: Path) -> set[str]:
     """Return the recorded sampled paths."""
+    state = git_state.SqliteState(path, SEEN_SCHEMA)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return set()
-    except (OSError, ValueError) as exc:
+        with state.read() as conn:
+            if conn is None:
+                return set()
+            return {row[0] for row in conn.execute("SELECT path FROM seen")}
+    except (OSError, sqlite3.Error) as exc:
         raise SampleError(f"could not read {path}: {exc}") from exc
-    seen = data.get("seen") if isinstance(data, dict) else None
-    if not isinstance(seen, list) or not all(isinstance(item, str) for item in seen):
-        raise SampleError(f"invalid state in {path}")
-    return set(seen)
 
 
 def save_seen(path: Path, seen: set[str]) -> None:
-    """Atomically write the recorded sampled paths."""
+    """Replace the recorded sampled paths."""
+    state = git_state.SqliteState(path, SEEN_SCHEMA)
     if not seen:
-        path.unlink(missing_ok=True)
+        state.remove()
         try:
             path.parent.rmdir()
         except OSError:
             pass
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"version": 1, "seen": sorted(seen)}) + "\n"
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".seen-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
+    with state.write() as conn:
+        conn.execute("DELETE FROM seen")
+        conn.executemany(
+            "INSERT INTO seen (path) VALUES (?)",
+            [(item,) for item in sorted(seen)],
+        )
 
 
 def is_binary_file(path: Path) -> bool:
@@ -247,7 +239,7 @@ def main(argv: list[str]) -> int:
         for path in chosen:
             print(path)
         return 0
-    except (OSError, SampleError) as exc:
+    except (OSError, sqlite3.Error, SampleError) as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 2
 

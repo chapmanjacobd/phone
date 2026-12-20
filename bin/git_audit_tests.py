@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import io
-import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -31,7 +31,19 @@ def audit_seen(ga, repo: GitRepo) -> dict[str, str]:
     path = ga.seen_path(repo.path)
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8"))["seen"]
+    with sqlite3.connect(path) as conn:
+        return dict(conn.execute("SELECT path, oid FROM seen"))
+
+
+def test_seen_state_is_a_sqlite_database(ga, git_repo: GitRepo, monkeypatch) -> None:
+    """Audit state lives in SQLite rather than a JSON file."""
+    git_repo.commit_file("a.py", "a\n", "a")
+
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
+
+    path = ga.seen_path(git_repo.path)
+    assert path.name == "state.sqlite"
+    assert path.read_bytes().startswith(b"SQLite format 3\0")
 
 
 def test_audit_reviews_code_files_as_full_file_additions(

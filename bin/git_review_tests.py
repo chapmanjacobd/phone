@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import io
-import json
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 
@@ -977,6 +978,24 @@ def test_approvals_live_in_the_git_directory(gr, git_repo: GitRepo) -> None:
     path = gr.approvals_path(git_repo.path)
 
     assert path.is_relative_to(git_repo.git_dir())
+    assert path.name == "state.sqlite"
+
+
+def test_approvals_are_stored_in_sqlite(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved approvals use a SQLite state file, not JSON."""
+    pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+
+    assert review(gr, monkeypatch, "y\nq\n", "--no-push") == 0
+
+    path = gr.approvals_path(git_repo.path)
+    assert path.read_bytes().startswith(b"SQLite format 3\0")
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT sha FROM approved").fetchall() == [
+            (git_repo.rev_parse(),)
+        ]
 
 
 def test_q_keeps_approvals_and_the_next_review_resumes_past_them(
@@ -1069,9 +1088,7 @@ def test_approvals_for_commits_outside_the_review_do_not_count(
     """A stale approval must not approve a different unpushed commit."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
-    path = gr.approvals_path(git_repo.path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": 1, "approved": ["f" * 40]}))
+    gr.save_approvals(git_repo.path, {"f" * 40})
 
     assert review(gr, monkeypatch, "p\nq\n") == 0
 
