@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -46,6 +47,26 @@ def sampled_paths(repo: GitRepo, *args: str, cwd: Path | None = None) -> list[st
     result = sample(repo, *args, cwd=cwd)
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
+
+
+def test_legacy_json_seen_state_is_migrated(git_repo: GitRepo) -> None:
+    """An old seen.json file is imported into SQLite and removed."""
+    git_repo.commit_file("a.py", "x = 1\n", "a")
+    git_repo.commit_file("b.py", "x = 2\n", "b")
+    legacy = git_repo.git_dir() / "git-sample-files" / "seen.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"version": 1, "seen": ["a.py"]}))
+
+    assert sampled_paths(git_repo, "--count=10") == ["b.py"]
+
+    assert not legacy.exists()
+    with sqlite3.connect(
+        git_repo.git_dir() / "git-sample-files" / "state.sqlite"
+    ) as conn:
+        assert conn.execute("SELECT path FROM seen ORDER BY path").fetchall() == [
+            ("a.py",),
+            ("b.py",),
+        ]
 
 
 def test_seen_state_is_a_sqlite_database(git_repo: GitRepo) -> None:

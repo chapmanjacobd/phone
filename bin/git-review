@@ -62,6 +62,7 @@ PROG = "git review"
 PENDING_REF = "refs/git-review/pending-assistant"
 APPROVALS_DIR = "git-review"
 APPROVALS_FILE = git_state.STATE_FILENAME
+LEGACY_APPROVALS_FILE = "approvals.json"
 APPROVALS_SCHEMA = "CREATE TABLE approved (sha TEXT PRIMARY KEY)"
 HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? ")
 LINE_MARGIN = 4
@@ -508,27 +509,59 @@ def approvals_state(root):
     return git_state.SqliteState(approvals_path(root), APPROVALS_SCHEMA)
 
 
-def load_approvals(root):
-    """Return the commit IDs approved by an earlier review session."""
+def legacy_approvals_path(root):
+    """Return the old JSON approval path, used only for migration."""
+    result = git(root, ["rev-parse", "--absolute-git-dir"])
+    if result.returncode != 0:
+        raise ReviewError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / APPROVALS_DIR / LEGACY_APPROVALS_FILE
+
+
+def load_approvals(root, migrate=True):
+    """Return approved commit IDs, importing legacy JSON once."""
     path = approvals_path(root)
     state = approvals_state(root)
     try:
         with state.read() as conn:
-            if conn is None:
-                return set()
-            return {row[0] for row in conn.execute("SELECT sha FROM approved")}
+            if conn is not None:
+                return {row[0] for row in conn.execute("SELECT sha FROM approved")}
     except (OSError, sqlite3.Error) as exc:
         print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
         return set()
+
+    legacy = legacy_approvals_path(root)
+    if not legacy.exists():
+        return set()
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: ignoring {legacy}: {exc}", file=sys.stderr)
+        return set()
+    approved = data.get("approved") if isinstance(data, dict) else None
+    if not isinstance(approved, list):
+        print(f"{PROG}: ignoring {legacy}: no approved list", file=sys.stderr)
+        return set()
+    result = {sha for sha in approved if isinstance(sha, str)}
+    if migrate:
+        try:
+            save_approvals(root, result)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"{PROG}: could not migrate {legacy}: {exc}", file=sys.stderr)
+    return result
 
 
 def save_approvals(root, approved):
     """Replace the saved approvals, removing them when empty."""
     state = approvals_state(root)
+    legacy = legacy_approvals_path(root)
     if not approved:
         try:
             state.remove()
         except OSError:
+            pass
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
             pass
         return
     with state.write() as conn:
@@ -537,6 +570,10 @@ def save_approvals(root, approved):
             "INSERT INTO approved (sha) VALUES (?)",
             [(sha,) for sha in sorted(approved)],
         )
+    try:
+        legacy.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def rewrite_commit(root, target, amended):
@@ -991,7 +1028,7 @@ class Reviewer:
         self.commits = unpushed_commits(root, self.review_base)
         self.index = 0
         self.pushed = 0
-        self.approved = load_approvals(root) & set(self.commits)
+        self.approved = load_approvals(root, migrate=not dry_run) & set(self.commits)
         self.printed_push_hint = False
         self.pending_start = None
         self.pending_edit = None

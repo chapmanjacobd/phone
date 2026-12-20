@@ -28,6 +28,7 @@ Keys:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sqlite3
@@ -43,6 +44,7 @@ import git_state
 PROG = "git audit"
 STATE_DIR = "git-audit"
 SEEN_FILE = git_state.STATE_FILENAME
+LEGACY_SEEN_FILE = "seen.json"
 SEEN_SCHEMA = "CREATE TABLE seen (path TEXT PRIMARY KEY, oid TEXT NOT NULL)"
 SYNTHETIC_GIT_ENV = {
     "GIT_AUTHOR_NAME": "git audit",
@@ -589,32 +591,68 @@ def seen_path(root):
     return Path(result.stdout.strip()) / STATE_DIR / SEEN_FILE
 
 
+def legacy_seen_path(root):
+    """Return the old JSON state path, used only for migration."""
+    result = git(root, ["rev-parse", "--absolute-git-dir"])
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "not inside a git repository")
+    return Path(result.stdout.strip()) / STATE_DIR / LEGACY_SEEN_FILE
+
+
 def seen_state(root):
     """Return the state store for audited file blobs."""
     return git_state.SqliteState(seen_path(root), SEEN_SCHEMA)
 
 
-def load_seen(root):
-    """Return the saved path-to-blob seen map."""
+def load_seen(root, migrate=True):
+    """Return the saved path-to-blob seen map, importing legacy JSON once."""
     path = seen_path(root)
     state = seen_state(root)
     try:
         with state.read() as conn:
-            if conn is None:
-                return {}
-            return dict(conn.execute("SELECT path, oid FROM seen"))
+            if conn is not None:
+                return dict(conn.execute("SELECT path, oid FROM seen"))
     except (OSError, sqlite3.Error) as exc:
         print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
         return {}
+
+    legacy = legacy_seen_path(root)
+    if not legacy.exists():
+        return {}
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: ignoring {legacy}: {exc}", file=sys.stderr)
+        return {}
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, dict):
+        print(f"{PROG}: ignoring {legacy}: no seen mapping", file=sys.stderr)
+        return {}
+    result = {
+        entry_path: oid
+        for entry_path, oid in seen.items()
+        if isinstance(entry_path, str) and isinstance(oid, str)
+    }
+    if migrate:
+        try:
+            save_seen(root, result)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"{PROG}: could not migrate {legacy}: {exc}", file=sys.stderr)
+    return result
 
 
 def save_seen(root, seen):
     """Replace the saved audit seen map."""
     state = seen_state(root)
+    legacy = legacy_seen_path(root)
     if not seen:
         try:
             state.remove()
         except OSError:
+            pass
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
             pass
         return
     with state.write() as conn:
@@ -623,6 +661,10 @@ def save_seen(root, seen):
             "INSERT INTO seen (path, oid) VALUES (?, ?)",
             [(entry_path, seen[entry_path]) for entry_path in sorted(seen)],
         )
+    try:
+        legacy.unlink()
+    except FileNotFoundError:
+        pass
 
 
 # ------------------------------------------------------------------- terminal
@@ -723,7 +765,7 @@ class OneFileReviewer:
         self.files = audit_files(root)
         if reverse:
             self.files.reverse()
-        self.seen = load_seen(root)
+        self.seen = load_seen(root, migrate=not dry_run)
         self.index = 0
         self._base = None
         self._commits = {}
@@ -917,7 +959,7 @@ class HistoryReviewer:
         patterns = review_patterns()
         self.head_files = {entry.path: entry for entry in audit_files(root, patterns)}
         self.commits = commit_list(root, reverse)
-        self.seen = load_seen(root)
+        self.seen = load_seen(root, migrate=not dry_run)
         self.index = 0
         self.completed = False
         self._entries = {}

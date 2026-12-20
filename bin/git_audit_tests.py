@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -33,6 +34,26 @@ def audit_seen(ga, repo: GitRepo) -> dict[str, str]:
         return {}
     with sqlite3.connect(path) as conn:
         return dict(conn.execute("SELECT path, oid FROM seen"))
+
+
+def test_legacy_json_seen_state_is_migrated(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An old seen.json file is imported into SQLite and removed."""
+    git_repo.commit_file("a.py", "a\n", "a")
+    oid = git_repo.output("rev-parse", "HEAD:a.py")
+    legacy = git_repo.git_dir() / "git-audit" / "seen.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"version": 1, "seen": {"a.py": oid}}))
+
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
+
+    assert "already seen" in capsys.readouterr().out
+    assert audit_seen(ga, git_repo) == {"a.py": oid}
+    assert not legacy.exists()
 
 
 def test_seen_state_is_a_sqlite_database(ga, git_repo: GitRepo, monkeypatch) -> None:

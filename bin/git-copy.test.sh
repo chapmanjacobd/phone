@@ -1865,6 +1865,47 @@ case $out in
     *'(remembered)'*) fail '--forget-all kept the remembered marker' ;;
 esac
 
+# Old refused.json and progress files are migrated to state.sqlite.
+printf 'legacy refused\n' >"$src/legacy-refused"
+git -C "$src" add legacy-refused
+git -C "$src" commit -qm 'add legacy-refused'
+legacy_refused_commit=$(git -C "$src" rev-parse HEAD)
+new_dst legacy-state-dst
+state_dir=$(git -C "$root/legacy-state-dst" rev-parse --absolute-git-dir)/git-copy
+mkdir -p "$state_dir"
+printf '{"refused": ["legacy-refused"]}\n' >"$state_dir/refused.json"
+if ! out=$(git copy $ask_all "$legacy_refused_commit" \
+    "$root/legacy-state-dst" </dev/null 2>&1); then
+    fail "legacy-state migration failed: $out"
+fi
+case $out in
+    *'legacy-refused (remembered)'*) ;;
+    *) fail "legacy-state did not honor migrated refusal: $out" ;;
+esac
+[ ! -e "$state_dir/refused.json" ] ||
+    fail 'legacy refused.json was not removed after migration'
+[ "$(sqlite3 -init /dev/null -batch -noheader -list "$state_dir/state.sqlite" \
+    "SELECT path FROM refused")" = legacy-refused ] ||
+    fail 'legacy refusal was not imported into state.sqlite'
+
+new_dst legacy-progress-dst
+progress_dir=$(git -C "$root/legacy-progress-dst" rev-parse --absolute-git-dir)/git-copy
+mkdir -p "$progress_dir"
+legacy_dst_head=$(git -C "$root/legacy-progress-dst" rev-parse HEAD)
+printf 'sig\tbogus\ncommit\t%s\t%s\nomitted\t1\n' \
+    "$legacy_refused_commit" "$legacy_dst_head" >"$progress_dir/progress"
+check_status 0 git copy -n $ask_all "$legacy_refused_commit" \
+    "$root/legacy-progress-dst"
+[ ! -e "$progress_dir/progress" ] ||
+    fail 'legacy progress was not removed after migration'
+[ "$(sqlite3 -init /dev/null -batch -noheader -list "$progress_dir/state.sqlite" \
+    "SELECT sha || ' ' || dest FROM commits")" = \
+    "$legacy_refused_commit $legacy_dst_head" ] ||
+    fail 'legacy progress commit was not imported into state.sqlite'
+[ "$(sqlite3 -init /dev/null -batch -noheader -list "$progress_dir/state.sqlite" \
+    "SELECT value FROM meta WHERE key = 'omitted'")" = 1 ] ||
+    fail 'legacy progress omitted flag was not imported'
+
 # A dry run honors the memory and names the paths it would leave out.
 new_dst_file new-ask-remember-dry dep 'dep v2'
 if ! out=$(printf 'n\n' | git copy $ask_all "$remembered_add" \

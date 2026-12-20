@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sqlite3
 import subprocess
 import sys
@@ -979,6 +980,22 @@ def test_approvals_live_in_the_git_directory(gr, git_repo: GitRepo) -> None:
 
     assert path.is_relative_to(git_repo.git_dir())
     assert path.name == "state.sqlite"
+
+
+def test_legacy_json_approvals_are_migrated(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old approvals.json file is imported into SQLite and removed."""
+    remote, _base = pushed_base(git_repo, tmp_path)
+    tip = git_repo.commit_file("a.txt", "a\n", "A")
+    legacy = git_repo.git_dir() / "git-review" / "approvals.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"version": 1, "approved": [tip]}))
+
+    assert review(gr, monkeypatch, "") == 0
+
+    assert remote_head(remote) == tip
+    assert not legacy.exists()
 
 
 def test_approvals_are_stored_in_sqlite(

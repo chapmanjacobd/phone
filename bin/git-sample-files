@@ -21,6 +21,7 @@ when that file does not exist. Set GIT_REVIEW_IGNORE to use another file.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import random
 import sqlite3
@@ -36,6 +37,7 @@ PROG = "git sample-files"
 LOG = logging.getLogger("git-sample-files")
 STATE_DIR = "git-sample-files"
 SEEN_FILE = git_state.STATE_FILENAME
+LEGACY_SEEN_FILE = "seen.json"
 SEEN_SCHEMA = "CREATE TABLE seen (path TEXT PRIMARY KEY)"
 REGULAR_MODES = frozenset({"100644", "100755"})
 BINARY_PROBE_BYTES = 8192
@@ -74,23 +76,45 @@ def seen_path(root: Path) -> Path:
     return Path(result.stdout.strip()) / STATE_DIR / SEEN_FILE
 
 
-def load_seen(path: Path) -> set[str]:
-    """Return the recorded sampled paths."""
+def load_seen(path: Path, migrate: bool = True) -> set[str]:
+    """Return the recorded sampled paths, importing legacy JSON once."""
     state = git_state.SqliteState(path, SEEN_SCHEMA)
     try:
         with state.read() as conn:
-            if conn is None:
-                return set()
-            return {row[0] for row in conn.execute("SELECT path FROM seen")}
+            if conn is not None:
+                return {row[0] for row in conn.execute("SELECT path FROM seen")}
     except (OSError, sqlite3.Error) as exc:
         raise SampleError(f"could not read {path}: {exc}") from exc
+
+    legacy = path.with_name(LEGACY_SEEN_FILE)
+    if not legacy.exists():
+        return set()
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SampleError(f"could not read {legacy}: {exc}") from exc
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, list) or not all(isinstance(item, str) for item in seen):
+        raise SampleError(f"invalid state in {legacy}")
+    result = set(seen)
+    if migrate:
+        try:
+            save_seen(path, result)
+        except (OSError, sqlite3.Error) as exc:
+            raise SampleError(f"could not migrate {legacy}: {exc}") from exc
+    return result
 
 
 def save_seen(path: Path, seen: set[str]) -> None:
     """Replace the recorded sampled paths."""
     state = git_state.SqliteState(path, SEEN_SCHEMA)
+    legacy = path.with_name(LEGACY_SEEN_FILE)
     if not seen:
         state.remove()
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
+            pass
         try:
             path.parent.rmdir()
         except OSError:
@@ -102,6 +126,10 @@ def save_seen(path: Path, seen: set[str]) -> None:
             "INSERT INTO seen (path) VALUES (?)",
             [(item,) for item in sorted(seen)],
         )
+    try:
+        legacy.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def is_binary_file(path: Path) -> bool:
@@ -215,7 +243,7 @@ def main(argv: list[str]) -> int:
             print(f"{PROG}: no eligible tracked files found", file=sys.stderr)
             return 0
 
-        seen = load_seen(state)
+        seen = load_seen(state, migrate=not opts.dry_run)
         unseen = [path for path in eligible if path not in seen]
         LOG.info(
             "eligible=%d sampled=%d unseen=%d",

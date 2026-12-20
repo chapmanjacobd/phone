@@ -98,6 +98,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import io
+import json
 import os
 import re
 import shutil
@@ -114,6 +115,8 @@ import git_state
 
 POLICIES = ("include", "ask", "skip", "existing")
 ADD_POLICIES = ("include", "ask", "skip")
+LEGACY_PROGRESS_FILE = "progress"
+LEGACY_REFUSED_FILE = "refused.json"
 STATE_SCHEMA = """
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
@@ -186,6 +189,15 @@ def parse_name_status(output: str) -> list[Change]:
             changes.append(Change(kind, fields[index]))
             index += 1
     return changes
+
+
+def decode_state_path(field: str) -> str:
+    """Read a path the old state file saved as JSON, tolerating a raw line."""
+    try:
+        value = json.loads(field)
+    except ValueError:
+        return field
+    return value if isinstance(value, str) else field
 
 
 @dataclass
@@ -663,6 +675,121 @@ class Copy:
             check=True,
         )
         return proc.stdout.decode().strip()
+
+    def migrate_legacy_state(self) -> None:
+        """Import old progress/refused.json files into state.sqlite once."""
+        legacy_progress = os.path.join(self.state_dir, LEGACY_PROGRESS_FILE)
+        legacy_refused = os.path.join(self.state_dir, LEGACY_REFUSED_FILE)
+        has_progress = os.path.isfile(legacy_progress)
+        has_refused = os.path.isfile(legacy_refused)
+        if not has_progress and not has_refused:
+            return
+
+        progress_sig = None
+        omitted = False
+        decisions = []
+        interactive_seen = set()
+        interactive_order = 0
+        sources = []
+        commits = {}
+        if has_progress:
+            try:
+                with open(
+                    legacy_progress, encoding="utf-8", errors="surrogateescape"
+                ) as state:
+                    lines = state.read().split("\n")
+            except OSError:
+                lines = []
+            if lines:
+                head = lines[0].split("\t")
+                if len(head) >= 2 and head[0] == "sig":
+                    progress_sig = head[1]
+                for line in lines[1:]:
+                    if not line:
+                        continue
+                    parts = line.split("\t")
+                    tag = parts[0]
+                    if tag == "omitted":
+                        omitted = True
+                        continue
+                    key = decode_state_path(parts[1]) if len(parts) > 1 else ""
+                    value = parts[2] if len(parts) > 2 else ""
+                    interactive = parts[3] if len(parts) > 3 else ""
+                    if tag == "new":
+                        if interactive == "1":
+                            if key not in interactive_seen:
+                                interactive_seen.add(key)
+                                decisions.append(
+                                    (key, 1 if value == "1" else 0, 1, interactive_order)
+                                )
+                                interactive_order += 1
+                        else:
+                            decisions.append(
+                                (key, 1 if value == "1" else 0, 0, None)
+                            )
+                    elif tag == "source":
+                        sources.append(key)
+                    elif tag == "commit" and len(parts) >= 3:
+                        commits[key] = value
+
+        refused = []
+        if has_refused:
+            try:
+                with open(
+                    legacy_refused, encoding="utf-8", errors="surrogateescape"
+                ) as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError) as exc:
+                note(
+                    f"git copy: ignoring unreadable refusal list in "
+                    f"{legacy_refused}: {exc}"
+                )
+            else:
+                paths = data.get("refused", []) if isinstance(data, dict) else data
+                if isinstance(paths, list):
+                    refused = [path for path in paths if isinstance(path, str)]
+
+        try:
+            with self.state.write() as conn:
+                if progress_sig is not None:
+                    conn.execute(
+                        "INSERT INTO meta (key, value) VALUES ('state_sig', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (progress_sig,),
+                    )
+                if omitted:
+                    conn.execute(
+                        "INSERT INTO meta (key, value) VALUES ('omitted', '1') "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                    )
+                for path, value, interactive, order in decisions:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO decisions "
+                        "(path, value, interactive, ord) VALUES (?, ?, ?, ?)",
+                        (path, value, interactive, order),
+                    )
+                for path in sources:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO sources (path) VALUES (?)", (path,)
+                    )
+                for sha, dest in commits.items():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO commits (sha, dest) VALUES (?, ?)",
+                        (sha, dest),
+                    )
+                for path in refused:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO refused (path) VALUES (?)", (path,)
+                    )
+        except (OSError, sqlite3.Error) as exc:
+            note(f"git copy: could not migrate legacy state: {exc}")
+            return
+
+        for legacy in (legacy_progress, legacy_refused):
+            try:
+                os.unlink(legacy)
+            except OSError:
+                pass
 
     def load_state(self) -> None:
         if self.opts.dry_run or not os.path.isfile(self.state_file):
@@ -1630,6 +1757,7 @@ class Copy:
         )
         if not tip:
             die(f"cannot resolve '{self.opts.fill_rev}'")
+        self.migrate_legacy_state()
         self.load_ledger()
         self.load_refusals()
         self.apply_forgets()
@@ -2820,6 +2948,7 @@ class Copy:
         self.state_sig = self.compute_state_sig()
         if not self.opts.dry_run:
             self.check_destination()
+        self.migrate_legacy_state()
         self.load_state()
         self.load_refusals()
         self.apply_forgets()
