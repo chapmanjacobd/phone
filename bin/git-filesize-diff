@@ -1,28 +1,100 @@
-#!/bin/bash
-USAGE='[--cached] [<rev-list-options>...]
+#!/usr/bin/env python3
+"""Show file size changes between two commits or the index and a commit."""
 
-Show file size changes between two commits or the index and a commit.'
+from __future__ import annotations
 
-. "$(git --exec-path)/git-sh-setup"
-args=$(git rev-parse --sq "$@")
-[ -n "$args" ] || usage
-cmd="diff-tree -r"
-[[ $args =~ "--cached" ]] && cmd="diff-index"
-eval "git $cmd $args" | {
-  total=0
-  while read A B C D M P
-  do
-    case $M in
-      M) bytes=$(( $(git cat-file -s $D) - $(git cat-file -s $C) )) ;;
-      A) bytes=$(git cat-file -s $D) ;;
-      D) bytes=-$(git cat-file -s $C) ;;
-      *)
-        echo >&2 warning: unhandled mode $M in \"$A $B $C $D $M $P\"
-        continue
-        ;;
-    esac
-    total=$(( $total + $bytes ))
-    printf '%d\t%s\n' $bytes "$P"
-  done
-  echo total $total
-}
+import subprocess
+import sys
+
+USAGE = """usage: git filesize-diff [--cached] [<rev-list-options>...]
+
+Show file size changes between two commits or the index and a commit.
+"""
+
+
+class ProcessError(Exception):
+    """A git command that was expected to succeed failed."""
+
+    def __init__(self, returncode: int, stderr: bytes) -> None:
+        super().__init__(f"git exited {returncode}")
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def git(args: list[str]) -> bytes:
+    """Run git, returning stdout and raising ProcessError on failure."""
+    result = subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ProcessError(result.returncode, result.stderr)
+    return result.stdout
+
+
+def object_size(oid: bytes) -> int:
+    """Return the size of the object named by the ASCII object id."""
+    return int(git(["cat-file", "-s", oid.decode("ascii")]).decode("ascii").strip())
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not args:
+        sys.stderr.write(USAGE)
+        return 1
+
+    try:
+        quoted = subprocess.run(
+            ["git", "rev-parse", "--sq", *args],
+            capture_output=True,
+            check=False,
+        )
+        if quoted.returncode != 0 or not quoted.stdout.strip():
+            sys.stderr.write(USAGE)
+            return 1
+        quoted_text = quoted.stdout.decode("utf-8", "surrogateescape")
+        command = ["diff-index"] if "--cached" in quoted_text else ["diff-tree", "-r"]
+
+        process = subprocess.Popen(
+            ["git", *command, *args],
+            stdout=subprocess.PIPE,
+            stderr=None,
+        )
+        assert process.stdout is not None
+        total = 0
+        for raw_line in process.stdout:
+            line = raw_line.rstrip(b"\n")
+            if not line:
+                continue
+            parts = line.split(None, 5)
+            if len(parts) < 6:
+                continue
+            a_mode, b_mode, old_oid, new_oid, status, path = parts
+            if status == b"M":
+                delta = object_size(new_oid) - object_size(old_oid)
+            elif status == b"A":
+                delta = object_size(new_oid)
+            elif status == b"D":
+                delta = -object_size(old_oid)
+            else:
+                sys.stderr.buffer.write(
+                    b"warning: unhandled mode "
+                    + status
+                    + b' in "'
+                    + b" ".join([a_mode, b_mode, old_oid, new_oid, status, path])
+                    + b'"\n'
+                )
+                continue
+            total += delta
+            sys.stdout.buffer.write(f"{delta}\t".encode("ascii") + path + b"\n")
+        process.wait()
+        sys.stdout.buffer.write(f"total {total}\n".encode("ascii"))
+        return 0
+    except ProcessError as error:
+        sys.stderr.buffer.write(error.stderr)
+        return error.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
