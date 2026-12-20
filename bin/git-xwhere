@@ -1,22 +1,18 @@
-#!/usr/bin/env bash
-# Find which repositories, refs, or directories contain a given file content.
-#
-#   git xwhere ../fork@main:src/lib.c ../mine ../vendor
-#   git xwhere --oid 8d0e4c... ../a ../b
-#
-# The source is a target naming a file, or a full object id with --oid. Every
-# path in the search targets whose object id matches is printed.
-#
-# Exit status: 0 found, 1 not found, 2 usage or resolution error.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Find which repositories, refs, or directories contain a given file content."""
 
-GX_NAME='git xwhere'
-self=$(readlink -f -- "$0")
-. "${self%/*}/lib/git-x.sh"
+from __future__ import annotations
 
-usage() {
-    cat <<'EOF'
-usage: git xwhere [options] <source> [<target>...]
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_x import GitX, GxError, sort_paths
+
+USAGE = """usage: git xwhere [options] <source> [<target>...]
 
 Print every path in the targets whose content is exactly the source's.
 The source is a target naming a file, or an object id with --oid. With no
@@ -28,57 +24,82 @@ Options:
   -h, --help   show this help
 
 Exit status: 0 found, 1 not found, 2 usage or resolution error.
-EOF
-}
+"""
 
-oid_mode=0 zero=0 positional=()
 
-while (($#)); do
-    case $1 in
-        --oid) oid_mode=1 ;;
-        -z|--zero) zero=1 ;;
-        -h|--help) usage; exit 0 ;;
-        -*) gx_die "unknown option: $1" ;;
-        *) positional+=("$1") ;;
-    esac
-    shift
-done
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    gx = GitX("git xwhere")
 
-((${#positional[@]} >= 1)) || { usage >&2; exit 2; }
+    oid_mode = False
+    zero = False
+    positional: list[str] = []
 
-oid=${positional[0]}
-if ((oid_mode)); then
-    [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
-        gx_die "not a full object id: $oid"
-    targets=("${positional[@]:1}")
-else
-    gx_parse_target "$oid" 1
-    [ -n "$GX_PATH" ] || gx_die "source must name a file: $oid"
-    oid=$(git -C "$GX_REPO" rev-parse --verify --quiet --end-of-options "$GX_TREEISH") ||
-        gx_die "cannot resolve $GX_TARGET"
-    targets=("${positional[@]:1}")
-fi
+    for arg in args:
+        if arg == "--oid":
+            oid_mode = True
+        elif arg in ("-z", "--zero"):
+            zero = True
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        elif arg.startswith("-"):
+            print(f"git xwhere: unknown option: {arg}", file=sys.stderr)
+            return 2
+        else:
+            positional.append(arg)
 
-((${#targets[@]})) || targets=(.)
+    if not positional:
+        sys.stderr.write(USAGE)
+        return 2
 
-found=0
-declare -A GX_SCAN=()
-for target in "${targets[@]}"; do
-    gx_load "$target" GX_SCAN
-    label=${GX_LAST_LABEL%:}
-    keys=()
-    if ((${#GX_SCAN[@]})); then
-        mapfile -d '' -t keys < <(printf '%s\0' "${!GX_SCAN[@]}" | LC_ALL=C sort -z)
-    fi
-    for path in "${keys[@]}"; do
-        [ "${GX_SCAN[$path]#* }" = "$oid" ] || continue
-        found=1
-        if ((zero)); then
-            printf '%s\0%s\0' "$label" "$path"
-        else
-            printf '%s:%s\n' "$label" "$path"
-        fi
-    done
-done
+    oid = positional[0]
+    targets = positional[1:] or ["."]
 
-exit $((found ? 0 : 1))
+    try:
+        if oid_mode:
+            if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
+                gx.die(f"not a full object id: {oid}")
+        else:
+            source = gx.parse_target(oid, allow_file=True)
+            if not source.path:
+                gx.die(f"source must name a file: {oid}")
+            result = gx.git(
+                [
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    source.treeish,
+                ],
+                repo=source.repo,
+            )
+            if result.returncode != 0:
+                gx.die(f"cannot resolve {oid}")
+            oid = result.stdout.decode("utf-8", "surrogateescape").strip()
+
+        found = False
+        for target_text in targets:
+            loaded = gx.load(target_text)
+            label = loaded.target.raw
+            label = label.removesuffix(":")
+            for path in sort_paths(loaded.entries):
+                if loaded.entries[path].oid != oid:
+                    continue
+                found = True
+                if zero:
+                    sys.stdout.buffer.write(
+                        os.fsencode(label) + b"\0" + os.fsencode(path) + b"\0"
+                    )
+                else:
+                    sys.stdout.buffer.write(
+                        os.fsencode(label) + b":" + os.fsencode(path) + b"\n"
+                    )
+        return 0 if found else 1
+    except GxError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

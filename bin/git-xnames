@@ -1,24 +1,17 @@
-#!/usr/bin/env bash
-# Compare the paths and object ids of two repositories, refs, or directories
-# without fetching either side into the other.
-#
-#   git xnames ../fork HEAD
-#   git xnames ../fork@main:src ../mine@main:src
-#   git xnames --moved --stat ../a ../b
-#
-# Letters follow git: A added, D deleted, M modified, T mode or type changed,
-# R moved (with --moved), = identical (with --same).
-#
-# Exit status: 0 identical, 1 different, 2 usage or resolution error.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Compare the paths and object ids of two repositories, refs, or directories."""
 
-GX_NAME='git xnames'
-self=$(readlink -f -- "$0")
-. "${self%/*}/lib/git-x.sh"
+from __future__ import annotations
 
-usage() {
-    cat <<'EOF'
-usage: git xnames [options] <a> <b> [-- <glob>...]
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_x import GitX, GxError, glob_matches, sort_paths
+
+USAGE = """usage: git xnames [options] <a> <b> [-- <glob>...]
 
 Compare two targets path by path. Equal object ids mean equal content, so
 only paths whose ids differ are ever read.
@@ -38,114 +31,150 @@ Options:
   -h, --help      show this help
 
 Exit status: 0 identical, 1 different, 2 usage or resolution error.
-EOF
-}
+"""
 
-moved=0 same=0 quiet=0 stat=0 json=0 zero=0 status_filter=
-positional=()
-globs=()
 
-while (($#)); do
-    case $1 in
-        --moved) moved=1 ;;
-        --same) same=1 ;;
-        -q|--quiet) quiet=1 ;;
-        --stat) stat=1 ;;
-        --json) json=1 ;;
-        -z|--zero) zero=1 ;;
-        --status=*) status_filter=${1#*=} ;;
-        -h|--help) usage; exit 0 ;;
-        --) shift; globs=("$@"); break ;;
-        -*) gx_die "unknown option: $1" ;;
-        *) positional+=("$1") ;;
-    esac
-    shift
-done
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    gx = GitX("git xnames")
 
-((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+    moved = False
+    same = False
+    quiet = False
+    stat = False
+    json_output = False
+    zero = False
+    status_filter = ""
+    positional: list[str] = []
+    globs: list[str] = []
 
-case $status_filter in *=*) same=1 ;; esac
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--moved":
+            moved = True
+        elif arg == "--same":
+            same = True
+        elif arg in ("-q", "--quiet"):
+            quiet = True
+        elif arg == "--stat":
+            stat = True
+        elif arg == "--json":
+            json_output = True
+        elif arg in ("-z", "--zero"):
+            zero = True
+        elif arg.startswith("--status="):
+            status_filter = arg[len("--status=") :]
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        elif arg == "--":
+            globs = args[index:]
+            break
+        elif arg.startswith("-"):
+            print(f"git xnames: unknown option: {arg}", file=sys.stderr)
+            return 2
+        else:
+            positional.append(arg)
 
-gx_compare "${positional[0]}" "${positional[1]}" "$moved"
+    if len(positional) != 2:
+        sys.stderr.write(USAGE)
+        return 2
 
-added=${#GX_ONLY_B[@]}
-deleted=${#GX_ONLY_A[@]}
-modified=${#GX_MOD[@]}
-mode_only=${#GX_MODE[@]}
-moved_count=${#GX_MOVE_FROM[@]}
-identical=0
-((added + deleted + modified + mode_only + moved_count)) || identical=1
+    if "=" in status_filter:
+        same = True
 
-if ((quiet)); then
-    exit $((identical ? 0 : 1))
-fi
+    try:
+        comparison = gx.compare(positional[0], positional[1], moved)
 
-if ((json)); then
-    printf '{"added":%d,"deleted":%d,"modified":%d,"mode":%d,"moved":%d,"same":%d,"identical":%s}\n' \
-        "$added" "$deleted" "$modified" "$mode_only" "$moved_count" "$GX_SAME" \
-        "$([ "$identical" = 1 ] && echo true || echo false)"
-    exit $((identical ? 0 : 1))
-fi
+        added = len(comparison.only_b)
+        deleted = len(comparison.only_a)
+        modified = len(comparison.modified)
+        mode_only = len(comparison.mode_only)
+        moved_count = len(comparison.move_from)
+        identical = not (added + deleted + modified + mode_only + moved_count)
+        exit_status = 0 if identical else 1
 
-if ((stat)); then
-    printf 'added %d, deleted %d, modified %d, mode %d, moved %d, same %d\n' \
-        "$added" "$deleted" "$modified" "$mode_only" "$moved_count" "$GX_SAME"
-    exit $((identical ? 0 : 1))
-fi
+        if quiet:
+            return exit_status
 
-declare -A letters=() destinations=()
-if ((moved)); then
-    show=DAMTR
-else
-    show=DAMT
-fi
-((same)) && show="${show}="
-[ -z "$status_filter" ] || show=$status_filter
+        if json_output:
+            output = (
+                f'{{"added":{added},"deleted":{deleted},'
+                f'"modified":{modified},"mode":{mode_only},'
+                f'"moved":{moved_count},"same":{comparison.same},'
+                f'"identical":{"true" if identical else "false"}}}\n'
+            )
+            sys.stdout.buffer.write(os.fsencode(output))
+            return exit_status
 
-p=
-for p in "${GX_ONLY_A[@]}"; do
-    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=D; fi
-done
-for p in "${GX_ONLY_B[@]}"; do
-    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=A; fi
-done
-for p in "${GX_MOD[@]}"; do
-    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=M; fi
-done
-for p in "${GX_MODE[@]}"; do
-    if gx_glob_match "$p" "${globs[@]}"; then letters[$p]=T; fi
-done
-if ((moved)); then
-    for i in "${!GX_MOVE_FROM[@]}"; do
-        p=${GX_MOVE_FROM[$i]}
-        if gx_glob_match "$p" "${globs[@]}"; then
-            letters[$p]=R
-            destinations[$p]=${GX_MOVE_TO[$i]}
-        fi
-    done
-fi
-if ((same)); then
-    for p in "${GX_SAME_PATHS[@]}"; do
-        if gx_glob_match "$p" "${globs[@]}"; then letters[$p]='='; fi
-    done
-fi
+        if stat:
+            output = (
+                f"added {added}, deleted {deleted}, modified {modified}, "
+                f"mode {mode_only}, moved {moved_count}, same {comparison.same}\n"
+            )
+            sys.stdout.buffer.write(os.fsencode(output))
+            return exit_status
 
-keys=()
-if ((${#letters[@]})); then
-    mapfile -d '' -t keys < <(printf '%s\0' "${!letters[@]}" | LC_ALL=C sort -z)
-fi
+        letters: dict[str, str] = {}
+        destinations: dict[str, str] = {}
 
-for p in "${keys[@]}"; do
-    letter=${letters[$p]}
-    case $show in *"$letter"*) ;; *) continue ;; esac
-    if ((zero)); then
-        printf '%s\0%s\0' "$letter" "$p"
-        [ "$letter" != R ] || printf '%s\0' "${destinations[$p]}"
-    elif [ "$letter" = R ]; then
-        printf 'R %s -> %s\n' "$p" "${destinations[$p]}"
-    else
-        printf '%s %s\n' "$letter" "$p"
-    fi
-done
+        show = "DAMTR" if moved else "DAMT"
+        if same:
+            show += "="
+        if status_filter:
+            show = status_filter
 
-exit $((identical ? 0 : 1))
+        for path in comparison.only_a:
+            if glob_matches(path, globs):
+                letters[path] = "D"
+        for path in comparison.only_b:
+            if glob_matches(path, globs):
+                letters[path] = "A"
+        for path in comparison.modified:
+            if glob_matches(path, globs):
+                letters[path] = "M"
+        for path in comparison.mode_only:
+            if glob_matches(path, globs):
+                letters[path] = "T"
+        if moved:
+            for start, destination in zip(comparison.move_from, comparison.move_to):
+                if glob_matches(start, globs):
+                    letters[start] = "R"
+                    destinations[start] = destination
+        if same:
+            for path in comparison.same_paths:
+                if glob_matches(path, globs):
+                    letters[path] = "="
+
+        for path in sort_paths(list(letters)):
+            letter = letters[path]
+            if letter not in show:
+                continue
+            if zero:
+                sys.stdout.buffer.write(
+                    os.fsencode(letter) + b"\0" + os.fsencode(path) + b"\0"
+                )
+                if letter == "R":
+                    sys.stdout.buffer.write(os.fsencode(destinations[path]) + b"\0")
+            elif letter == "R":
+                sys.stdout.buffer.write(
+                    b"R "
+                    + os.fsencode(path)
+                    + b" -> "
+                    + os.fsencode(destinations[path])
+                    + b"\n"
+                )
+            else:
+                sys.stdout.buffer.write(
+                    os.fsencode(letter) + b" " + os.fsencode(path) + b"\n"
+                )
+        return exit_status
+    except GxError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

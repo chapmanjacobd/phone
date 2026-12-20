@@ -1,24 +1,18 @@
-#!/usr/bin/env bash
-# List commits whose changes are missing from another repository, matching
-# patches rather than commit hashes.
-#
-#   git xcherry ../upstream ../fork
-#   git xcherry --both ../a ../b
-#
-# The same change cherry-picked or committed independently counts as present
-# on both sides. Merge commits and empty commits carry no patch and are
-# ignored. Nothing is fetched or merged.
-#
-# Exit status: 0 nothing missing, 1 commits missing, 2 usage error.
-set -euo pipefail
+#!/usr/bin/env python3
+"""List commits whose changes are missing from another repository."""
 
-GX_NAME='git xcherry'
-self=$(readlink -f -- "$0")
-. "${self%/*}/lib/git-x.sh"
+from __future__ import annotations
 
-usage() {
-    cat <<'EOF'
-usage: git xcherry [options] <a> <b>
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_x import GitX, GxError, run_git
+
+USAGE = """usage: git xcherry [options] <a> <b>
 
 Print the commits in a whose patches are absent from b, newest first, as
 "<target>: <7-char-id> <subject>".
@@ -32,74 +26,177 @@ Options:
 Targets are REPO[@REF] and must name whole refs, not directories.
 
 Exit status: 0 nothing missing, 1 commits missing, 2 usage error.
-EOF
-}
+"""
 
-reverse=0 both=0 quiet=0 positional=()
 
-while (($#)); do
-    case $1 in
-        --reverse) reverse=1 ;;
-        --both) both=1 ;;
-        -q|--quiet) quiet=1 ;;
-        -h|--help) usage; exit 0 ;;
-        -*) gx_die "unknown option: $1" ;;
-        *) positional+=("$1") ;;
-    esac
-    shift
-done
+class ProcessError(Exception):
+    """A git subprocess failed outside the command's normal exit statuses."""
 
-((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+    def __init__(self, returncode: int, stderr: bytes) -> None:
+        super().__init__(f"git exited {returncode}")
+        self.returncode = returncode
+        self.stderr = stderr
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 
-# gx_patch_ids <target> <output>
-# One "<patch-id> <commit>" line per non-merge commit with a patch.
-gx_patch_ids() {
-    gx_parse_target "$1"
-    [ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: $1"
-    git -C "$GX_REPO" log --no-merges --format='commit %H' -p "$GX_REF" |
-        git patch-id --stable > "$2"
-}
+def check(
+    result: subprocess.CompletedProcess[bytes],
+) -> subprocess.CompletedProcess[bytes]:
+    """Raise ProcessError when *result* failed."""
+    if result.returncode != 0:
+        raise ProcessError(result.returncode, result.stderr)
+    return result
 
-# gx_report <label> <repo> <ref> <own-ids> <other-ids>
-gx_report() {
-    local label=$1 repo=$2 ref=$3 own=$4 other=$5 cid subject pid
-    local -A id_of=() seen=()
 
-    while read -r pid cid; do id_of[$cid]=$pid; done < "$own"
-    while read -r pid _; do seen[$pid]=1; done < "$other"
+def patch_ids(repo: str, ref: str) -> bytes:
+    """Return patch-id --stable output for *ref*'s non-merge commits."""
+    log = subprocess.Popen(
+        [
+            "git",
+            "-C",
+            repo,
+            "log",
+            "--no-merges",
+            "--format=commit %H",
+            "-p",
+            ref,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert log.stdout is not None
+    try:
+        patch = subprocess.Popen(
+            ["git", "patch-id", "--stable"],
+            stdin=log.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    finally:
+        log.stdout.close()
+    output, patch_err = patch.communicate()
+    log_err = log.stderr.read() if log.stderr is not None else b""
+    log_rc = log.wait()
+    if log_rc != 0:
+        raise ProcessError(log_rc, log_err)
+    if patch.returncode != 0:
+        raise ProcessError(patch.returncode, patch_err)
+    return output
 
-    while read -r cid subject; do
-        pid=${id_of[$cid]:-}
-        [ -n "$pid" ] || continue        # empty commit: no patch to match
-        [ -z "${seen[$pid]+x}" ] || continue
-        found=1
-        ((quiet)) && continue
-        printf '%s: %s %s\n' "$label" "${cid:0:7}" "$subject"
-    done < <(git -C "$repo" log --no-merges --format='%H %s' "$ref")
-}
 
-gx_parse_target "${positional[0]}"
-[ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: ${positional[0]}"
-label_a=$GX_TARGET repo_a=$GX_REPO ref_a=$GX_REF
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    gx = GitX("git xcherry")
 
-gx_parse_target "${positional[1]}"
-[ -z "$GX_PATH" ] || gx_die "xcherry compares whole refs, not directories: ${positional[1]}"
-label_b=$GX_TARGET repo_b=$GX_REPO ref_b=$GX_REF
+    reverse = False
+    both = False
+    quiet = False
+    positional: list[str] = []
 
-gx_patch_ids "$label_a" "$tmp/a.ids"
-gx_patch_ids "$label_b" "$tmp/b.ids"
+    for arg in args:
+        if arg == "--reverse":
+            reverse = True
+        elif arg == "--both":
+            both = True
+        elif arg in ("-q", "--quiet"):
+            quiet = True
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        elif arg.startswith("-"):
+            print(f"git xcherry: unknown option: {arg}", file=sys.stderr)
+            return 2
+        else:
+            positional.append(arg)
 
-found=0
-if ((reverse)); then
-    gx_report "$label_b" "$repo_b" "$ref_b" "$tmp/b.ids" "$tmp/a.ids"
-elif ((both)); then
-    gx_report "$label_a" "$repo_a" "$ref_a" "$tmp/a.ids" "$tmp/b.ids"
-    gx_report "$label_b" "$repo_b" "$ref_b" "$tmp/b.ids" "$tmp/a.ids"
-else
-    gx_report "$label_a" "$repo_a" "$ref_a" "$tmp/a.ids" "$tmp/b.ids"
-fi
+    if len(positional) != 2:
+        sys.stderr.write(USAGE)
+        return 2
 
-exit $((found ? 1 : 0))
+    try:
+        parts = []
+        for text in positional:
+            target = gx.parse_target(text)
+            if target.path:
+                gx.die(f"xcherry compares whole refs, not directories: {text}")
+            parts.append((text, target.repo, target.ref))
+
+        ids = []
+        for _label, repo, ref in parts:
+            ids.append(patch_ids(repo, ref))
+
+        def report(
+            label: str,
+            repo: str,
+            ref: str,
+            own_ids: bytes,
+            other_ids: bytes,
+        ) -> bool:
+            id_of: dict[str, str] = {}
+            for line in own_ids.decode("utf-8", "surrogateescape").splitlines():
+                fields = line.split()
+                if len(fields) >= 2:
+                    id_of[fields[1]] = fields[0]
+
+            seen: set[str] = set()
+            for line in other_ids.decode("utf-8", "surrogateescape").splitlines():
+                fields = line.split()
+                if fields:
+                    seen.add(fields[0])
+
+            result = check(
+                run_git(
+                    [
+                        "log",
+                        "--no-merges",
+                        "--format=%H %s",
+                        ref,
+                    ],
+                    repo=repo,
+                )
+            )
+            found_here = False
+            for raw_line in result.stdout.splitlines():
+                if b" " in raw_line:
+                    commit_bytes, subject = raw_line.split(b" ", 1)
+                else:
+                    commit_bytes, subject = raw_line, b""
+                commit = commit_bytes.decode("ascii", "surrogateescape")
+                pid = id_of.get(commit, "")
+                if not pid or pid in seen:
+                    continue
+                found_here = True
+                if quiet:
+                    continue
+                sys.stdout.buffer.write(
+                    os.fsencode(label)
+                    + b": "
+                    + commit[:7].encode("ascii")
+                    + b" "
+                    + subject
+                    + b"\n"
+                )
+            return found_here
+
+        found = False
+        if reverse:
+            if report(*parts[1], ids[1], ids[0]):
+                found = True
+        elif both:
+            if report(*parts[0], ids[0], ids[1]):
+                found = True
+            if report(*parts[1], ids[1], ids[0]):
+                found = True
+        else:
+            if report(*parts[0], ids[0], ids[1]):
+                found = True
+        return 1 if found else 0
+    except ProcessError as error:
+        sys.stderr.buffer.write(error.stderr)
+        return error.returncode
+    except GxError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

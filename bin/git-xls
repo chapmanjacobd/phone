@@ -1,20 +1,16 @@
-#!/usr/bin/env bash
-# List a tree in another repository, ref, or directory.
-#
-#   git xls ../fork@main:src
-#   git xls -l --name-only ../fork
-#
-# Output is git ls-tree -r: "mode type oid<TAB>path" per entry, with -l
-# adding the blob size.
-set -euo pipefail
+#!/usr/bin/env python3
+"""List a tree in another repository, ref, or directory."""
 
-GX_NAME='git xls'
-self=$(readlink -f -- "$0")
-. "${self%/*}/lib/git-x.sh"
+from __future__ import annotations
 
-usage() {
-    cat <<'EOF'
-usage: git xls [options] <target>
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from git_x import GitX, GxError
+
+USAGE = """usage: git xls [options] <target>
 
 Targets are REPO[@REF][:PATH]. PATH must be a directory and is listed
 relative to itself.
@@ -24,36 +20,61 @@ Options:
       --name-only print only the paths
   -z, --zero      terminate entries with NUL
   -h, --help      show this help
-EOF
-}
+"""
 
-long=0 name_only=0 zero=0 positional=()
 
-while (($#)); do
-    case $1 in
-        -l|--long) long=1 ;;
-        --name-only) name_only=1 ;;
-        -z|--zero) zero=1 ;;
-        -h|--help) usage; exit 0 ;;
-        -*) gx_die "unknown option: $1" ;;
-        *) positional+=("$1") ;;
-    esac
-    shift
-done
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    gx = GitX("git xls")
 
-((${#positional[@]} == 1)) || { usage >&2; exit 2; }
+    long = False
+    name_only = False
+    zero = False
+    positional: list[str] = []
 
-gx_parse_target "${positional[0]}"
+    for arg in args:
+        if arg in ("-l", "--long"):
+            long = True
+        elif arg == "--name-only":
+            name_only = True
+        elif arg in ("-z", "--zero"):
+            zero = True
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        elif arg.startswith("-"):
+            print(f"git xls: unknown option: {arg}", file=sys.stderr)
+            return 2
+        else:
+            positional.append(arg)
 
-args=(-r --full-tree)
-((long)) && args+=(-l)
-((name_only)) && args+=(--name-only)
-((zero)) && args+=(-z)
+    if len(positional) != 1:
+        sys.stderr.write(USAGE)
+        return 2
 
-git -C "$GX_REPO" ls-tree "${args[@]}" "$GX_TREEISH" | {
-    if ((zero)); then
-        cat
-    else
-        tr '\0' '\n'
-    fi
-}
+    try:
+        target = gx.parse_target(positional[0])
+        tree_args = ["ls-tree", "-r", "--full-tree"]
+        if long:
+            tree_args.append("-l")
+        if name_only:
+            tree_args.append("--name-only")
+        if zero:
+            tree_args.append("-z")
+
+        result = gx.git([*tree_args, target.treeish], repo=target.repo)
+        if result.returncode != 0:
+            sys.stderr.buffer.write(result.stderr)
+            return result.returncode
+        data = result.stdout
+        if not zero:
+            data = data.replace(b"\0", b"\n")
+        sys.stdout.buffer.write(data)
+        return 0
+    except GxError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
