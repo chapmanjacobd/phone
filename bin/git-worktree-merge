@@ -1,108 +1,222 @@
-#!/usr/bin/env bash
-# Merge a worktree branch into the main checkout, then remove the worktree and
-# delete the branch. With no argument, pick a linked worktree with fzf. When
-# run from inside a worktree, commit that worktree's changes first and merge
-# its branch into the main checkout. Prints the main checkout path on stdout
-# when the caller needs to cd out of a removed worktree.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Merge a worktree branch into the main checkout and remove the worktree."""
 
-common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
-    echo 'git-worktree-merge: not inside a git repository' >&2
-    exit 1
-}
-if [[ $(basename "$common") == .git ]]; then
-    repo=$(dirname "$common")
-else
-    repo=$common
-fi
+from __future__ import annotations
 
-top=$(git rev-parse --show-toplevel)
-git_dir=$(git rev-parse --path-format=absolute --git-dir)
+import os
+import subprocess
+import sys
 
-if [[ $git_dir != "$common" ]]; then
-    branch=$(git branch --show-current)
-    if [[ -z $branch ]]; then
-        echo 'git-worktree-merge: cannot merge a detached HEAD' >&2
-        exit 1
-    fi
+NAME = "git-worktree-merge"
 
-    if [[ -z $(git status --porcelain) ]]; then
-        echo 'No changes to commit.' >&2
-    else
-        git add -A
-        git commit -m "Complete work on $branch" >&2
-    fi
 
-    git -C "$repo" merge "$branch" >&2
-    git -C "$repo" worktree remove -- "$top" >&2
-    git -C "$repo" branch --delete "$branch" >&2
-    printf '%s\n' "$repo"
-    exit 0
-fi
+def write_stdout(data: bytes) -> None:
+    """Write bytes to stdout."""
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(data)
+    else:
+        sys.stdout.write(data.decode("utf-8", "surrogateescape"))
 
-# Gather linked worktrees, excluding the main checkout.
-branches=()
-paths=()
-current_path=''
-current_branch=''
-while IFS= read -r line; do
-    case $line in
-        'worktree '*)
-            current_path=${line#worktree }
-            ;;
-        'branch refs/heads/'*)
-            current_branch=${line#branch refs/heads/}
-            ;;
-        '')
-            if [[ -n $current_path && -n $current_branch && $current_path != "$repo" ]]; then
-                branches+=("$current_branch")
-                paths+=("$current_path")
-            fi
-            current_path=''
-            current_branch=''
-            ;;
-    esac
-done < <(git worktree list --porcelain; echo)
 
-if (( ${#branches[@]} == 0 )); then
-    echo 'git-worktree-merge: no linked worktrees to merge' >&2
-    exit 1
-fi
+def write_stderr(data: bytes) -> None:
+    """Write bytes to stderr."""
+    buffer = getattr(sys.stderr, "buffer", None)
+    if buffer is not None:
+        buffer.write(data)
+    else:
+        sys.stderr.write(data.decode("utf-8", "surrogateescape"))
 
-target="${1-}"
-chosen_branch=''
-target_path=''
 
-if [[ -n $target ]]; then
-    for i in "${!branches[@]}"; do
-        if [[ ${branches[i]} == "$target" ]] \
-            || [[ $(basename "${paths[i]}") == "$target" ]] \
-            || [[ ${paths[i]} == "$target" ]]; then
-            chosen_branch=${branches[i]}
-            target_path=${paths[i]}
-            break
-        fi
-    done
+def run_capture(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run a command capturing stdout and stderr."""
+    return subprocess.run(
+        args,
+        capture_output=True,
+        check=False,
+    )
 
-    if [[ -z $chosen_branch ]]; then
-        echo "git-worktree-merge: no matching worktree: $target" >&2
-        exit 1
-    fi
-else
-    selection=$(
-        for i in "${!branches[@]}"; do
-            printf '%s\t%s\n' "${branches[i]}" "${paths[i]}"
-        done | fzf --select-1
-    ) || true
 
-    [[ -n $selection ]] || exit 1
+def run_to_stderr(args: list[str]) -> int:
+    """Run a command with its stdout and stderr both sent to stderr."""
+    result = subprocess.run(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if result.stdout:
+        write_stderr(result.stdout)
+    return result.returncode
 
-    chosen_branch=${selection%%$'\t'*}
-    target_path=${selection#*$'\t'}
-fi
 
-git merge "$chosen_branch" >&2
-git worktree remove -- "$target_path" >&2
-git branch --delete "$chosen_branch" >&2
+def run_plain(args: list[str]) -> int:
+    """Run a command, relaying captured streams to their own destinations."""
+    result = run_capture(args)
+    if result.stdout:
+        write_stdout(result.stdout)
+    if result.stderr:
+        write_stderr(result.stderr)
+    return result.returncode
 
-printf '%s\n' "$repo"
+
+def command_text(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Return stdout decoded and stripped of trailing newlines."""
+    return result.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+
+    common_result = run_capture(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    )
+    if common_result.returncode != 0 or not common_result.stdout.strip():
+        print(f"{NAME}: not inside a git repository", file=sys.stderr)
+        return 1
+    common = command_text(common_result)
+    if os.path.basename(common) == ".git":
+        repo = os.path.dirname(common)
+    else:
+        repo = common
+
+    top_result = run_capture(["git", "rev-parse", "--show-toplevel"])
+    if top_result.returncode != 0:
+        write_stderr(top_result.stderr)
+        return top_result.returncode
+    top = command_text(top_result)
+
+    git_dir_result = run_capture(
+        ["git", "rev-parse", "--path-format=absolute", "--git-dir"]
+    )
+    if git_dir_result.returncode != 0:
+        write_stderr(git_dir_result.stderr)
+        return git_dir_result.returncode
+    git_dir = command_text(git_dir_result)
+
+    if git_dir != common:
+        branch_result = run_capture(["git", "branch", "--show-current"])
+        if branch_result.returncode != 0:
+            write_stderr(branch_result.stderr)
+            return branch_result.returncode
+        branch = command_text(branch_result)
+        if not branch:
+            print(
+                f"{NAME}: cannot merge a detached HEAD",
+                file=sys.stderr,
+            )
+            return 1
+
+        status_result = run_capture(["git", "status", "--porcelain"])
+        if status_result.returncode != 0:
+            write_stderr(status_result.stderr)
+            return status_result.returncode
+        if not command_text(status_result):
+            print("No changes to commit.", file=sys.stderr)
+        else:
+            rc = run_plain(["git", "add", "-A"])
+            if rc != 0:
+                return rc
+            rc = run_to_stderr(["git", "commit", "-m", f"Complete work on {branch}"])
+            if rc != 0:
+                return rc
+
+        rc = run_to_stderr(["git", "-C", repo, "merge", branch])
+        if rc != 0:
+            return rc
+        rc = run_to_stderr(["git", "-C", repo, "worktree", "remove", "--", top])
+        if rc != 0:
+            return rc
+        rc = run_to_stderr(["git", "-C", repo, "branch", "--delete", branch])
+        if rc != 0:
+            return rc
+        write_stdout(os.fsencode(repo) + b"\n")
+        return 0
+
+    worktrees_result = run_capture(["git", "worktree", "list", "--porcelain"])
+    if worktrees_result.returncode != 0:
+        write_stderr(worktrees_result.stderr)
+        return worktrees_result.returncode
+    worktree_text = worktrees_result.stdout.decode("utf-8", "surrogateescape")
+
+    branches: list[str] = []
+    paths: list[str] = []
+    current_path = ""
+    current_branch = ""
+    for line in [*worktree_text.splitlines(), ""]:
+        if line.startswith("worktree "):
+            current_path = line[len("worktree ") :]
+        elif line.startswith("branch refs/heads/"):
+            current_branch = line[len("branch refs/heads/") :]
+        elif line == "":
+            if current_path and current_branch and current_path != repo:
+                branches.append(current_branch)
+                paths.append(current_path)
+            current_path = ""
+            current_branch = ""
+
+    if not branches:
+        print(
+            f"{NAME}: no linked worktrees to merge",
+            file=sys.stderr,
+        )
+        return 1
+
+    target = args[0] if args else ""
+    chosen_branch = ""
+    target_path = ""
+
+    if target:
+        for branch, path in zip(branches, paths):
+            if branch == target or os.path.basename(path) == target or path == target:
+                chosen_branch = branch
+                target_path = path
+                break
+        if not chosen_branch:
+            print(
+                f"{NAME}: no matching worktree: {target}",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        payload = b"".join(
+            os.fsencode(branch) + b"\t" + os.fsencode(path) + b"\n"
+            for branch, path in zip(branches, paths)
+        )
+        try:
+            selection_result = subprocess.run(
+                ["fzf", "--select-1"],
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=None,
+                check=False,
+            )
+        except FileNotFoundError:
+            return 1
+        selection = selection_result.stdout.rstrip(b"\n")
+        if not selection:
+            return 1
+        branch_part, separator, path_part = selection.partition(b"\t")
+        if separator:
+            chosen_branch = branch_part.decode("utf-8", "surrogateescape")
+            target_path = path_part.decode("utf-8", "surrogateescape")
+        else:
+            decoded = selection.decode("utf-8", "surrogateescape")
+            chosen_branch = decoded
+            target_path = decoded
+
+    rc = run_to_stderr(["git", "merge", chosen_branch])
+    if rc != 0:
+        return rc
+    rc = run_to_stderr(["git", "worktree", "remove", "--", target_path])
+    if rc != 0:
+        return rc
+    rc = run_to_stderr(["git", "branch", "--delete", chosen_branch])
+    if rc != 0:
+        return rc
+    write_stdout(os.fsencode(repo) + b"\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
