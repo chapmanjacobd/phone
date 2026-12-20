@@ -501,9 +501,9 @@ a stored level, for example after `bt.volume set`. A watch or keyboard
 connection therefore cannot mute media.
 
 The helper keeps its state in `~/.local/state/tasker/bt-volume.json`: the last
-media volume per MAC, the speaker level saved at connect, and a `phase` marker
-(`connecting` or `connected`). The marker lets an interrupted connect resume
-without overwriting the saved speaker level.
+media volume per MAC, the speaker media and notification levels saved at
+connect, and a `phase` marker (`connecting` or `connected`). The marker lets
+an interrupted connect resume without overwriting the saved speaker levels.
 
 On connect the helper saves the speaker's per-device level from `dumpsys audio`
 instead of the active media reading, because Tasker can deliver the connection
@@ -517,6 +517,9 @@ again after the route switches as well.
 After the Bluetooth route is ready, the helper applies the remembered level once.
 It does not keep correcting the level afterward, so the user can change the
 volume normally without the connection profile fighting that adjustment.
+It also sets Android's notification stream to 75% of the remembered Bluetooth
+music level, capped at the notification stream maximum. This is a one-time
+connect adjustment; later manual changes are left alone.
 
 On disconnect the helper saves the headset's current level only while
 `STREAM_MUSIC` is still routed to Bluetooth and the transition is not
@@ -524,7 +527,8 @@ On disconnect the helper saves the headset's current level only while
 phone speaker and restores the speaker level saved at connect. If the route
 already switched, the helper keeps the stored headset level instead of saving
 the speaker reading as the headset's level. A disconnect for a device the
-helper is not managing is a no-op.
+helper is not managing is a no-op. The saved phone notification level is
+restored at the same time.
 
 Polls run every half second for up to 20 attempts. A repeated connect event for
 the device already marked `connected`
@@ -535,8 +539,9 @@ is unavailable or has no `STREAM_MUSIC` section, the helper uses
 That fallback covers A2DP only and cannot read the per-device speaker level, so
 when the route is already Bluetooth on first connect it keeps the stored speaker
 level, or the default speaker level, instead of saving the headset volume as the
-speaker level. If `termux-audio-info` is also unavailable, the helper falls back
-to the older media-volume checks.
+speaker level. The same fallback applies to the saved notification level. If
+`termux-audio-info` is also unavailable, the helper falls back to the older
+media-volume checks.
 
 Between 22:20 and 07:00 the helper caps both remembered and speaker volume at 5
 so a device that reconnects during the scheduled quiet window does not override
@@ -546,10 +551,10 @@ comes back after the cap ends.
 Google Maps navigation guidance uses `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`,
 which Android maps to the same `STREAM_MUSIC` volume group as music, so
 `termux-volume` cannot set a fixed or music-relative voice level separately.
-Keep guidance quieter than music by setting Google Maps → Settings →
-Navigation → Guidance volume to `Softer`. The Bluetooth helper no longer
-changes the level after the initial connection restore, so it will not make
-that setting louder later.
+OsmAnd can use Android's separate `Notification audio` stream instead; choose
+that option and the Bluetooth helper will set it to 75% of the remembered music
+level on connect. Avoid OsmAnd's `Media/navigation audio` and `Phone call
+audio` options for this use case.
 
 Seed or inspect a device without waiting for a connection:
 
@@ -562,7 +567,8 @@ bt.volume morning
 bt.volume list
 ```
 
-`list` omits the helper's internal `speaker`, `connected`, and `phase` entries.
+`list` omits the helper's internal `speaker`, `notification_speaker`,
+`connected`, and `phase` entries.
 
 `OtherMusic` and `MusicOff` no longer set media volume; the connection profile
 owns it. `Quiet Timer Scheduled On` sets media volume to 5 for the night. The

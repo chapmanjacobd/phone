@@ -22,13 +22,17 @@ _FAKE_VOLUME = """\
 #!/bin/sh
 if [ "$#" -eq 0 ]; then
     value=0
-    if [ -s "$FAKE_TERMUX_VOLUME_READS" ]; then
+    if [ -z "$BT_VOLUME_READ_NOTIFICATION" ] && [ -s "$FAKE_TERMUX_VOLUME_READS" ]; then
         value=$(head -n 1 "$FAKE_TERMUX_VOLUME_READS")
         sed -i '1d' "$FAKE_TERMUX_VOLUME_READS"
     fi
-    printf '[{"stream":"music","volume":%s,"max_volume":30}]\\n' "$value"
+    printf '[{"stream":"music","volume":%s,"max_volume":30},{"stream":"notification","volume":3,"max_volume":15}]\\n' "$value"
 else
-    printf '%s\\n' "$*" >> "$FAKE_TERMUX_VOLUME_LOG"
+    if [ "$1" = "notification" ]; then
+        printf '%s\\n' "$*" >> "$FAKE_TERMUX_NOTIFICATION_LOG"
+    else
+        printf '%s\\n' "$*" >> "$FAKE_TERMUX_VOLUME_LOG"
+    fi
 fi
 """
 
@@ -38,7 +42,7 @@ if [ "$1" != "audio" ]; then
     exit 1
 fi
 state=local
-if [ -s "$FAKE_DUMPSYS_STATES" ]; then
+if [ -z "$BT_VOLUME_READ_NOTIFICATION" ] && [ -s "$FAKE_DUMPSYS_STATES" ]; then
     state=$(head -n 1 "$FAKE_DUMPSYS_STATES")
     if [ "$(wc -l < "$FAKE_DUMPSYS_STATES")" -gt 1 ]; then
         sed -i '1d' "$FAKE_DUMPSYS_STATES"
@@ -86,6 +90,7 @@ def _install_fake_volume(tmp_path: Path, reads: list[str]) -> None:
     fake.chmod(0o755)
     (tmp_path / "volume-reads").write_text("\n".join(reads) + "\n")
     (tmp_path / "volume.log").write_text("")
+    (tmp_path / "notification-volume.log").write_text("")
 
 
 def _install_fake_dumpsys(tmp_path: Path, states: list[str]) -> None:
@@ -116,6 +121,10 @@ def _volume_log(tmp_path: Path) -> list[str]:
     return (tmp_path / "volume.log").read_text().splitlines()
 
 
+def _notification_volume_log(tmp_path: Path) -> list[str]:
+    return (tmp_path / "notification-volume.log").read_text().splitlines()
+
+
 def _run(
     tmp_path: Path,
     *arguments: str,
@@ -132,6 +141,7 @@ def _run(
         "BT_VOLUME_POLL_ATTEMPTS": "3",
         "BT_VOLUME_POLL_INTERVAL": "0",
         "FAKE_TERMUX_VOLUME_LOG": str(tmp_path / "volume.log"),
+        "FAKE_TERMUX_NOTIFICATION_LOG": str(tmp_path / "notification-volume.log"),
         "FAKE_TERMUX_VOLUME_READS": str(tmp_path / "volume-reads"),
         "FAKE_DUMPSYS_STATES": str(tmp_path / "dumpsys-states"),
         "FAKE_AUDIO_INFO_STATES": str(tmp_path / "audio-info-states"),
@@ -256,9 +266,11 @@ def test_connect_mutes_then_restores_the_remembered_level(tmp_path: Path) -> Non
     assert state == {
         "AA:BB:CC:DD:EE:FF": 26,
         "connected": "AA:BB:CC:DD:EE:FF",
+        "notification_speaker": 3,
         "phase": "connected",
         "speaker": 18,
     }
+    assert _notification_volume_log(tmp_path) == ["notification 15"]
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
@@ -376,6 +388,7 @@ def test_disconnect_saves_the_device_level_and_restores_the_prior_speaker_level(
 
     assert result.returncode == 0
     assert _volume_log(tmp_path) == ["music 0", "music 26", "music 18"]
+    assert _notification_volume_log(tmp_path) == ["notification 15", "notification 3"]
     state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
     assert state["AA:BB:CC:DD:EE:FF"] == 22
 
@@ -475,6 +488,19 @@ def test_connect_does_not_reapply_the_level_after_the_initial_set(
 
     assert result.returncode == 0
     assert _volume_log(tmp_path) == ["music 26"]
+
+
+@pytest.mark.skipif(_FISH is None, reason="fish is not installed")
+def test_connect_sets_notification_to_three_quarters_of_music(
+    tmp_path: Path,
+) -> None:
+    _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "17")
+    _install_fake_volume(tmp_path, ["15", "17"])
+
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
+
+    assert result.returncode == 0
+    assert _notification_volume_log(tmp_path) == ["notification 13"]
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")

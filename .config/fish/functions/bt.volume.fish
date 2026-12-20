@@ -118,16 +118,50 @@ function __bt_volume_media_set --argument-names value
     termux-volume music $value >/dev/null 2>&1
 end
 
-function __bt_volume_audio_field --argument-names field
+function __bt_volume_notification_volume
+    env BT_VOLUME_READ_NOTIFICATION=1 termux-volume 2>/dev/null | jq -r '.[] | select(.stream == "notification") | .volume' 2>/dev/null
+end
+
+function __bt_volume_notification_set --argument-names value
+    termux-volume notification $value >/dev/null 2>&1
+end
+
+function __bt_volume_notification_target --argument-names media_value
+    set --local value (math "round($media_value * 0.75)")
+    if test $value -gt 15
+        set value 15
+    end
+    echo $value
+end
+
+function __bt_volume_audio_field --argument-names field stream_name
     command -sq dumpsys
     or return 1
 
-    dumpsys audio 2>/dev/null | awk -v field="$field" '
-        /^- STREAM_MUSIC:/ {
+    set --local stream MUSIC
+    if test -n "$stream_name"
+        set stream (string upper -- $stream_name)
+    end
+
+    set --local dumpsys_command dumpsys
+    if test "$stream" = NOTIFICATION
+        set dumpsys_command env BT_VOLUME_READ_NOTIFICATION=1 dumpsys
+    end
+
+    $dumpsys_command audio 2>/dev/null | awk -v field="$field" -v stream="$stream" '
+        BEGIN {
+            target = "^- STREAM_" stream "[ :(]"
+            end_target = "^- STREAM_"
+            if (stream == "NOTIFICATION") {
+                target = "^- VOLUME GROUP AUDIO_STREAM_NOTIFICATION:"
+                end_target = "^- VOLUME GROUP"
+            }
+        }
+        $0 ~ target {
             in_stream = 1
             next
         }
-        in_stream && /^- STREAM_/ {
+        in_stream && $0 ~ end_target {
             exit
         }
         in_stream {
@@ -143,8 +177,8 @@ function __bt_volume_audio_field --argument-names field
     '
 end
 
-function __bt_volume_device_volume --argument-names device
-    set --local current (__bt_volume_audio_field Current)
+function __bt_volume_device_volume --argument-names device stream_name
+    set --local current (__bt_volume_audio_field Current $stream_name)
     test -n "$current"
     or return 1
 
@@ -257,6 +291,7 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
     set --local default_volume 12
     set --local quiet_volume 5
     set --local max_volume 30
+    set --local default_notification_volume 3
 
     set --local command $argv[1]
     set --erase argv[1]
@@ -325,6 +360,25 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
 
                     __bt_volume_write $state_file speaker $speaker
                     or return 1
+
+                    set --local notification_speaker (__bt_volume_device_volume speaker notification)
+                    if not __bt_volume_is_integer "$notification_speaker"
+                        if test "$route" = bluetooth
+                            set notification_speaker (__bt_volume_read $state_file notification_speaker)
+                            if not __bt_volume_is_integer "$notification_speaker"
+                                set notification_speaker $default_notification_volume
+                            end
+                        else
+                            set notification_speaker (__bt_volume_notification_volume)
+                        end
+                    end
+                    if not __bt_volume_is_integer "$notification_speaker"
+                        echo "bt.volume: could not read the speaker notification volume" >&2
+                        return 1
+                    end
+
+                    __bt_volume_write $state_file notification_speaker $notification_speaker
+                    or return 1
                 end
 
                 # Mark the transition before touching volume so an interrupted
@@ -375,6 +429,13 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                             echo "bt.volume: could not mute the media volume" >&2
                             return 1
                         end
+                    end
+
+                    set --local notification_value (__bt_volume_notification_target $value)
+                    __bt_volume_notification_set $notification_value
+                    or begin
+                        echo "bt.volume: could not set the notification volume" >&2
+                        return 1
                     end
             end
 
@@ -431,6 +492,21 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                 return 1
             end
 
+            set --local notification_value (__bt_volume_read $state_file notification_speaker)
+            if not __bt_volume_is_integer "$notification_value"
+                set notification_value (__bt_volume_notification_volume)
+            end
+            if not __bt_volume_is_integer "$notification_value"
+                echo "bt.volume: could not read the speaker notification volume" >&2
+                return 1
+            end
+
+            __bt_volume_notification_set $notification_value
+            or begin
+                echo "bt.volume: could not restore the speaker notification volume" >&2
+                return 1
+            end
+
             __bt_volume_write $state_file connected '' string
             or return 1
             __bt_volume_write $state_file phase '' string
@@ -447,12 +523,20 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                 echo "bt.volume: could not set the morning volume" >&2
                 return 1
             end
+            if test -n "$connected"; and test "$phase" != connecting
+                set --local notification_value (__bt_volume_notification_target $value)
+                __bt_volume_notification_set $notification_value
+                or begin
+                    echo "bt.volume: could not set the morning notification volume" >&2
+                    return 1
+                end
+            end
             echo $value
         case speaker
             __bt_volume_speaker_value $quiet_volume $default_volume
         case list
             if test -f $state_file
-                jq --sort-keys 'del(.speaker, .connected, .phase)' $state_file
+                jq --sort-keys 'del(.speaker, .notification_speaker, .connected, .phase)' $state_file
             else
                 echo '{}'
             end
