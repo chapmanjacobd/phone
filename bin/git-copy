@@ -749,6 +749,24 @@ class Copy:
                 if isinstance(paths, list):
                     refused = [path for path in paths if isinstance(path, str)]
 
+        if self.opts.dry_run:
+            if omitted:
+                self.omitted = True
+            if self.no_state_writes:
+                for sha, dest in commits.items():
+                    self.applied_dest[sha] = dest
+            elif progress_sig == self.state_sig:
+                for path, value, interactive, _order in decisions:
+                    self.new_decision[path] = value
+                    if interactive:
+                        self.decision_interactive.add(path)
+                        self.decision_order.append(path)
+                self.new_source.update(sources)
+                for sha, dest in commits.items():
+                    self.applied_dest[sha] = dest
+            self.refused.update(refused)
+            return
+
         try:
             with self.state.write() as conn:
                 if progress_sig is not None:

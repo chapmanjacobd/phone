@@ -1892,15 +1892,30 @@ new_dst legacy-progress-dst
 progress_dir=$(git -C "$root/legacy-progress-dst" rev-parse --absolute-git-dir)/git-copy
 mkdir -p "$progress_dir"
 legacy_dst_head=$(git -C "$root/legacy-progress-dst" rev-parse HEAD)
+printf 'legacy fill\n' >"$src/legacy-fill"
+git -C "$src" add legacy-fill
+git -C "$src" commit -qm 'add legacy-fill'
+legacy_fill_commit=$(git -C "$src" rev-parse HEAD)
 printf 'sig\tbogus\ncommit\t%s\t%s\nomitted\t1\n' \
-    "$legacy_refused_commit" "$legacy_dst_head" >"$progress_dir/progress"
-check_status 0 git copy -n $ask_all "$legacy_refused_commit" \
-    "$root/legacy-progress-dst"
+    "$legacy_fill_commit" "$legacy_dst_head" >"$progress_dir/progress"
+# A dry run reads legacy progress without migrating or deleting it.
+check_status 0 git copy -n --fill=state --fill-path=legacy-fill \
+    "$legacy_fill_commit" "$root/legacy-progress-dst"
+[ -f "$progress_dir/progress" ] ||
+    fail 'dry run migrated legacy progress'
+[ ! -e "$progress_dir/state.sqlite" ] ||
+    fail 'dry run created state.sqlite from legacy progress'
+if ! out=$(git copy --fill=state --fill-path=legacy-fill \
+    "$legacy_fill_commit" "$root/legacy-progress-dst" 2>&1); then
+    fail "legacy-progress migration failed: $out"
+fi
+[ "$(cat "$root/legacy-progress-dst/legacy-fill")" = 'legacy fill' ] ||
+    fail 'legacy-progress migration lost the filled path'
 [ ! -e "$progress_dir/progress" ] ||
     fail 'legacy progress was not removed after migration'
 [ "$(sqlite3 -init /dev/null -batch -noheader -list "$progress_dir/state.sqlite" \
     "SELECT sha || ' ' || dest FROM commits")" = \
-    "$legacy_refused_commit $legacy_dst_head" ] ||
+    "$legacy_fill_commit $legacy_dst_head" ] ||
     fail 'legacy progress commit was not imported into state.sqlite'
 [ "$(sqlite3 -init /dev/null -batch -noheader -list "$progress_dir/state.sqlite" \
     "SELECT value FROM meta WHERE key = 'omitted'")" = 1 ] ||
