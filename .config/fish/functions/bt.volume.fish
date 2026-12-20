@@ -209,32 +209,6 @@ function __bt_volume_wait_for_route --argument-names target
     return 1
 end
 
-function __bt_volume_settle_attempts
-    if set -q BT_VOLUME_SETTLE_ATTEMPTS
-        echo $BT_VOLUME_SETTLE_ATTEMPTS
-    else
-        echo 20
-    end
-end
-
-function __bt_volume_settle --argument-names target
-    set --local interval (__bt_volume_poll_interval)
-    set --local attempts (__bt_volume_settle_attempts)
-    for attempt in (seq $attempts)
-        sleep $interval
-        if test (__bt_volume_audio_route) = bluetooth
-            set --local current (__bt_volume_media_volume)
-            if __bt_volume_is_integer "$current"; and test "$current" != "$target"
-                __bt_volume_media_set $target
-                or begin
-                    echo "bt.volume: could not restore the media volume" >&2
-                    return 1
-                end
-            end
-        end
-    end
-end
-
 function __bt_volume_poll_interval
     if set -q BT_VOLUME_POLL_INTERVAL
         echo $BT_VOLUME_POLL_INTERVAL
@@ -368,8 +342,6 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                         echo "bt.volume: could not restore the media volume" >&2
                         return 1
                     end
-                    __bt_volume_settle $value
-                    or return 1
                 case local
                     __bt_volume_media_set 0
                     or begin
@@ -383,8 +355,6 @@ function bt.volume --description 'Remember and restore media volume per Bluetoot
                         echo "bt.volume: could not restore the media volume" >&2
                         return 1
                     end
-                    __bt_volume_settle $value
-                    or return 1
                 case '*'
                     if test $value -gt 0
                         __bt_volume_media_set 0

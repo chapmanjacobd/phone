@@ -121,7 +121,6 @@ def _run(
     *arguments: str,
     hour: str = "12",
     minute: str = "00",
-    settle: str = "0",
 ) -> subprocess.CompletedProcess[str]:
     """Run ``bt.volume`` with an isolated state directory."""
     assert _FISH is not None
@@ -132,7 +131,6 @@ def _run(
         "BT_VOLUME_MINUTE": minute,
         "BT_VOLUME_POLL_ATTEMPTS": "3",
         "BT_VOLUME_POLL_INTERVAL": "0",
-        "BT_VOLUME_SETTLE_ATTEMPTS": settle,
         "FAKE_TERMUX_VOLUME_LOG": str(tmp_path / "volume.log"),
         "FAKE_TERMUX_VOLUME_READS": str(tmp_path / "volume-reads"),
         "FAKE_DUMPSYS_STATES": str(tmp_path / "dumpsys-states"),
@@ -457,7 +455,7 @@ def test_connect_applies_the_level_without_muting_when_route_is_already_bluetoot
     _install_fake_volume(tmp_path, ["26", "26"])
     _install_fake_dumpsys(tmp_path, ["bluetooth"])
 
-    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="2")
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
 
     assert result.returncode == 0
     assert _volume_log(tmp_path) == ["music 26"]
@@ -466,17 +464,17 @@ def test_connect_applies_the_level_without_muting_when_route_is_already_bluetoot
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
-def test_connect_reapplies_the_level_after_a_delayed_bluetooth_volume_report(
+def test_connect_does_not_reapply_the_level_after_the_initial_set(
     tmp_path: Path,
 ) -> None:
     _run(tmp_path, "set", "AA:BB:CC:DD:EE:FF", "26")
     _install_fake_volume(tmp_path, ["17", "26", "26"])
     _install_fake_dumpsys(tmp_path, ["bluetooth"])
 
-    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="3")
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
 
     assert result.returncode == 0
-    assert _volume_log(tmp_path) == ["music 26", "music 26"]
+    assert _volume_log(tmp_path) == ["music 26"]
 
 
 @pytest.mark.skipif(_FISH is None, reason="fish is not installed")
@@ -489,10 +487,10 @@ def test_connect_waits_for_the_bluetooth_route_before_restoring_volume(
         tmp_path, ["local", "local", "local", "local", "local", "local", "bluetooth"]
     )
 
-    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="2")
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
 
     assert result.returncode == 0
-    assert _volume_log(tmp_path) == ["music 0", "music 26", "music 26"]
+    assert _volume_log(tmp_path) == ["music 0", "music 26"]
     state = json.loads((tmp_path / "tasker" / "bt-volume.json").read_text())
     assert state["speaker"] == 18
 
@@ -561,10 +559,10 @@ def test_connect_falls_back_to_termux_audio_info_when_dumpsys_is_missing(
     _install_fake_volume(tmp_path, ["17", "26", "26"])
     _install_fake_audio_info(tmp_path, ["bluetooth"])
 
-    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="3")
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
 
     assert result.returncode == 0
-    assert _volume_log(tmp_path) == ["music 26", "music 26"]
+    assert _volume_log(tmp_path) == ["music 26"]
     state_data = json.loads(state.read_text())
     assert state_data["speaker"] == 15
 
@@ -577,7 +575,7 @@ def test_connect_uses_audio_info_to_wait_for_the_bluetooth_route(
     _install_fake_volume(tmp_path, ["18", "26", "26"])
     _install_fake_audio_info(tmp_path, ["local", "local", "local", "bluetooth"])
 
-    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF", settle="2")
+    result = _run(tmp_path, "connect", "AA:BB:CC:DD:EE:FF")
 
     assert result.returncode == 0
     assert _volume_log(tmp_path) == ["music 0", "music 26"]

@@ -514,10 +514,9 @@ volume to zero and polls `dumpsys audio` until the active output is a Bluetooth
 device, then applies the remembered level. A remembered level of 0 is applied
 again after the route switches as well.
 
-After applying the level on connect, the helper watches through a settle window.
-Some Bluetooth devices report their own absolute volume several seconds after
-the route changes; if that report changes the media level, the helper reapplies
-the remembered level instead of leaving the louder headset value in place.
+After the Bluetooth route is ready, the helper applies the remembered level once.
+It does not keep correcting the level afterward, so the user can change the
+volume normally without the connection profile fighting that adjustment.
 
 On disconnect the helper saves the headset's current level only while
 `STREAM_MUSIC` is still routed to Bluetooth and the transition is not
@@ -527,12 +526,12 @@ already switched, the helper keeps the stored headset level instead of saving
 the speaker reading as the headset's level. A disconnect for a device the
 helper is not managing is a no-op.
 
-Polls run every half second for up to 20 attempts, followed by the settle window
-on connect. A repeated connect event for the device already marked `connected`
+Polls run every half second for up to 20 attempts. A repeated connect event for
+the device already marked `connected`
 does not overwrite the saved speaker level. `BT_VOLUME_POLL_INTERVAL`,
-`BT_VOLUME_POLL_ATTEMPTS`, and `BT_VOLUME_SETTLE_ATTEMPTS` override the timing
-for debugging. If `dumpsys` is unavailable or has no `STREAM_MUSIC` section, the
-helper uses `termux-audio-info` (`BLUETOOTH_A2DP_IS_ON`) to classify the route.
+and `BT_VOLUME_POLL_ATTEMPTS` override the timing for debugging. If `dumpsys`
+is unavailable or has no `STREAM_MUSIC` section, the helper uses
+`termux-audio-info` (`BLUETOOTH_A2DP_IS_ON`) to classify the route.
 That fallback covers A2DP only and cannot read the per-device speaker level, so
 when the route is already Bluetooth on first connect it keeps the stored speaker
 level, or the default speaker level, instead of saving the headset volume as the
@@ -546,10 +545,11 @@ comes back after the cap ends.
 
 Google Maps navigation guidance uses `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`,
 which Android maps to the same `STREAM_MUSIC` volume group as music, so
-`termux-volume` cannot set the voice separately. Keep guidance quieter than
-music by setting Google Maps → Settings → Navigation → Guidance volume to
-`Softer`; the helper's settle window then keeps a Bluetooth connection from
-replacing the remembered media level with the headset's louder volume report.
+`termux-volume` cannot set a fixed or music-relative voice level separately.
+Keep guidance quieter than music by setting Google Maps → Settings →
+Navigation → Guidance volume to `Softer`. The Bluetooth helper no longer
+changes the level after the initial connection restore, so it will not make
+that setting louder later.
 
 Seed or inspect a device without waiting for a connection:
 
