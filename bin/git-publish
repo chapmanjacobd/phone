@@ -27,6 +27,10 @@ Keys:
     p       publish approved changes in one commit
     ]       next file             [  previous
     ?       show the keys         q  quit
+
+Never-approved files are reviewed before updates to already-approved files:
+y / a and resume go to the next unapproved file that is new, and only then to
+files whose approved version is stale. ] and [ still move in path order.
 """
 
 from __future__ import annotations
@@ -906,16 +910,24 @@ class Reviewer:
             + "\n > "
         )
 
-    def next_pending_index(self):
-        """Move to the next unapproved or stale file, wrapping, or return False."""
+    def pending_index(self, after):
+        """Return the unapproved file index after *after*, wrapping, or None.
+
+        Never-approved paths win over updates to approved paths, even if an
+        update comes first in path order.
+        """
         total = len(self.files)
+        update = None
         for offset in range(1, total + 1):
-            candidate = (self.index + offset) % total
+            candidate = (after + offset) % total
             entry = self.files[candidate]
-            if entry.oid is not None and not self.is_approved(entry):
-                self.index = candidate
-                return True
-        return False
+            if entry.oid is None or self.is_approved(entry):
+                continue
+            if entry.path not in self.approved:
+                return candidate
+            if update is None:
+                update = candidate
+        return update
 
     def approve_current(self):
         """Approve the displayed file's HEAD content and advance to pending work."""
@@ -930,8 +942,11 @@ class Reviewer:
                 approve_file(self.root, entry, self.head)
             self.approved[entry.path] = (entry.oid, entry.mode)
             self.notice(f"approved: {entry.path}")
-        if not self.next_pending_index():
+        index = self.pending_index(self.index)
+        if index is None:
             self.notice("all files are approved; press p to publish or q to quit")
+        else:
+            self.index = index
         return True
 
     def unapprove_current(self):
@@ -1021,19 +1036,12 @@ class Reviewer:
         return 0
 
     def run(self):
-        """Resume at the first unapproved file and review."""
+        """Resume at the first unapproved file, preferring new paths."""
         if not self.files:
             print("No files in HEAD to publish.")
             return 0
-        pending = [
-            index
-            for index, entry in enumerate(self.files)
-            if entry.oid is not None and not self.is_approved(entry)
-        ]
-        if pending:
-            self.index = pending[0]
-        else:
-            self.index = 0
+        first = self.pending_index(-1)
+        self.index = first if first is not None else 0
         if self.approved:
             self.notice(
                 f"resumed with {self.approved_head_count()} of "

@@ -168,6 +168,41 @@ def test_review_resumes_at_the_first_unapproved_file(
     assert "ALPHA" not in out
 
 
+def test_review_resumes_at_new_files_before_stale_approvals(
+    gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A never-approved file is shown before an approved file that changed."""
+    git_repo.commit_file("a.py", "ALPHA\n", "a")
+    assert review(gp, monkeypatch, "y\nq\n") == 0
+    git_repo.commit_file("a.py", "ALPHA TWO\n", "update a")
+    git_repo.commit_file("b.py", "BETA\n", "b")
+    capsys.readouterr()
+
+    assert review(gp, monkeypatch, "q\n") == 0
+
+    out = capsys.readouterr().out
+    assert "BETA" in out
+    assert "ALPHA TWO" not in out
+
+
+def test_approve_advances_to_new_files_before_stale_approvals(
+    gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Approving a new file moves on to the next new file, not a stale one."""
+    git_repo.commit_file("a.py", "ALPHA\n", "a")
+    assert review(gp, monkeypatch, "y\nq\n") == 0
+    git_repo.commit_file("a.py", "ALPHA TWO\n", "update a")
+    git_repo.commit_file("b.py", "BETA\n", "b")
+    git_repo.commit_file("c.py", "GAMMA\n", "c")
+    capsys.readouterr()
+
+    assert review(gp, monkeypatch, "y\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "GAMMA" in out
+    assert "ALPHA TWO" not in out
+
+
 def test_stale_approval_shows_diff_from_approved_version(
     gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
