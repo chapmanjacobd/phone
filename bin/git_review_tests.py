@@ -12,7 +12,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -998,9 +997,7 @@ def test_legacy_json_approvals_are_migrated(
     assert not legacy.exists()
 
 
-def test_approvals_are_stored_in_sqlite(
-    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_approvals_are_stored_in_sqlite(gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Saved approvals use a SQLite state file, not JSON."""
     pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
@@ -1010,9 +1007,7 @@ def test_approvals_are_stored_in_sqlite(
     path = gr.approvals_path(git_repo.path)
     assert path.read_bytes().startswith(b"SQLite format 3\0")
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT sha FROM approved").fetchall() == [
-            (git_repo.rev_parse(),)
-        ]
+        assert conn.execute("SELECT sha FROM approved").fetchall() == [(git_repo.rev_parse(),)]
 
 
 def test_q_keeps_approvals_and_the_next_review_resumes_past_them(

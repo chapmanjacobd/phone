@@ -68,9 +68,7 @@ def command_text(result: subprocess.CompletedProcess[bytes]) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
 
-    common_result = run_capture(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
-    )
+    common_result = run_capture(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
     if common_result.returncode != 0 or not common_result.stdout.strip():
         print(f"{NAME}: not inside a git repository", file=sys.stderr)
         return 1
@@ -86,9 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         return top_result.returncode
     top = command_text(top_result)
 
-    git_dir_result = run_capture(
-        ["git", "rev-parse", "--path-format=absolute", "--git-dir"]
-    )
+    git_dir_result = run_capture(["git", "rev-parse", "--path-format=absolute", "--git-dir"])
     if git_dir_result.returncode != 0:
         write_stderr(git_dir_result.stderr)
         return git_dir_result.returncode
@@ -180,8 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     else:
         payload = b"".join(
-            os.fsencode(branch) + b"\t" + os.fsencode(path) + b"\n"
-            for branch, path in zip(branches, paths)
+            os.fsencode(branch) + b"\t" + os.fsencode(path) + b"\n" for branch, path in zip(branches, paths)
         )
         try:
             selection_result = subprocess.run(

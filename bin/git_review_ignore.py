@@ -145,8 +145,6 @@ def is_ignored(path: str, patterns: Sequence[str]) -> bool:
         pattern = (raw_pattern[1:] if negated else raw_pattern).lower()
         if not pattern:
             continue
-        if fnmatch.fnmatchcase(lowered, pattern) or fnmatch.fnmatchcase(
-            basename, pattern
-        ):
+        if fnmatch.fnmatchcase(lowered, pattern) or fnmatch.fnmatchcase(basename, pattern):
             ignored = not negated
     return ignored

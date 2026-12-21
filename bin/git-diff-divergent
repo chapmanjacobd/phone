@@ -55,10 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             if ahead_raw == 0 and behind_raw == 0:
                 print("Nothing divergent.")
             else:
-                print(
-                    "No unique commits; the sides differ only by "
-                    "patch-equivalent commits."
-                )
+                print("No unique commits; the sides differ only by " "patch-equivalent commits.")
             return 0
 
         def show_side(label: str, count: int, side: str, extra: list[str]) -> int:

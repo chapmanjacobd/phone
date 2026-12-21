@@ -82,9 +82,7 @@ def test_history_searches_each_reachable_commit(branches_repo: GitRepo) -> None:
     assert "refs/heads/main 1" in count.stdout
 
 
-def test_requires_pattern_and_repository(
-    git_repo: GitRepo, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def test_requires_pattern_and_repository(git_repo: GitRepo, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Missing patterns and non-repositories are usage errors."""
     missing = run(git_repo)
     outside_dir = tmp_path_factory.mktemp("outside")

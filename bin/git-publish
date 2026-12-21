@@ -219,11 +219,6 @@ class Style:
     def __init__(self, enabled):
         self.enabled = enabled
 
-    def __call__(self, code, text):
-        if not self.enabled:
-            return text
-        return f"\033[{code}m{text}\033[0m"
-
     def dim(self, text):
         return self("2", text)
 
@@ -235,6 +230,11 @@ class Style:
 
     def warn(self, text):
         return self("33", text)
+
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
 
 
 def terminal_width():
@@ -341,15 +341,9 @@ def load_review_state(root):
             if conn is None:
                 return {}, {}
             approved = {
-                path: (blob, mode)
-                for path, blob, mode in conn.execute(
-                    "SELECT path, blob_sha, mode FROM approved"
-                )
+                path: (blob, mode) for path, blob, mode in conn.execute("SELECT path, blob_sha, mode FROM approved")
             }
-            published = {
-                path: blob
-                for path, blob in conn.execute("SELECT path, public_blob FROM published")
-            }
+            published = {path: blob for path, blob in conn.execute("SELECT path, public_blob FROM published")}
             return approved, published
     except (OSError, sqlite3.Error) as exc:
         print(f"{PROG}: ignoring publish state: {exc}", file=sys.stderr)
@@ -368,8 +362,7 @@ def approve_file(root, entry, head):
             (entry.path, entry.oid, entry.mode, head, now_iso()),
         )
         conn.execute(
-            "INSERT INTO events (timestamp, action, path, blob_sha) "
-            "VALUES (?, 'approve', ?, ?)",
+            "INSERT INTO events (timestamp, action, path, blob_sha) " "VALUES (?, 'approve', ?, ?)",
             (now_iso(), entry.path, entry.oid),
         )
 
@@ -462,9 +455,7 @@ def synthetic_commit(root, entry, base, baseline_oid=None):
             env=synthetic_env(),
         )
         if result.returncode != 0:
-            raise PublishError(
-                result.stderr.strip() or "could not create review baseline"
-            )
+            raise PublishError(result.stderr.strip() or "could not create review baseline")
         parent = result.stdout.strip()
     result = git(
         root,
@@ -494,10 +485,7 @@ def read_remotes(conn):
 def choose_remote(remotes, name=None, branch=None):
     """Pick the requested or default public remote."""
     if not remotes:
-        raise PublishError(
-            "no public remote configured; add one with "
-            "'git publish remote add origin <url>'"
-        )
+        raise PublishError("no public remote configured; add one with " "'git publish remote add origin <url>'")
     if name:
         for remote in remotes:
             if remote.name == name:
@@ -528,9 +516,7 @@ def ensure_public_repo(root, branch):
         path.parent.mkdir(parents=True, exist_ok=True)
         result = git(root, ["init", "-q", "--bare", str(path)])
         if result.returncode != 0:
-            raise PublishError(
-                result.stderr.strip() or f"could not create public repo {path}"
-            )
+            raise PublishError(result.stderr.strip() or f"could not create public repo {path}")
     result = git(root, ["--git-dir", str(path), "rev-parse", "--is-bare-repository"])
     if result.returncode != 0 or result.stdout.strip() != "true":
         raise PublishError(f"public repo is not a bare repository: {path}")
@@ -549,11 +535,7 @@ def ensure_public_repo(root, branch):
 def pending_changes(approved, published):
     """Return paths whose approved content differs from the published content."""
     paths = set(approved) | set(published)
-    return sorted(
-        path
-        for path in paths
-        if approved.get(path, (None, None))[0] != published.get(path)
-    )
+    return sorted(path for path in paths if approved.get(path, (None, None))[0] != published.get(path))
 
 
 def fetch_remote_tip(root, public, remote, branch):
@@ -570,9 +552,7 @@ def fetch_remote_tip(root, public, remote, branch):
         ],
     )
     if result.returncode != 0:
-        raise PublishError(
-            f"cannot reach public remote {remote.name}: {result.stderr.strip()}"
-        )
+        raise PublishError(f"cannot reach public remote {remote.name}: {result.stderr.strip()}")
     if not result.stdout.strip():
         return None
     sha = result.stdout.split()[0]
@@ -589,9 +569,7 @@ def fetch_remote_tip(root, public, remote, branch):
         ],
     )
     if result.returncode != 0:
-        raise PublishError(
-            f"could not fetch {remote.name}/{branch}: {result.stderr.strip()}"
-        )
+        raise PublishError(f"could not fetch {remote.name}/{branch}: {result.stderr.strip()}")
     result = git(
         root,
         ["--git-dir", str(public), "cat-file", "-e", f"{sha}^{{commit}}"],
@@ -665,12 +643,8 @@ def update_published(root, approved, commit, record_event=True):
         conn.execute("DELETE FROM published")
         timestamp = now_iso()
         conn.executemany(
-            "INSERT INTO published (path, public_blob, public_commit, published_at) "
-            "VALUES (?, ?, ?, ?)",
-            [
-                (path, blob, commit, timestamp)
-                for path, (blob, _mode) in sorted(approved.items())
-            ],
+            "INSERT INTO published (path, public_blob, public_commit, published_at) " "VALUES (?, ?, ?, ?)",
+            [(path, blob, commit, timestamp) for path, (blob, _mode) in sorted(approved.items())],
         )
         conn.execute(
             "INSERT INTO meta (key, value) VALUES ('last_published_commit', ?) "
@@ -679,8 +653,7 @@ def update_published(root, approved, commit, record_event=True):
         )
         if record_event:
             conn.execute(
-                "INSERT INTO events (timestamp, action, public_commit) "
-                "VALUES (?, 'publish', ?)",
+                "INSERT INTO events (timestamp, action, public_commit) " "VALUES (?, 'publish', ?)",
                 (timestamp, commit),
             )
 
@@ -691,22 +664,12 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
     try:
         with store.read() as conn:
             if conn is None:
-                raise PublishError(
-                    "no publish state; approve files with 'git publish' first"
-                )
+                raise PublishError("no publish state; approve files with 'git publish' first")
             remotes = read_remotes(conn)
             approved = {
-                path: (blob, mode)
-                for path, blob, mode in conn.execute(
-                    "SELECT path, blob_sha, mode FROM approved"
-                )
+                path: (blob, mode) for path, blob, mode in conn.execute("SELECT path, blob_sha, mode FROM approved")
             }
-            published = {
-                path: blob
-                for path, blob in conn.execute(
-                    "SELECT path, public_blob FROM published"
-                )
-            }
+            published = {path: blob for path, blob in conn.execute("SELECT path, public_blob FROM published")}
     except (OSError, sqlite3.Error) as exc:
         raise PublishError(f"could not read publish state: {exc}") from exc
 
@@ -716,10 +679,7 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
         if not changes:
             print("nothing to publish")
             return 0
-        print(
-            f"would publish {len(changes)} file(s) to "
-            f"{remote.name}/{remote.branch} from {remote.url}"
-        )
+        print(f"would publish {len(changes)} file(s) to " f"{remote.name}/{remote.branch} from {remote.url}")
         for path in changes:
             print(f"  {path}")
         return 0
@@ -754,9 +714,7 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
 
     argv = ["git", "--git-dir", str(public), "push"]
     if remote_tip:
-        argv.append(
-            f"--force-with-lease=refs/heads/{remote.branch}:{remote_tip}"
-        )
+        argv.append(f"--force-with-lease=refs/heads/{remote.branch}:{remote_tip}")
     argv.extend([remote.url, f"{commit}:refs/heads/{remote.branch}"])
     result = subprocess.run(
         argv,
@@ -768,14 +726,11 @@ def publish_push(root, remote_name=None, branch=None, dry_run=False):
     )
     if result.returncode != 0:
         raise PublishError(
-            f"push to {remote.name}/{remote.branch} failed: "
-            f"{result.stderr.strip() or result.stdout.strip()}"
+            f"push to {remote.name}/{remote.branch} failed: " f"{result.stderr.strip() or result.stdout.strip()}"
         )
 
     update_published(root, approved, commit)
-    print(
-        f"published {len(changes)} file(s) to {remote.name}/{remote.branch}"
-    )
+    print(f"published {len(changes)} file(s) to {remote.name}/{remote.branch}")
     return 0
 
 
@@ -835,9 +790,7 @@ class Reviewer:
 
     def pending_paths(self):
         """Return paths whose approved state differs from the published state."""
-        approved = {
-            path: (blob, mode) for path, (blob, mode) in self.approved.items()
-        }
+        approved = {path: (blob, mode) for path, (blob, mode) in self.approved.items()}
         return pending_changes(approved, self.published)
 
     def notice(self, text):
@@ -872,18 +825,13 @@ class Reviewer:
         if key not in self._commits:
             if self._base is None:
                 self._base = synthetic_base_commit(self.root)
-            self._commits[key] = synthetic_commit(
-                self.root, entry, self._base, baseline
-            )
+            self._commits[key] = synthetic_commit(self.root, entry, self._base, baseline)
         return self._commits[key]
 
     def draw(self):
         entry = self.files[self.index]
         print(self.style.dim("─" * terminal_width()))
-        print(
-            f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  "
-            f"{entry.path}"
-        )
+        print(f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  " f"{entry.path}")
         print("  ·  ".join(self.status_parts(entry)))
         if entry.oid is None:
             print(self.style.dim("approved path is not in HEAD; press u to remove it"))
@@ -903,10 +851,7 @@ class Reviewer:
     def prompt(self):
         return (
             "\n"
-            + self.style.dim(
-                " [y]/[a] approve   [u] unapprove   [p] publish"
-                "   [ ] file   [?] help   [q]uit"
-            )
+            + self.style.dim(" [y]/[a] approve   [u] unapprove   [p] publish" "   [ ] file   [?] help   [q]uit")
             + "\n > "
         )
 
@@ -958,10 +903,7 @@ class Reviewer:
         if not self.dry_run:
             unapprove_file(self.root, entry.path)
         self.approved.pop(entry.path, None)
-        self.notice(
-            f"unapproved: {entry.path} (private copy unchanged; "
-            "removed from public on next publish)"
-        )
+        self.notice(f"unapproved: {entry.path} (private copy unchanged; " "removed from public on next publish)")
         return True
 
     def publish(self):
@@ -1043,10 +985,7 @@ class Reviewer:
         first = self.pending_index(-1)
         self.index = first if first is not None else 0
         if self.approved:
-            self.notice(
-                f"resumed with {self.approved_head_count()} of "
-                f"{len(self.files)} file(s) approved"
-            )
+            self.notice(f"resumed with {self.approved_head_count()} of " f"{len(self.files)} file(s) approved")
         return self.loop()
 
 
@@ -1059,15 +998,12 @@ def init_main(root, url, branch, name):
     ensure_state(root)
     if url:
         with state_store(root).write() as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM remotes WHERE name = ?", (name,)
-            ).fetchone()
+            exists = conn.execute("SELECT 1 FROM remotes WHERE name = ?", (name,)).fetchone()
             if exists:
                 raise PublishError(f"public remote already exists: {name}")
             conn.execute("UPDATE remotes SET is_default = 0")
             conn.execute(
-                "INSERT INTO remotes (name, url, branch, is_default) "
-                "VALUES (?, ?, ?, 1)",
+                "INSERT INTO remotes (name, url, branch, is_default) " "VALUES (?, ?, ?, 1)",
                 (name, url, branch),
             )
     print(f"initialized public repo: {public_repo_path(root)}")
@@ -1102,38 +1038,28 @@ def remote_list_main(root):
         return 0
     for remote in remotes:
         marker = "  (default)" if remote.is_default else ""
-        print(
-            f"{remote.name}  {remote.url}  branch={remote.branch}{marker}"
-        )
+        print(f"{remote.name}  {remote.url}  branch={remote.branch}{marker}")
     return 0
 
 
 def remote_update_main(root, action, name, value=None):
     """Update or remove one public remote."""
     with state_store(root).read() as conn:
-        if conn is None or conn.execute(
-            "SELECT 1 FROM remotes WHERE name = ?", (name,)
-        ).fetchone() is None:
+        if conn is None or conn.execute("SELECT 1 FROM remotes WHERE name = ?", (name,)).fetchone() is None:
             raise PublishError(f"unknown public remote: {name}")
     with state_store(root).write() as conn:
         if action == "set-url":
             conn.execute("UPDATE remotes SET url = ? WHERE name = ?", (value, name))
         elif action == "set-branch":
-            conn.execute(
-                "UPDATE remotes SET branch = ? WHERE name = ?", (value, name)
-            )
+            conn.execute("UPDATE remotes SET branch = ? WHERE name = ?", (value, name))
         elif action == "default":
             conn.execute("UPDATE remotes SET is_default = 0")
             conn.execute("UPDATE remotes SET is_default = 1 WHERE name = ?", (name,))
         elif action == "remove":
-            was_default = conn.execute(
-                "SELECT is_default FROM remotes WHERE name = ?", (name,)
-            ).fetchone()[0]
+            was_default = conn.execute("SELECT is_default FROM remotes WHERE name = ?", (name,)).fetchone()[0]
             conn.execute("DELETE FROM remotes WHERE name = ?", (name,))
             if was_default:
-                remaining = conn.execute(
-                    "SELECT name FROM remotes ORDER BY name LIMIT 1"
-                ).fetchone()
+                remaining = conn.execute("SELECT name FROM remotes ORDER BY name LIMIT 1").fetchone()
                 if remaining:
                     conn.execute(
                         "UPDATE remotes SET is_default = 1 WHERE name = ?",
@@ -1152,26 +1078,16 @@ def status_main(root):
             print("no publish state")
             return 0
         remotes = read_remotes(conn)
-        approved = {
-            path: blob
-            for path, blob in conn.execute("SELECT path, blob_sha FROM approved")
-        }
-        published = {
-            path: blob
-            for path, blob in conn.execute("SELECT path, public_blob FROM published")
-        }
-        last = conn.execute(
-            "SELECT value FROM meta WHERE key = 'last_published_commit'"
-        ).fetchone()
+        approved = {path: blob for path, blob in conn.execute("SELECT path, blob_sha FROM approved")}
+        published = {path: blob for path, blob in conn.execute("SELECT path, public_blob FROM published")}
+        last = conn.execute("SELECT value FROM meta WHERE key = 'last_published_commit'").fetchone()
     print("remotes:")
     if not remotes:
         print("  (none)")
     for remote in remotes:
         marker = " (default)" if remote.is_default else ""
         print(f"  {remote.name}  {remote.url}  branch={remote.branch}{marker}")
-    pending = pending_changes(
-        {path: (blob, None) for path, blob in approved.items()}, published
-    )
+    pending = pending_changes({path: (blob, None) for path, blob in approved.items()}, published)
     print(f"approved: {len(approved)}")
     print(f"published: {len(published)}")
     print(f"pending: {len(pending)}")
@@ -1194,8 +1110,7 @@ def doctor_main(root):
 
     public_urls = set()
     with state_store(root).read() as conn:
-        for remote in read_remotes(conn):
-            public_urls.add(remote.url.rstrip("/"))
+        public_urls.update(remote.url.rstrip("/") for remote in read_remotes(conn))
     private = git(root, ["remote", "-v"])
     if private.returncode == 0:
         for line in private.stdout.splitlines():
@@ -1204,9 +1119,7 @@ def doctor_main(root):
                 continue
             name, url = parts[0], parts[1]
             if url.rstrip("/") in public_urls:
-                issues.append(
-                    f"private remote {name} points at a public remote: {url}"
-                )
+                issues.append(f"private remote {name} points at a public remote: {url}")
 
     if issues:
         for issue in issues:
@@ -1245,9 +1158,7 @@ def review_main(argv):
     parser.add_argument("--no-color", action="store_true", help="disable colors")
     opts = parser.parse_args(argv)
     root = repo_root()
-    style = Style(
-        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-    )
+    style = Style(not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
     reviewer = Reviewer(
         root,
         style,

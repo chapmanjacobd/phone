@@ -32,9 +32,7 @@ class SqliteState:
             conn.execute(f"PRAGMA user_version = {self.version}")
             conn.commit()
         elif current != self.version:
-            raise sqlite3.DatabaseError(
-                f"unsupported state schema version {current} (expected {self.version})"
-            )
+            raise sqlite3.DatabaseError(f"unsupported state schema version {current} (expected {self.version})")
 
     @contextmanager
     def read(self) -> Generator[sqlite3.Connection | None, None, None]:

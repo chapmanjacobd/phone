@@ -490,9 +490,7 @@ def collect_commits(revs: list[str]) -> list[str]:
         else:
             parents = git("rev-list", "--parents", "-n", "1", rev)
             if len((parents.stdout or "").split()) > 2:
-                die(
-                    f"refusing merge commit '{rev}'; name a non-merge commit or a range"
-                )
+                die(f"refusing merge commit '{rev}'; name a non-merge commit or a range")
             proc = git("rev-list", "-1", rev)
             if proc.returncode != 0:
                 die(f"cannot resolve '{rev}'")
@@ -512,9 +510,7 @@ class Copy:
         self.destination = opts.destination
         self.bases = self.collect_bases()
 
-        self.git_dir = git_out(
-            "-C", self.destination, "rev-parse", "--absolute-git-dir"
-        )
+        self.git_dir = git_out("-C", self.destination, "rev-parse", "--absolute-git-dir")
         self.state_dir = os.path.join(self.git_dir, "git-copy")
         self.state_file = os.path.join(self.state_dir, git_state.STATE_FILENAME)
         self.state = git_state.SqliteState(Path(self.state_file), STATE_SCHEMA)
@@ -563,9 +559,7 @@ class Copy:
         if self.opts.history != "base":
             return []
         if self.opts.base:
-            proc = git(
-                "rev-parse", "--verify", "--quiet", f"{self.opts.base}^{{commit}}"
-            )
+            proc = git("rev-parse", "--verify", "--quiet", f"{self.opts.base}^{{commit}}")
             if proc.returncode != 0:
                 die(f"cannot resolve --base '{self.opts.base}'")
             return [(proc.stdout or "").rstrip("\n")]
@@ -694,9 +688,7 @@ class Copy:
         commits = {}
         if has_progress:
             try:
-                with open(
-                    legacy_progress, encoding="utf-8", errors="surrogateescape"
-                ) as state:
+                with open(legacy_progress, encoding="utf-8", errors="surrogateescape") as state:
                     lines = state.read().split("\n")
             except OSError:
                 lines = []
@@ -720,13 +712,16 @@ class Copy:
                             if key not in interactive_seen:
                                 interactive_seen.add(key)
                                 decisions.append(
-                                    (key, 1 if value == "1" else 0, 1, interactive_order)
+                                    (
+                                        key,
+                                        1 if value == "1" else 0,
+                                        1,
+                                        interactive_order,
+                                    )
                                 )
                                 interactive_order += 1
                         else:
-                            decisions.append(
-                                (key, 1 if value == "1" else 0, 0, None)
-                            )
+                            decisions.append((key, 1 if value == "1" else 0, 0, None))
                     elif tag == "source":
                         sources.append(key)
                     elif tag == "commit" and len(parts) >= 3:
@@ -735,15 +730,10 @@ class Copy:
         refused = []
         if has_refused:
             try:
-                with open(
-                    legacy_refused, encoding="utf-8", errors="surrogateescape"
-                ) as handle:
+                with open(legacy_refused, encoding="utf-8", errors="surrogateescape") as handle:
                     data = json.load(handle)
             except (OSError, ValueError) as exc:
-                note(
-                    f"git copy: ignoring unreadable refusal list in "
-                    f"{legacy_refused}: {exc}"
-                )
+                note(f"git copy: ignoring unreadable refusal list in " f"{legacy_refused}: {exc}")
             else:
                 paths = data.get("refused", []) if isinstance(data, dict) else data
                 if isinstance(paths, list):
@@ -782,23 +772,18 @@ class Copy:
                     )
                 for path, value, interactive, order in decisions:
                     conn.execute(
-                        "INSERT OR REPLACE INTO decisions "
-                        "(path, value, interactive, ord) VALUES (?, ?, ?, ?)",
+                        "INSERT OR REPLACE INTO decisions " "(path, value, interactive, ord) VALUES (?, ?, ?, ?)",
                         (path, value, interactive, order),
                     )
                 for path in sources:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO sources (path) VALUES (?)", (path,)
-                    )
+                    conn.execute("INSERT OR IGNORE INTO sources (path) VALUES (?)", (path,))
                 for sha, dest in commits.items():
                     conn.execute(
                         "INSERT OR REPLACE INTO commits (sha, dest) VALUES (?, ?)",
                         (sha, dest),
                     )
                 for path in refused:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO refused (path) VALUES (?)", (path,)
-                    )
+                    conn.execute("INSERT OR IGNORE INTO refused (path) VALUES (?)", (path,))
         except (OSError, sqlite3.Error) as exc:
             note(f"git copy: could not migrate legacy state: {exc}")
             return
@@ -839,12 +824,7 @@ class Copy:
     def save_state(self) -> None:
         if self.opts.dry_run or self.no_state_writes:
             return
-        if not (
-            self.new_decision
-            or self.new_source
-            or self.applied_dest
-            or self.omitted
-        ):
+        if not (self.new_decision or self.new_source or self.applied_dest or self.omitted):
             self.clear_state()
             return
         try:
@@ -852,31 +832,25 @@ class Copy:
                 conn.execute("DELETE FROM decisions")
                 conn.execute("DELETE FROM sources")
                 conn.execute("DELETE FROM commits")
-                conn.execute(
-                    "DELETE FROM meta WHERE key IN ('state_sig', 'omitted')"
-                )
+                conn.execute("DELETE FROM meta WHERE key IN ('state_sig', 'omitted')")
                 conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('state_sig', ?)",
                     (self.state_sig,),
                 )
                 if self.omitted:
-                    conn.execute(
-                        "INSERT INTO meta (key, value) VALUES ('omitted', '1')"
-                    )
+                    conn.execute("INSERT INTO meta (key, value) VALUES ('omitted', '1')")
                 for order, path in enumerate(self.decision_order):
                     if path not in self.new_decision:
                         continue
                     conn.execute(
-                        "INSERT INTO decisions "
-                        "(path, value, interactive, ord) VALUES (?, ?, 1, ?)",
+                        "INSERT INTO decisions " "(path, value, interactive, ord) VALUES (?, ?, 1, ?)",
                         (path, self.new_decision[path], order),
                     )
                 for path, value in self.new_decision.items():
                     if path in self.decision_interactive:
                         continue
                     conn.execute(
-                        "INSERT INTO decisions "
-                        "(path, value, interactive, ord) VALUES (?, ?, 0, NULL)",
+                        "INSERT INTO decisions " "(path, value, interactive, ord) VALUES (?, ?, 0, NULL)",
                         (path, value),
                     )
                 conn.executemany(
@@ -899,13 +873,8 @@ class Copy:
                 conn.execute("DELETE FROM decisions")
                 conn.execute("DELETE FROM sources")
                 conn.execute("DELETE FROM commits")
-                conn.execute(
-                    "DELETE FROM meta WHERE key IN ('state_sig', 'omitted')"
-                )
-                has_refused = (
-                    conn.execute("SELECT 1 FROM refused LIMIT 1").fetchone()
-                    is not None
-                )
+                conn.execute("DELETE FROM meta WHERE key IN ('state_sig', 'omitted')")
+                has_refused = conn.execute("SELECT 1 FROM refused LIMIT 1").fetchone() is not None
             if not has_refused:
                 self.state.remove()
         except (OSError, sqlite3.Error):
@@ -919,14 +888,9 @@ class Copy:
             with self.state.read() as conn:
                 if conn is None:
                     return
-                self.refused = {
-                    row[0] for row in conn.execute("SELECT path FROM refused")
-                }
+                self.refused = {row[0] for row in conn.execute("SELECT path FROM refused")}
         except (OSError, sqlite3.Error) as exc:
-            note(
-                f"git copy: ignoring unreadable refusal list in "
-                f"{self.state_file}: {exc}"
-            )
+            note(f"git copy: ignoring unreadable refusal list in " f"{self.state_file}: {exc}")
             return
 
     def save_refusals(self) -> None:
@@ -959,12 +923,7 @@ class Copy:
         if not self.opts.forget and not self.opts.forget_all:
             return
         if self.opts.forget_all:
-            forgotten = (
-                set(self.new_decision)
-                | set(self.decision_order)
-                | set(self.new_source)
-                | set(self.refused)
-            )
+            forgotten = set(self.new_decision) | set(self.decision_order) | set(self.new_source) | set(self.refused)
             refusals_changed = bool(self.refused)
             self.refused.clear()
         else:
@@ -988,9 +947,7 @@ class Copy:
                 self.new_source.discard(path)
                 decisions_changed = True
         if forgotten:
-            self.decision_order = [
-                path for path in self.decision_order if path not in forgotten
-            ]
+            self.decision_order = [path for path in self.decision_order if path not in forgotten]
         if refusals_changed:
             self.save_refusals()
         if decisions_changed:
@@ -1121,28 +1078,20 @@ class Copy:
         if why:
             note(why)
         elif as_of:
-            note(
-                f"It would be added as of {desc}, the base of this copy, "
-                "instead of copying its earlier history."
-            )
+            note(f"It would be added as of {desc}, the base of this copy, " "instead of copying its earlier history.")
         elif kind in ("A", "R", "C"):
             note(f"It {detail} {desc}.")
         else:
             provider = self.provider_for(sha, path)
             base = self.base_for(sha, provider) if provider else None
             if base is not None:
-                note(
-                    f"It {detail} {desc}; its history before the copy's "
-                    f"base ({short_sha(base)}) is not copied."
-                )
+                note(f"It {detail} {desc}; its history before the copy's " f"base ({short_sha(base)}) is not copied.")
             else:
                 note(f"It {detail} {desc}; the commit that adds it is copied too.")
 
         while True:
             default_yes = self.new_default_yes()
-            sys.stderr.write(
-                "Copy it? [Y/n/u/e] " if default_yes else "Copy it? [y/N/u/e] "
-            )
+            sys.stderr.write("Copy it? [Y/n/u/e] " if default_yes else "Copy it? [y/N/u/e] ")
             sys.stderr.flush()
             answer = self.read_answer()
             if answer is None:
@@ -1214,10 +1163,7 @@ class Copy:
         try:
             with open(preview, "wb") as handle:
                 handle.write(blob.stdout or b"")
-            note(
-                f"git copy: previewing {target} from {short_sha(sha)}; "
-                "edits are discarded"
-            )
+            note(f"git copy: previewing {target} from {short_sha(sha)}; " "edits are discarded")
             status = subprocess.run(
                 ["sh", "-c", editor + ' "$@"', editor, preview],
                 check=False,
@@ -1229,16 +1175,9 @@ class Copy:
 
     def dest_paths(self) -> set[str]:
         """The paths in the destination's HEAD."""
-        if (
-            git(
-                "-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD"
-            ).returncode
-            != 0
-        ):
+        if git("-C", self.destination, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
             return set()
-        out = git_out(
-            "-C", self.destination, "ls-tree", "-r", "-z", "--name-only", "HEAD"
-        )
+        out = git_out("-C", self.destination, "ls-tree", "-r", "-z", "--name-only", "HEAD")
         return {path for path in out.split("\0") if path}
 
     def snapshot_dest_paths(self) -> None:
@@ -1504,9 +1443,7 @@ class Copy:
         except (OSError, sqlite3.Error):
             return
 
-    def tree_entry(
-        self, rev: str, path: str, *, dest: bool = False
-    ) -> tuple[str, str] | None:
+    def tree_entry(self, rev: str, path: str, *, dest: bool = False) -> tuple[str, str] | None:
         """The mode and blob a revision has at path, when it is a file."""
         args = ["-C", self.destination] if dest else []
         out = git_out(*args, "ls-tree", "-z", rev, "--", path, literal=True)
@@ -1608,10 +1545,7 @@ class Copy:
             allowed = {path for path in named.split("\0") if path}
             paths = [path for path in paths if path in allowed]
         if not paths:
-            note(
-                "git copy: no record of paths an earlier copy left out; "
-                "name them with --fill-path"
-            )
+            note("git copy: no record of paths an earlier copy left out; " "name them with --fill-path")
         else:
             self.fill_found = True
         return paths
@@ -1634,10 +1568,7 @@ class Copy:
                 if self.opts.modify_policy == "skip":
                     self.decline_path(path)
                     continue
-                if (
-                    not named
-                    and self.find_basis(tip, path, current[1], "--all") is None
-                ):
+                if not named and self.find_basis(tip, path, current[1], "--all") is None:
                     note(
                         f"git copy: {path} has content the source history "
                         "does not have; leaving it alone (name it with "
@@ -1652,19 +1583,14 @@ class Copy:
                 "A",
                 "",
                 as_of=True,
-                why=(
-                    f"It would be filled from {short_desc(tip)}, "
-                    "without replaying the commits that changed it."
-                ),
+                why=(f"It would be filled from {short_desc(tip)}, " "without replaying the commits that changed it."),
             ):
                 entries.append((path, mode, blob))
             else:
                 self.decline_path(path)
         return entries
 
-    def make_fill_patch(
-        self, entries: list[tuple[str, str, str]], subject: str, out_path: str
-    ) -> bool:
+    def make_fill_patch(self, entries: list[tuple[str, str, str]], subject: str, out_path: str) -> bool:
         """Write one patch that sets each path to its given blob."""
         self.import_blobs([blob for _, _, blob in entries])
         with tempfile.TemporaryDirectory(dir=self.patch_dir) as tmp:
@@ -1801,10 +1727,7 @@ class Copy:
             for path, _, _ in entries:
                 say(f"  {path}")
             if self.remembered:
-                say(
-                    f"\nWould leave out these refused paths "
-                    f"({len(self.remembered)}):"
-                )
+                say(f"\nWould leave out these refused paths " f"({len(self.remembered)}):")
                 for path in sorted(self.remembered):
                     say(f"  {path}")
             return 0
@@ -1944,15 +1867,9 @@ class Copy:
                 if provider in commit_index:
                     provider_index = commit_index[provider]
                     if provider_index > consumer_index:
-                        say(
-                            f"    introduced by {provider_desc}, "
-                            "which comes later in the copy"
-                        )
+                        say(f"    introduced by {provider_desc}, " "which comes later in the copy")
                     else:
-                        say(
-                            f"    introduced by {provider_desc}, "
-                            "which is already in the copy"
-                        )
+                        say(f"    introduced by {provider_desc}, " "which is already in the copy")
                 else:
                     say(f"    introduced by {provider_desc}, which is not in the copy")
 
@@ -1979,9 +1896,7 @@ class Copy:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.signal(signal.SIGHUP, signal.SIG_DFL)
         if os.path.isdir(os.path.join(self.git_dir, "rebase-apply")):
-            note(
-                f"\ngit copy: interrupted; aborting the am session in {self.destination}"
-            )
+            note(f"\ngit copy: interrupted; aborting the am session in {self.destination}")
             subprocess.run(
                 ["git", "-C", self.destination, "am", "--abort"],
                 stdout=subprocess.DEVNULL,
@@ -2021,9 +1936,7 @@ class Copy:
         unpack_status = unpack.wait()
         pack_status = pack.wait()
         if pack_status != 0 or unpack_status != 0:
-            raise subprocess.CalledProcessError(
-                pack_status or unpack_status, "git copy: cannot copy objects"
-            )
+            raise subprocess.CalledProcessError(pack_status or unpack_status, "git copy: cannot copy objects")
 
     def import_preimage_blobs(self, patches: list[str]) -> None:
         """Copy the source pre-image blobs into the destination.
@@ -2145,13 +2058,10 @@ class Copy:
                 return self.decide_new_path(path, base, "A", "", as_of=True)
             except Undo:
                 note(
-                    "git copy: cannot go back once the copy has started "
-                    "applying commits; answer this question again"
+                    "git copy: cannot go back once the copy has started " "applying commits; answer this question again"
                 )
 
-    def add_synthetic_path(
-        self, consumer: str, path: str, base: str
-    ) -> Failure | None:
+    def add_synthetic_path(self, consumer: str, path: str, base: str) -> Failure | None:
         """Add path at the copy's base, short of copying its introduction."""
         policy = self.policy_for("A")
         if path not in self.new_source:
@@ -2170,25 +2080,14 @@ class Copy:
                 )
 
         if policy == "include":
-            note(
-                f"\n{short_desc(consumer)} needs {path}, "
-                "which the destination does not have."
-            )
-            note(
-                f"It would be added as of {short_desc(base)}, "
-                "without copying the history before it."
-            )
+            note(f"\n{short_desc(consumer)} needs {path}, " "which the destination does not have.")
+            note(f"It would be added as of {short_desc(base)}, " "without copying the history before it.")
 
         fd, patch = tempfile.mkstemp(dir=self.patch_dir, prefix="synthetic.")
         os.close(fd)
         if not self.make_synthetic_patch(base, path, patch):
-            note(
-                f"git copy: cannot build a synthetic add of {path} "
-                f"at {short_sha(base)}"
-            )
-            return Failure(
-                f"needs {path}; could not build an add at {short_sha(base)}"
-            )
+            note(f"git copy: cannot build a synthetic add of {path} " f"at {short_sha(base)}")
+            return Failure(f"needs {path}; could not build an add at {short_sha(base)}")
         with open(patch, "rb") as patch_file:
             applied = subprocess.run(
                 ["git", "-C", self.destination, "am", *self.am_args],
@@ -2207,9 +2106,7 @@ class Copy:
             stderr=subprocess.DEVNULL,
         )
         note(f"git copy: could not add {path} as of {short_sha(base)}")
-        return Failure(
-            f"needs {path}; could not add it as of {short_sha(base)}"
-        )
+        return Failure(f"needs {path}; could not add it as of {short_sha(base)}")
 
     def dest_has(self, path: str) -> bool:
         return (
@@ -2299,10 +2196,7 @@ class Copy:
             return 1
         git("-C", self.destination, "conflicts", capture=False)
         if git_out("-C", self.destination, "diff", "--name-only", "--diff-filter=U"):
-            note(
-                f"git copy: conflicts remain in {self.destination}; "
-                "aborting the am session"
-            )
+            note(f"git copy: conflicts remain in {self.destination}; " "aborting the am session")
             git(
                 "-C",
                 self.destination,
@@ -2349,15 +2243,9 @@ class Copy:
             ):
                 note(f"git copy: could not skip the empty commit in {self.destination}")
                 return 1
-            note(
-                f"git copy: {short_desc(sha)} had no changes after resolving; "
-                "dropped it"
-            )
+            note(f"git copy: {short_desc(sha)} had no changes after resolving; " "dropped it")
             return 0
-        if (
-            git("-C", self.destination, "am", "--continue", capture=False).returncode
-            == 0
-        ):
+        if git("-C", self.destination, "am", "--continue", capture=False).returncode == 0:
             return 0
         note(f"git copy: could not continue the am session in {self.destination}")
         return 1
@@ -2397,17 +2285,13 @@ class Copy:
                     f"{sha}^:{path}",
                     stderr=subprocess.DEVNULL,
                 )
-                src_blob = (
-                    (src.stdout or "").rstrip("\n") if src.returncode == 0 else ""
-                )
+                src_blob = (src.stdout or "").rstrip("\n") if src.returncode == 0 else ""
                 if dst_blob == src_blob:
                     continue
             return path, kind
         return None
 
-    def find_basis(
-        self, consumer: str, path: str, blob: str, *extra: str
-    ) -> str | None:
+    def find_basis(self, consumer: str, path: str, blob: str, *extra: str) -> str | None:
         """The newest commit in the given history that has blob at path."""
         out = git_out(
             "log",
@@ -2449,10 +2333,7 @@ class Copy:
         out = (proc.stdout or "").rstrip("\n")
         if not out:
             return
-        note(
-            f"\nCatching up changes {path} from {short_sha(basis)} "
-            f"to the parent of {short_sha(consumer)}:"
-        )
+        note(f"\nCatching up changes {path} from {short_sha(basis)} " f"to the parent of {short_sha(consumer)}:")
         note(out)
 
     def preview_gap_commits(self, consumer: str, path: str, basis: str) -> None:
@@ -2485,9 +2366,7 @@ class Copy:
             else:
                 self.print_changes(changes)
 
-    def keep_policy_changes(
-        self, changes: list[Change], have: set[str]
-    ) -> list[Change]:
+    def keep_policy_changes(self, changes: list[Change], have: set[str]) -> list[Change]:
         """Show the changes the per-kind policies would keep and simulate them."""
         kept: list[Change] = []
         for change in changes:
@@ -2631,9 +2510,7 @@ class Copy:
                 self.record_applied(sha)
                 return 0
             if status == 2:
-                note(
-                    f"git copy: skipped {short_desc(sha)} after quitting git conflicts"
-                )
+                note(f"git copy: skipped {short_desc(sha)} after quitting git conflicts")
                 self.record_skip(sha, "conflicts left unresolved")
                 self.resolver_quit = True
                 return 1
@@ -2656,9 +2533,7 @@ class Copy:
         )
         return 1
 
-    def resolve_dependency(
-        self, consumer: str, path: str, kind: str, depth: int
-    ) -> Failure | None:
+    def resolve_dependency(self, consumer: str, path: str, kind: str, depth: int) -> Failure | None:
         """Make the destination agree with the consumer's pre-image for a path.
 
         Absent paths need the commit that introduces them, and skipping that
@@ -2670,10 +2545,7 @@ class Copy:
         consumer_desc = short_desc(consumer)
 
         if depth > 100:
-            note(
-                f"git copy: {consumer_desc} needs {path}, "
-                "but the dependency chain is too deep"
-            )
+            note(f"git copy: {consumer_desc} needs {path}, " "but the dependency chain is too deep")
             return Failure(f"needs {path}; the dependency chain is too deep")
 
         dest = git(
@@ -2688,10 +2560,7 @@ class Copy:
         if dest.returncode != 0:
             provider = self.provider_for(consumer, path)
             if provider is None:
-                note(
-                    f"git copy: {consumer_desc} needs {path}, "
-                    "but no ancestor introduces it"
-                )
+                note(f"git copy: {consumer_desc} needs {path}, " "but no ancestor introduces it")
                 return Failure(f"needs {path}; no ancestor introduces it")
             base = self.base_for(consumer, provider)
             if base is not None:
@@ -2701,17 +2570,13 @@ class Copy:
             if provider in self.attempted:
                 if provider in self.skip_reason:
                     note(
-                        f"git copy: {consumer_desc} needs {path}, introduced by "
-                        f"{short}, which was already skipped"
+                        f"git copy: {consumer_desc} needs {path}, introduced by " f"{short}, which was already skipped"
                     )
                     return Failure(
                         f"needs {path}; {short_sha(provider)} was skipped",
                         provider in self.expected_skips,
                     )
-                note(
-                    f"git copy: {consumer_desc} needs {path}, introduced by "
-                    f"{short}, which was already tried"
-                )
+                note(f"git copy: {consumer_desc} needs {path}, introduced by " f"{short}, which was already tried")
                 return Failure(
                     f"needs {path}; {short_sha(provider)} did not supply it",
                     left_out=True,
@@ -2734,9 +2599,7 @@ class Copy:
                         continue
                     break
 
-            note(
-                f"\n{consumer_desc} needs {path}, which the destination does not have."
-            )
+            note(f"\n{consumer_desc} needs {path}, which the destination does not have.")
             note(f"It was introduced by {short}, which would copy:")
             if not self.changes[provider]:
                 note("    (nothing under the current policies)")
@@ -2745,18 +2608,11 @@ class Copy:
 
             supplied = self.supplied_change(provider, path)
             supplied_kind = supplied.kind if supplied else ""
-            supplied_policy = (
-                self.policy_for(supplied_kind) if supplied_kind else "include"
-            )
+            supplied_policy = self.policy_for(supplied_kind) if supplied_kind else "include"
             if not self.change_supplies(provider, path):
-                flag = {"A": "--add", "R": "--rename", "C": "--add"}.get(
-                    supplied_kind, "new-path"
-                )
+                flag = {"A": "--add", "R": "--rename", "C": "--add"}.get(supplied_kind, "new-path")
                 if supplied_policy == "ask" and path in self.refused:
-                    note(
-                        f"git copy: {path} was refused earlier, "
-                        f"so {short} cannot supply it."
-                    )
+                    note(f"git copy: {path} was refused earlier, " f"so {short} cannot supply it.")
                     note(f"Use --forget {path} to have it asked about again.")
                     return Failure(
                         f"needs {path}, which was refused earlier",
@@ -2764,10 +2620,7 @@ class Copy:
                         left_out=True,
                     )
                 if supplied_policy == "ask":
-                    note(
-                        f"git copy: the {flag} policy left {path} out, "
-                        f"so {short} cannot supply it."
-                    )
+                    note(f"git copy: the {flag} policy left {path} out, " f"so {short} cannot supply it.")
                     return Failure(
                         f"needs {path}, left out by {flag}=ask",
                         expected=True,
@@ -2791,10 +2644,7 @@ class Copy:
                         expected=True,
                         left_out=True,
                     )
-                note(
-                    f"git copy: the change that would supply {path} "
-                    "is not in the copy."
-                )
+                note(f"git copy: the change that would supply {path} " "is not in the copy.")
                 return Failure(
                     f"needs {path}, which is not in the copy",
                     expected=bool(self.opts.paths) or self.needs_path_filter(),
@@ -2806,9 +2656,7 @@ class Copy:
             if status == 0:
                 return None
             if status == 2:
-                note(
-                    f"git copy: {short} has nothing to apply under the current policies"
-                )
+                note(f"git copy: {short} has nothing to apply under the current policies")
                 return Failure(
                     f"needs {path}; {short_sha(provider)} has nothing to apply",
                     expected=True,
@@ -2866,10 +2714,7 @@ class Copy:
                 return None
             if elsewhere is not None:
                 if self.opts.verbose:
-                    note(
-                        f"\n{consumer_desc} changes {path}, "
-                        "but the destination has a different version."
-                    )
+                    note(f"\n{consumer_desc} changes {path}, " "but the destination has a different version.")
                     note(
                         f"That version exists at {short_desc(elsewhere)}, "
                         "but not in this history; leaving it to the merge."
@@ -2882,10 +2727,7 @@ class Copy:
                 )
             return None
 
-        note(
-            f"\n{consumer_desc} changes {path}, "
-            "but the destination has a different version."
-        )
+        note(f"\n{consumer_desc} changes {path}, " "but the destination has a different version.")
         note(f"The destination matches {short_desc(basis)}; catching up would copy:")
         self.preview_gap_commits(consumer, path, basis)
         self.print_catch_up_diff(basis, consumer, path)
@@ -2914,17 +2756,12 @@ class Copy:
             if not candidate:
                 continue
             if candidate in self.skip_reason:
-                note(
-                    f"git copy: {short_sha(candidate)} was skipped earlier, "
-                    f"so {path} cannot catch up"
-                )
+                note(f"git copy: {short_sha(candidate)} was skipped earlier, " f"so {path} cannot catch up")
                 return None
             if candidate not in in_copy:
                 # Only the changes to this path may arrive from a commit that
                 # is replayed just to catch it up.
-                self.changes[candidate] = self.narrow_changes(
-                    self.read_changes(candidate), path
-                )
+                self.changes[candidate] = self.narrow_changes(self.read_changes(candidate), path)
                 if self.needs_path_filter():
                     self.changes[candidate] = [
                         change
@@ -2938,10 +2775,7 @@ class Copy:
             self.attempted.add(candidate)
             status = self.apply_with_deps(candidate, depth + 1)
             if status == 1:
-                note(
-                    f"git copy: {short_sha(candidate)} did not apply; "
-                    f"leaving {path} to the merge"
-                )
+                note(f"git copy: {short_sha(candidate)} did not apply; " f"leaving {path} to the merge")
                 return None
         return None
 
@@ -3017,9 +2851,7 @@ class Copy:
 
 
 def main(argv: list[str]) -> int:
-    cast(io.TextIOWrapper, sys.stdout).reconfigure(
-        line_buffering=True, errors="surrogateescape"
-    )
+    cast(io.TextIOWrapper, sys.stdout).reconfigure(line_buffering=True, errors="surrogateescape")
     cast(io.TextIOWrapper, sys.stderr).reconfigure(errors="surrogateescape")
     cast(io.TextIOWrapper, sys.stdin).reconfigure(errors="surrogateescape")
     opts = parse_args(argv)

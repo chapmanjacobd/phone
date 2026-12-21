@@ -386,9 +386,7 @@ def audit_files(root, patterns=None):
         if kind == "blob" and mode in ("100644", "100755")
     ]
     probe_oids = [
-        oid
-        for _mode, oid, path in regular
-        if not review_ignore.is_ignored(path, patterns) and needs_blob_probe(path)
+        oid for _mode, oid, path in regular if not review_ignore.is_ignored(path, patterns) and needs_blob_probe(path)
     ]
     prefixes = blob_prefixes(root, probe_oids)
     files = [
@@ -538,9 +536,7 @@ def synthetic_commit(root, entries, base, baselines=None):
     tree = synthetic_tree(root, entries)
     parent = base
     baseline_entries = [
-        AuditFile(entry.path, entry.mode, baselines[entry.path])
-        for entry in entries
-        if entry.path in baselines
+        AuditFile(entry.path, entry.mode, baselines[entry.path]) for entry in entries if entry.path in baselines
     ]
     if baseline_entries:
         baseline_tree = synthetic_tree(root, baseline_entries)
@@ -550,9 +546,7 @@ def synthetic_commit(root, entries, base, baselines=None):
             env=synthetic_env(),
         )
         if result.returncode != 0:
-            raise AuditError(
-                result.stderr.strip() or "could not create audit baseline"
-            )
+            raise AuditError(result.stderr.strip() or "could not create audit baseline")
         parent = result.stdout.strip()
     if len(entries) == 1:
         message = f"audit {entries[0].path}"
@@ -608,43 +602,6 @@ def seen_state(root):
     return git_state.SqliteState(seen_path(root), SEEN_SCHEMA)
 
 
-def load_seen(root, migrate=True):
-    """Return the saved path-to-blob seen map, importing legacy JSON once."""
-    path = seen_path(root)
-    state = seen_state(root)
-    try:
-        with state.read() as conn:
-            if conn is not None:
-                return dict(conn.execute("SELECT path, oid FROM seen"))
-    except (OSError, sqlite3.Error) as exc:
-        print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
-        return {}
-
-    legacy = legacy_seen_path(root)
-    if not legacy.exists():
-        return {}
-    try:
-        data = json.loads(legacy.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"{PROG}: ignoring {legacy}: {exc}", file=sys.stderr)
-        return {}
-    seen = data.get("seen") if isinstance(data, dict) else None
-    if not isinstance(seen, dict):
-        print(f"{PROG}: ignoring {legacy}: no seen mapping", file=sys.stderr)
-        return {}
-    result = {
-        entry_path: oid
-        for entry_path, oid in seen.items()
-        if isinstance(entry_path, str) and isinstance(oid, str)
-    }
-    if migrate:
-        try:
-            save_seen(root, result)
-        except (OSError, sqlite3.Error) as exc:
-            print(f"{PROG}: could not migrate {legacy}: {exc}", file=sys.stderr)
-    return result
-
-
 def save_seen(root, seen):
     """Replace the saved audit seen map."""
     state = seen_state(root)
@@ -671,6 +628,41 @@ def save_seen(root, seen):
         pass
 
 
+def load_seen(root, migrate=True):
+    """Return the saved path-to-blob seen map, importing legacy JSON once."""
+    path = seen_path(root)
+    state = seen_state(root)
+    try:
+        with state.read() as conn:
+            if conn is not None:
+                return dict(conn.execute("SELECT path, oid FROM seen"))
+    except (OSError, sqlite3.Error) as exc:
+        print(f"{PROG}: ignoring {path}: {exc}", file=sys.stderr)
+        return {}
+
+    legacy = legacy_seen_path(root)
+    if not legacy.exists():
+        return {}
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{PROG}: ignoring {legacy}: {exc}", file=sys.stderr)
+        return {}
+    seen = data.get("seen") if isinstance(data, dict) else None
+    if not isinstance(seen, dict):
+        print(f"{PROG}: ignoring {legacy}: no seen mapping", file=sys.stderr)
+        return {}
+    result = {
+        entry_path: oid for entry_path, oid in seen.items() if isinstance(entry_path, str) and isinstance(oid, str)
+    }
+    if migrate:
+        try:
+            save_seen(root, result)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"{PROG}: could not migrate {legacy}: {exc}", file=sys.stderr)
+    return result
+
+
 # ------------------------------------------------------------------- terminal
 
 
@@ -680,11 +672,6 @@ class Style:
     def __init__(self, enabled):
         self.enabled = enabled
 
-    def __call__(self, code, text):
-        if not self.enabled:
-            return text
-        return f"\033[{code}m{text}\033[0m"
-
     def dim(self, text):
         return self("2", text)
 
@@ -693,6 +680,11 @@ class Style:
 
     def good(self, text):
         return self("32", text)
+
+    def __call__(self, code, text):
+        if not self.enabled:
+            return text
+        return f"\033[{code}m{text}\033[0m"
 
 
 def terminal_width():
@@ -806,9 +798,7 @@ class OneFileReviewer:
         if key not in self._commits:
             if self._base is None:
                 self._base = synthetic_base_commit(self.root)
-            self._commits[key] = synthetic_file_commit(
-                self.root, entry, self._base, baseline
-            )
+            self._commits[key] = synthetic_file_commit(self.root, entry, self._base, baseline)
         return self._commits[key]
 
     def status_parts(self):
@@ -828,10 +818,7 @@ class OneFileReviewer:
     def draw(self):
         entry = self.files[self.index]
         print(self.style.dim("─" * terminal_width()))
-        print(
-            f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  "
-            f"{entry.path}"
-        )
+        print(f"{self.style.bold(f'file {self.index + 1}/{len(self.files)}')}  " f"{entry.path}")
         print("  ·  ".join(self.status_parts()))
         show_diff(
             self.root,
@@ -846,13 +833,7 @@ class OneFileReviewer:
         )
 
     def prompt(self):
-        return (
-            "\n"
-            + self.style.dim(
-                " [y]/[a] mark seen   [u] mark unseen   [ ] file   [?] help   [q]uit"
-            )
-            + "\n > "
-        )
+        return "\n" + self.style.dim(" [y]/[a] mark seen   [u] mark unseen   [ ] file   [?] help   [q]uit") + "\n > "
 
     def pending_index(self, after):
         """Return the unseen file index after *after*, wrapping, or None.
@@ -964,9 +945,7 @@ class OneFileReviewer:
             return 0
         already = self.seen_count()
         if already:
-            self.notice(
-                f"resumed with {already} of {len(self.files)} code file(s) seen"
-            )
+            self.notice(f"resumed with {already} of {len(self.files)} code file(s) seen")
         self.index = first
         return self.loop()
 
@@ -1039,7 +1018,7 @@ class HistoryReviewer:
     def shown_entries(self, sha):
         """Show unseen files when there are some, else the whole code diff."""
         unseen = self.unseen_entries(sha)
-        return unseen if unseen else self.entries(sha)
+        return unseen or self.entries(sha)
 
     def synthetic_commit(self, entries):
         """Return a synthetic commit showing *entries*' latest HEAD copies."""
@@ -1048,16 +1027,11 @@ class HistoryReviewer:
             baseline = seen_baseline(self.root, self.seen, entry, self._oid_cache)
             if baseline is not None:
                 baselines[entry.path] = baseline
-        key = tuple(
-            (entry.path, entry.mode, entry.oid, baselines.get(entry.path))
-            for entry in entries
-        )
+        key = tuple((entry.path, entry.mode, entry.oid, baselines.get(entry.path)) for entry in entries)
         if key not in self._commits:
             if self._base is None:
                 self._base = synthetic_base_commit(self.root)
-            self._commits[key] = synthetic_commit(
-                self.root, entries, self._base, baselines
-            )
+            self._commits[key] = synthetic_commit(self.root, entries, self._base, baselines)
         return self._commits[key]
 
     def show_commit(self, entries):
@@ -1090,21 +1064,12 @@ class HistoryReviewer:
         sha = self.commits[self.index]
         shown = self.shown_entries(sha)
         print(self.style.dim("─" * terminal_width()))
-        print(
-            f"{self.style.bold(f'commit {self.index + 1}/{len(self.commits)}')}  "
-            f"{sha[:7]}  {self.subject(sha)}"
-        )
+        print(f"{self.style.bold(f'commit {self.index + 1}/{len(self.commits)}')}  " f"{sha[:7]}  {self.subject(sha)}")
         print("  ·  ".join(self.status_parts(sha)))
         self.show_commit(shown)
 
     def prompt(self):
-        return (
-            "\n"
-            + self.style.dim(
-                " [y]/[a] mark seen   [u] mark unseen   [ ] commit   [?] help   [q]uit"
-            )
-            + "\n > "
-        )
+        return "\n" + self.style.dim(" [y]/[a] mark seen   [u] mark unseen   [ ] commit   [?] help   [q]uit") + "\n > "
 
     def pending_index(self, after):
         """Return the commit index after *after* with unseen code, or None.
@@ -1149,11 +1114,7 @@ class HistoryReviewer:
     def unsee_current(self):
         """Forget that the displayed commit's code files were seen."""
         sha = self.commits[self.index]
-        removed = [
-            entry
-            for entry in self.entries(sha)
-            if self.seen.get(entry.path) == entry.oid
-        ]
+        removed = [entry for entry in self.entries(sha) if self.seen.get(entry.path) == entry.oid]
         if not removed:
             self.notice("no files in this commit are seen")
             return
@@ -1235,9 +1196,7 @@ class HistoryReviewer:
             return 0
         pending = self.pending_index(-1)
         if pending is None:
-            print(
-                f"All {len(self.commits)} commit(s) in HEAD's history are already seen."
-            )
+            print(f"All {len(self.commits)} commit(s) in HEAD's history are already seen.")
             return 0
         if self.seen:
             self.notice(f"resumed with {len(self.seen)} code file(s) seen")
@@ -1271,10 +1230,7 @@ def main(argv):
     parser.add_argument(
         "--reverse",
         action="store_true",
-        help=(
-            "start at the HEAD commit and walk backward through history "
-            "(reverse file order with --one-file)"
-        ),
+        help=("start at the HEAD commit and walk backward through history " "(reverse file order with --one-file)"),
     )
     parser.add_argument(
         "-n",
@@ -1290,19 +1246,13 @@ def main(argv):
     parser.add_argument("--no-color", action="store_true", help="disable colors")
     opts = parser.parse_args(argv)
 
-    style = Style(
-        not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-    )
+    style = Style(not opts.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
     try:
         root = repo_root()
         if opts.one_file:
-            reviewer = OneFileReviewer(
-                root, style, not opts.no_pager, opts.dry_run, opts.reverse
-            )
+            reviewer = OneFileReviewer(root, style, not opts.no_pager, opts.dry_run, opts.reverse)
         else:
-            reviewer = HistoryReviewer(
-                root, style, not opts.no_pager, opts.dry_run, opts.reverse
-            )
+            reviewer = HistoryReviewer(root, style, not opts.no_pager, opts.dry_run, opts.reverse)
         return reviewer.run()
     except AuditError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)

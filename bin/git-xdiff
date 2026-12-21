@@ -98,12 +98,7 @@ def main(argv: list[str] | None = None) -> int:
 
         changed = [
             path
-            for path in (
-                comparison.only_a
-                + comparison.only_b
-                + comparison.modified
-                + comparison.mode_only
-            )
+            for path in (comparison.only_a + comparison.only_b + comparison.modified + comparison.mode_only)
             if glob_matches(path, globs)
         ]
 

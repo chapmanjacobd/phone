@@ -76,6 +76,33 @@ def seen_path(root: Path) -> Path:
     return Path(result.stdout.strip()) / STATE_DIR / SEEN_FILE
 
 
+def save_seen(path: Path, seen: set[str]) -> None:
+    """Replace the recorded sampled paths."""
+    state = git_state.SqliteState(path, SEEN_SCHEMA)
+    legacy = path.with_name(LEGACY_SEEN_FILE)
+    if not seen:
+        state.remove()
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+        return
+    with state.write() as conn:
+        conn.execute("DELETE FROM seen")
+        conn.executemany(
+            "INSERT INTO seen (path) VALUES (?)",
+            [(item,) for item in sorted(seen)],
+        )
+    try:
+        legacy.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def load_seen(path: Path, migrate: bool = True) -> set[str]:
     """Return the recorded sampled paths, importing legacy JSON once."""
     state = git_state.SqliteState(path, SEEN_SCHEMA)
@@ -103,33 +130,6 @@ def load_seen(path: Path, migrate: bool = True) -> set[str]:
         except (OSError, sqlite3.Error) as exc:
             raise SampleError(f"could not migrate {legacy}: {exc}") from exc
     return result
-
-
-def save_seen(path: Path, seen: set[str]) -> None:
-    """Replace the recorded sampled paths."""
-    state = git_state.SqliteState(path, SEEN_SCHEMA)
-    legacy = path.with_name(LEGACY_SEEN_FILE)
-    if not seen:
-        state.remove()
-        try:
-            legacy.unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
-        return
-    with state.write() as conn:
-        conn.execute("DELETE FROM seen")
-        conn.executemany(
-            "INSERT INTO seen (path) VALUES (?)",
-            [(item,) for item in sorted(seen)],
-        )
-    try:
-        legacy.unlink()
-    except FileNotFoundError:
-        pass
 
 
 def is_binary_file(path: Path) -> bool:
@@ -253,15 +253,12 @@ def main(argv: list[str]) -> int:
         )
         if not unseen:
             print(
-                f"{PROG}: no unsampled files remain "
-                f"(all {len(eligible)} eligible tracked files sampled)",
+                f"{PROG}: no unsampled files remain " f"(all {len(eligible)} eligible tracked files sampled)",
                 file=sys.stderr,
             )
             return 0
 
-        chosen = sorted(
-            random.SystemRandom().sample(unseen, k=min(opts.count, len(unseen)))
-        )
+        chosen = sorted(random.SystemRandom().sample(unseen, k=min(opts.count, len(unseen))))
         if not opts.dry_run:
             save_seen(state, seen | set(chosen))
         for path in chosen:

@@ -168,12 +168,7 @@ def main(argv: list[str] | None = None) -> int:
                 if quiet:
                     continue
                 sys.stdout.buffer.write(
-                    os.fsencode(label)
-                    + b": "
-                    + commit[:7].encode("ascii")
-                    + b" "
-                    + subject
-                    + b"\n"
+                    os.fsencode(label) + b": " + commit[:7].encode("ascii") + b" " + subject + b"\n"
                 )
             return found_here
 

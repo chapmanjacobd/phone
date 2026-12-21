@@ -62,16 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         if unique.returncode != 0:
             sys.stderr.buffer.write(unique.stderr)
             return unique.returncode
-        behind_unique, ahead_unique = (
-            int(value) for value in text(unique.stdout).split()
-        )
+        behind_unique, ahead_unique = (int(value) for value in text(unique.stdout).split())
 
         print(f"{branch} vs {target}: {ahead_unique} ahead, {behind_unique} behind")
         if ahead != ahead_unique or behind != behind_unique:
-            print(
-                f"  ({ahead} ahead, {behind} behind counting commits whose "
-                "patch is already on the other side)"
-            )
+            print(f"  ({ahead} ahead, {behind} behind counting commits whose " "patch is already on the other side)")
         merge_base = git(["-P", "log", "-1", "--format=%h %s", base])
         print(f"merge base: {text(merge_base.stdout)}")
 
@@ -92,10 +87,7 @@ def main(argv: list[str] | None = None) -> int:
                     "--cherry-pick",
                     side,
                     "--no-decorate",
-                    (
-                        "--format=  %C(bold yellow)%h%C(reset) %s "
-                        "%C(dim)(%an, %ar)%C(reset)"
-                    ),
+                    ("--format=  %C(bold yellow)%h%C(reset) %s " "%C(dim)(%an, %ar)%C(reset)"),
                     f"{target}...HEAD",
                 ],
                 capture=False,
@@ -146,8 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if merge_tree.returncode != 1:
             print(
-                f"\nMerge: check failed, git merge-tree exited "
-                f"{merge_tree.returncode}:\n{output}",
+                f"\nMerge: check failed, git merge-tree exited " f"{merge_tree.returncode}:\n{output}",
                 file=sys.stderr,
             )
             return 0

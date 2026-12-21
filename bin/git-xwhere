@@ -88,13 +88,9 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 found = True
                 if zero:
-                    sys.stdout.buffer.write(
-                        os.fsencode(label) + b"\0" + os.fsencode(path) + b"\0"
-                    )
+                    sys.stdout.buffer.write(os.fsencode(label) + b"\0" + os.fsencode(path) + b"\0")
                 else:
-                    sys.stdout.buffer.write(
-                        os.fsencode(label) + b":" + os.fsencode(path) + b"\n"
-                    )
+                    sys.stdout.buffer.write(os.fsencode(label) + b":" + os.fsencode(path) + b"\n")
         return 0 if found else 1
     except GxError as error:
         print(error, file=sys.stderr)

@@ -135,9 +135,7 @@ def main(argv: list[str] | None = None) -> int:
                 commits_result = run_git(["rev-list", ref])
                 if commits_result.returncode != 0:
                     return commits_result.returncode
-                commits = [
-                    os.fsdecode(line) for line in commits_result.stdout.splitlines()
-                ]
+                commits = [os.fsdecode(line) for line in commits_result.stdout.splitlines()]
                 for commit in commits:
                     result = run_git(["grep", *grep_args, commit, "--", *pathspecs])
                     if result.returncode == 0:
@@ -154,9 +152,7 @@ def main(argv: list[str] | None = None) -> int:
                     return result.returncode
 
             if total > 0:
-                sys.stdout.buffer.write(
-                    os.fsencode(ref) + b" " + str(total).encode("ascii") + b"\n"
-                )
+                sys.stdout.buffer.write(os.fsencode(ref) + b" " + str(total).encode("ascii") + b"\n")
                 return 0
             return 1
 
@@ -191,9 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                     prefix = commit_bytes + b":"
                     for line in result.stdout.splitlines():
                         line = line.removeprefix(prefix)
-                        sys.stdout.buffer.write(
-                            os.fsencode(ref) + b" " + commit_bytes + b":" + line + b"\n"
-                        )
+                        sys.stdout.buffer.write(os.fsencode(ref) + b" " + commit_bytes + b":" + line + b"\n")
                     status = 0
             elif result.returncode != 1:
                 return result.returncode

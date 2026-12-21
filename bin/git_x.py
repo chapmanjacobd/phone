@@ -235,10 +235,7 @@ class GitX:
         fmt_b = self.object_format(b.target.repo)
 
         if fmt_a != fmt_b:
-            self.die(
-                f"object formats differ: {a.target.raw} is {fmt_a}, "
-                f"{b.target.raw} is {fmt_b}"
-            )
+            self.die(f"object formats differ: {a.target.raw} is {fmt_a}, " f"{b.target.raw} is {fmt_b}")
 
         only_a: list[str] = []
         only_b: list[str] = []

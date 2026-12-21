@@ -153,23 +153,13 @@ def main(argv: list[str] | None = None) -> int:
             if letter not in show:
                 continue
             if zero:
-                sys.stdout.buffer.write(
-                    os.fsencode(letter) + b"\0" + os.fsencode(path) + b"\0"
-                )
+                sys.stdout.buffer.write(os.fsencode(letter) + b"\0" + os.fsencode(path) + b"\0")
                 if letter == "R":
                     sys.stdout.buffer.write(os.fsencode(destinations[path]) + b"\0")
             elif letter == "R":
-                sys.stdout.buffer.write(
-                    b"R "
-                    + os.fsencode(path)
-                    + b" -> "
-                    + os.fsencode(destinations[path])
-                    + b"\n"
-                )
+                sys.stdout.buffer.write(b"R " + os.fsencode(path) + b" -> " + os.fsencode(destinations[path]) + b"\n")
             else:
-                sys.stdout.buffer.write(
-                    os.fsencode(letter) + b" " + os.fsencode(path) + b"\n"
-                )
+                sys.stdout.buffer.write(os.fsencode(letter) + b" " + os.fsencode(path) + b"\n")
         return exit_status
     except GxError as error:
         print(error, file=sys.stderr)

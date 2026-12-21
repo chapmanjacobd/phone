@@ -61,9 +61,7 @@ def default_target() -> str | None:
         if result.returncode != 0:
             continue
         if ref == "origin/HEAD":
-            resolved = git(
-                ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "origin/HEAD"]
-            )
+            resolved = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "origin/HEAD"])
             if resolved.returncode != 0:
                 continue
             return text(resolved.stdout)

@@ -17,7 +17,14 @@ def get_diff(args):
         if args.staged:
             cmd = ['git', 'diff', '--name-status', '--staged', '-z']
         else:
-            cmd = ['git', 'diff', '--name-status', '-z', f"{args.commit_hash}^", args.commit_hash]
+            cmd = [
+                'git',
+                'diff',
+                '--name-status',
+                '-z',
+                f"{args.commit_hash}^",
+                args.commit_hash,
+            ]
         result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
     except subprocess.CalledProcessError as e:
         print(f"Error calling git: {e}", file=sys.stderr)
@@ -47,7 +54,15 @@ def get_diff_stats(args, filename):
         if args.staged:
             cmd = ['git', 'diff', '--staged', '--numstat', '--', f":/{filename}"]
         else:
-            cmd = ['git', 'diff', '--numstat', f"{args.commit_hash}^", args.commit_hash, '--', filename]
+            cmd = [
+                'git',
+                'diff',
+                '--numstat',
+                f"{args.commit_hash}^",
+                args.commit_hash,
+                '--',
+                filename,
+            ]
         result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
         match = re.match(r'(\d+)\s+(\d+)\s+.*', result.stdout)
         if match:
@@ -93,7 +108,15 @@ def get_diff_line(args, filename):
         if args.staged:
             cmd = ['git', 'diff', '--staged', '--unified=0', '--', f":/{filename}"]
         else:
-            cmd = ['git', 'diff', '--unified=0', f"{args.commit_hash}^", args.commit_hash, '--', filename]
+            cmd = [
+                'git',
+                'diff',
+                '--unified=0',
+                f"{args.commit_hash}^",
+                args.commit_hash,
+                '--',
+                filename,
+            ]
         result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
     except subprocess.CalledProcessError as e:
         print(f"Error getting diff lines for {filename}: {e}", file=sys.stderr)
@@ -197,9 +220,16 @@ def build_commit_message(args):
 
 def main():
     parser = argparse.ArgumentParser(description="Generate a Git commit message based on diffs.")
-    parser.add_argument('--staged', action='store_true', help="Use staged changes instead of a commit hash.")
     parser.add_argument(
-        'commit_hash', nargs='?', default='HEAD', help="The commit hash to generate the message for (default: HEAD)."
+        '--staged',
+        action='store_true',
+        help="Use staged changes instead of a commit hash.",
+    )
+    parser.add_argument(
+        'commit_hash',
+        nargs='?',
+        default='HEAD',
+        help="The commit hash to generate the message for (default: HEAD).",
     )
     args = parser.parse_args()
 

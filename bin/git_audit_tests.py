@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -105,9 +104,7 @@ def test_audit_reviews_code_files_as_full_file_additions(
     }
     assert git_repo.rev_parse() == head
     assert git_repo.output("status", "--porcelain") == ""
-    assert (
-        git_repo.output("for-each-ref", "--format=%(refname)", "refs/git-review/") == ""
-    )
+    assert git_repo.output("for-each-ref", "--format=%(refname)", "refs/git-review/") == ""
 
 
 def test_audit_honors_review_ignore_config(
@@ -202,9 +199,7 @@ def test_audit_shows_only_changes_since_the_seen_copy(
     assert "+shared" not in out
 
 
-def test_audit_dry_run_saves_no_seen_files(
-    ga, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_audit_dry_run_saves_no_seen_files(ga, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
     """A dry audit leaves the seen state untouched."""
     git_repo.commit_file("a.py", "a\n", "a")
 
@@ -236,9 +231,7 @@ def test_audit_u_marks_a_seen_file_unseen(
     assert audit_seen(ga, git_repo) == {}
 
 
-def test_audit_does_not_commit_staged_work(
-    ga, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_audit_does_not_commit_staged_work(ga, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Auditing reviews HEAD without committing or changing staged changes."""
     git_repo.commit_file("a.py", "committed\n", "a")
     git_repo.file("a.py").write_text("staged\n")

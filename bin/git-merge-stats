@@ -44,10 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     print("% of Total Merges               Author  # of Merges  % of Commits")
     try:
         merge_stdout = git(["log", "--first-parent", "--merges", "--pretty=format:%an"])
-        authors = [
-            line.decode("utf-8", "surrogateescape")
-            for line in merge_stdout.splitlines()
-        ]
+        authors = [line.decode("utf-8", "surrogateescape") for line in merge_stdout.splitlines()]
         total_merges = len(authors)
         if total_merges == 0:
             print("No merges found.")
@@ -60,9 +57,7 @@ def main(argv: list[str] | None = None) -> int:
             reverse=True,
         )
         for author, merges in ordered:
-            author_commits = git(
-                ["--no-pager", "log", "--oneline", f"--author={author}"]
-            ).count(b"\n")
+            author_commits = git(["--no-pager", "log", "--oneline", f"--author={author}"]).count(b"\n")
             print(
                 f"{percentage(merges, total_merges).rjust(17)} "
                 f"{author:>20} {merges:12d} "

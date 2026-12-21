@@ -202,7 +202,14 @@ class Entry:
     line: str
 
 
-def show(limit: int, reflog_ref: str, header: bool, color: str, workers: int | None, targets: list[str]) -> int:
+def show(
+    limit: int,
+    reflog_ref: str,
+    header: bool,
+    color: str,
+    workers: int | None,
+    targets: list[str],
+) -> int:
     if len(targets) > 1:
         die("expected at most one target commit")
     target = targets[0] if targets else "HEAD"

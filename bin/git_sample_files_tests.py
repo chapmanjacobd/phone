@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 SCRIPT = Path(__file__).with_name("git-sample-files")
@@ -60,9 +59,7 @@ def test_legacy_json_seen_state_is_migrated(git_repo: GitRepo) -> None:
     assert sampled_paths(git_repo, "--count=10") == ["b.py"]
 
     assert not legacy.exists()
-    with sqlite3.connect(
-        git_repo.git_dir() / "git-sample-files" / "state.sqlite"
-    ) as conn:
+    with sqlite3.connect(git_repo.git_dir() / "git-sample-files" / "state.sqlite") as conn:
         assert conn.execute("SELECT path FROM seen ORDER BY path").fetchall() == [
             ("a.py",),
             ("b.py",),
@@ -224,9 +221,7 @@ def test_config_file_negations_reinclude_matching_paths(git_repo: GitRepo) -> No
     }
 
 
-def test_env_var_selects_ignore_config(
-    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_env_var_selects_ignore_config(git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """GIT_REVIEW_IGNORE overrides the default config file path."""
     git_repo.commit_file("src/app.py", "x = 1\n", "app")
     git_repo.commit_file("docs/guide.md", "# guide\n", "guide")

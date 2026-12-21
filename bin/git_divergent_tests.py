@@ -104,10 +104,7 @@ def test_log_divergent_reports_patch_equivalent_commits(git_repo: GitRepo) -> No
 
     assert result.returncode == 0
     assert result.stdout.startswith("main vs side: 0 ahead, 1 behind\n")
-    assert (
-        "  (1 ahead, 2 behind counting commits whose patch is already "
-        "on the other side)" in result.stdout
-    )
+    assert "  (1 ahead, 2 behind counting commits whose patch is already " "on the other side)" in result.stdout
     assert "Only on side (1):" in result.stdout
     assert "Only on main: none" in result.stdout
     assert "Merge: side into main is clean, no conflicts" in result.stdout

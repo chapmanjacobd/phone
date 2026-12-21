@@ -335,9 +335,7 @@ def local_changes_block_edit(root):
         if result.returncode == 1:
             return True
         if result.returncode != 0:
-            raise ReviewError(
-                result.stderr.strip() or "could not inspect the worktree"
-            )
+            raise ReviewError(result.stderr.strip() or "could not inspect the worktree")
     return False
 
 
@@ -400,9 +398,7 @@ def commit_for_review(root, kind):
 
 def worktree_dirty(root):
     """Return whether *root* has tracked or untracked changes."""
-    return bool(
-        git(root, ["status", "--porcelain", "--untracked-files=all"]).stdout
-    )
+    return bool(git(root, ["status", "--porcelain", "--untracked-files=all"]).stdout)
 
 
 def stash_worktree(root):
@@ -444,9 +440,7 @@ def restore_stash(root, stash_sha):
         ) from exc
     result = git(root, ["stash", "drop", f"stash@{{{index}}}"])
     if result.returncode != 0:
-        raise ReviewError(
-            f"restored changes, but could not remove stash {stash_sha}"
-        )
+        raise ReviewError(f"restored changes, but could not remove stash {stash_sha}")
 
 
 def remove_worktree(root, worktree):
@@ -1230,9 +1224,7 @@ class Reviewer:
         """Print the push command for the approved run, if there is one."""
         count = self.approved_prefix()
         if count == 0:
-            self.notice(
-                "nothing to push: the oldest unpushed commit is not approved"
-            )
+            self.notice("nothing to push: the oldest unpushed commit is not approved")
             return
         tip = self.commits[count - 1]
         self.printed_push_hint = True

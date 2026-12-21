@@ -52,9 +52,7 @@ def test_merges_named_worktree_and_deletes_branch(
     repo, path = linked_worktree
     (path / "feature.txt").write_text("feature\n")
     subprocess.run(["git", "-C", str(path), "add", "feature.txt"], check=True)
-    subprocess.run(
-        ["git", "-C", str(path), "commit", "-q", "-m", "feature"], check=True
-    )
+    subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "feature"], check=True)
 
     result = run(repo, "feature")
 

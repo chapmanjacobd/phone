@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -56,9 +55,7 @@ def state_rows(gp, repo: GitRepo, query: str) -> list[tuple]:
         return conn.execute(query).fetchall()
 
 
-def test_init_creates_sqlite_state_and_public_bare_repo(
-    gp, git_repo: GitRepo, tmp_path: Path, capsys
-) -> None:
+def test_init_creates_sqlite_state_and_public_bare_repo(gp, git_repo: GitRepo, tmp_path: Path, capsys) -> None:
     """init creates .git/git-publish/state.sqlite and a bare public repo."""
     remote = make_remote(git_repo, tmp_path)
 
@@ -83,9 +80,7 @@ def test_init_creates_sqlite_state_and_public_bare_repo(
     assert str(remote) in out
 
 
-def test_remote_subcommands_manage_public_remotes(
-    gp, git_repo: GitRepo, tmp_path: Path, capsys
-) -> None:
+def test_remote_subcommands_manage_public_remotes(gp, git_repo: GitRepo, tmp_path: Path, capsys) -> None:
     """Public remotes can be added, listed, changed, defaulted, and removed."""
     first = make_remote(git_repo, tmp_path, "one.git")
     second = make_remote(git_repo, tmp_path, "two.git")
@@ -99,15 +94,11 @@ def test_remote_subcommands_manage_public_remotes(
     assert "default" in listed
 
     assert gp.main(["remote", "default", "two"]) == 0
-    assert state_rows(
-        gp, git_repo, "SELECT name FROM remotes WHERE is_default = 1"
-    ) == [("two",)]
+    assert state_rows(gp, git_repo, "SELECT name FROM remotes WHERE is_default = 1") == [("two",)]
 
     assert gp.main(["remote", "set-url", "two", str(first)]) == 0
     assert gp.main(["remote", "set-branch", "two", "release"]) == 0
-    assert state_rows(
-        gp, git_repo, "SELECT url, branch FROM remotes WHERE name = 'two'"
-    ) == [(str(first), "release")]
+    assert state_rows(gp, git_repo, "SELECT url, branch FROM remotes WHERE name = 'two'") == [(str(first), "release")]
 
     assert gp.main(["remote", "remove", "one"]) == 0
     assert state_rows(gp, git_repo, "SELECT name FROM remotes") == [("two",)]
@@ -147,9 +138,10 @@ def test_review_approves_head_snapshots_and_skips_ignored_files(
         ("docs/guide.md", git_repo.output("rev-parse", "HEAD:docs/guide.md"), "100644"),
         ("src/app.py", git_repo.output("rev-parse", "HEAD:src/app.py"), "100644"),
     ]
-    assert state_rows(
-        gp, git_repo, "SELECT action, path FROM events ORDER BY id"
-    ) == [("approve", "docs/guide.md"), ("approve", "src/app.py")]
+    assert state_rows(gp, git_repo, "SELECT action, path FROM events ORDER BY id") == [
+        ("approve", "docs/guide.md"),
+        ("approve", "src/app.py"),
+    ]
 
 
 def test_review_resumes_at_the_first_unapproved_file(
@@ -242,12 +234,8 @@ def test_push_publishes_only_approved_files_in_one_commit(
     out = capsys.readouterr().out
     assert "published 2 file(s)" in out
     assert bare_output(remote, "rev-list", "--count", "refs/heads/main") == "1"
-    assert bare_output(remote, "log", "-1", "--format=%s", "refs/heads/main") == (
-        "Publish approved files"
-    )
-    assert bare_output(remote, "log", "-1", "--format=%an", "refs/heads/main") == (
-        "git publish"
-    )
+    assert bare_output(remote, "log", "-1", "--format=%s", "refs/heads/main") == ("Publish approved files")
+    assert bare_output(remote, "log", "-1", "--format=%an", "refs/heads/main") == ("git publish")
     assert bare_output(remote, "ls-tree", "-r", "--name-only", "refs/heads/main").splitlines() == [
         "a.txt",
         "b.txt",
@@ -256,9 +244,10 @@ def test_push_publishes_only_approved_files_in_one_commit(
     # Private commits and the unapproved file are not in the public object store.
     assert bare_git(remote, "cat-file", "-e", private_head).returncode != 0
     assert bare_git(remote, "cat-file", "-e", secret_blob).returncode != 0
-    assert state_rows(
-        gp, git_repo, "SELECT path FROM published ORDER BY path"
-    ) == [("a.txt",), ("b.txt",)]
+    assert state_rows(gp, git_repo, "SELECT path FROM published ORDER BY path") == [
+        ("a.txt",),
+        ("b.txt",),
+    ]
 
 
 def test_each_push_batch_is_one_commit_and_updates_published_files(
@@ -367,9 +356,7 @@ def test_push_dry_run_prints_plan_without_pushing(
     assert bare_git(remote, "rev-parse", "--verify", "refs/heads/main").returncode != 0
 
 
-def test_push_requires_a_configured_remote(
-    gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
+def test_push_requires_a_configured_remote(gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     """Pushing without a public remote explains how to add one."""
     git_repo.commit_file("a.txt", "alpha\n", "a")
     assert review(gp, monkeypatch, "y\nq\n") == 0
