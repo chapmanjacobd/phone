@@ -392,3 +392,64 @@ def test_history_audit_reverse_shows_latest_head_copies(
     assert "alpha one" not in out
     assert out.index("alpha three") < out.index("beta")
     assert set(audit_seen(ga, git_repo)) == {"a.py", "b.py"}
+
+
+def test_history_audit_resumes_at_new_files_before_updates(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An earlier update to a seen file waits behind a later new file."""
+    git_repo.commit_file("a.py", "alpha one\n", "root")
+    assert review(ga, monkeypatch, "y\n") == 0
+    git_repo.commit_file("a.py", "alpha two\n", "update")
+    git_repo.commit_file("b.py", "beta one\n", "new")
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "q\n") == 0
+
+    out = capsys.readouterr().out
+    assert "beta one" in out
+    assert "alpha two" not in out
+
+
+def test_history_audit_advances_to_new_files_before_updates(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Marking a new file seen skips the pending update to be reviewed later."""
+    git_repo.commit_file("a.py", "alpha one\n", "root")
+    assert review(ga, monkeypatch, "y\n") == 0
+    git_repo.commit_file("a.py", "alpha two\n", "update")
+    git_repo.commit_file("b.py", "beta one\n", "new b")
+    git_repo.commit_file("c.py", "gamma one\n", "new c")
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "y\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "gamma one" in out
+    assert "alpha two" not in out
+
+
+def test_one_file_audit_resumes_at_new_files_before_updates(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """In --one-file mode a new file sorts ahead of an updated seen file."""
+    git_repo.commit_file("a.py", "alpha one\n", "a")
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
+    git_repo.commit_file("a.py", "alpha two\n", "update a")
+    git_repo.commit_file("b.py", "beta one\n", "b")
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert "beta one" in out
+    assert "alpha two" not in out

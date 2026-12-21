@@ -23,6 +23,10 @@ Keys:
     u       mark the displayed files unseen
     ]       next unit             [  previous unit
     ?       show the keys         q  quit
+
+Never-seen files are reviewed before updates to already-seen files: y / a and
+resume go to the next unit with new files, and only then to units that only
+update seen files. ] and [ still move in walk order.
 """
 
 from __future__ import annotations
@@ -775,6 +779,10 @@ class OneFileReviewer:
         """Return whether *entry*'s current content has been seen."""
         return self.seen.get(entry.path) == entry.oid
 
+    def is_new(self, entry):
+        """Return whether *entry*'s path has never been seen."""
+        return entry.path not in self.seen
+
     def seen_count(self):
         """Return how many code files at HEAD have been seen."""
         return sum(1 for entry in self.files if self.is_seen(entry))
@@ -846,15 +854,32 @@ class OneFileReviewer:
             + "\n > "
         )
 
-    def next_unseen_index(self):
-        """Move to the next unseen file, wrapping around, or return False."""
+    def pending_index(self, after):
+        """Return the unseen file index after *after*, wrapping, or None.
+
+        Never-seen paths win over updates to seen paths, even if an update
+        comes first in path order.
+        """
         total = len(self.files)
+        update = None
         for offset in range(1, total + 1):
-            candidate = (self.index + offset) % total
-            if not self.is_seen(self.files[candidate]):
-                self.index = candidate
-                return True
-        return False
+            candidate = (after + offset) % total
+            entry = self.files[candidate]
+            if self.is_seen(entry):
+                continue
+            if self.is_new(entry):
+                return candidate
+            if update is None:
+                update = candidate
+        return update
+
+    def next_unseen_index(self):
+        """Move to the next unseen file, preferring new files, or return False."""
+        index = self.pending_index(self.index)
+        if index is None:
+            return False
+        self.index = index
+        return True
 
     def mark_current_seen(self):
         """Remember the displayed file's content and advance to unseen work."""
@@ -933,18 +958,16 @@ class OneFileReviewer:
         if not self.files:
             print("No code files in HEAD to audit.")
             return 0
-        pending = [
-            index for index, entry in enumerate(self.files) if not self.is_seen(entry)
-        ]
-        if not pending:
+        first = self.pending_index(-1)
+        if first is None:
             print(f"All {len(self.files)} code file(s) in HEAD are already seen.")
             return 0
-        already = len(self.files) - len(pending)
+        already = self.seen_count()
         if already:
             self.notice(
                 f"resumed with {already} of {len(self.files)} code file(s) seen"
             )
-        self.index = pending[0]
+        self.index = first
         return self.loop()
 
 
@@ -971,6 +994,10 @@ class HistoryReviewer:
     def is_seen(self, entry):
         """Return whether *entry*'s path and blob have been seen."""
         return self.seen.get(entry.path) == entry.oid
+
+    def is_new(self, entry):
+        """Return whether *entry*'s path has never been seen."""
+        return entry.path not in self.seen
 
     def notice(self, text):
         print(self.style.dim(text))
@@ -1079,16 +1106,32 @@ class HistoryReviewer:
             + "\n > "
         )
 
-    def next_unseen_index(self):
-        """Move to the next commit with unseen code, wrapping, or return False."""
+    def pending_index(self, after):
+        """Return the commit index after *after* with unseen code, or None.
+
+        Commits with never-seen files win over commits that only update seen
+        files; ties go to the nearest commit in walk order, wrapping around.
+        """
         total = len(self.commits)
+        update = None
         for offset in range(1, total + 1):
-            candidate = (self.index + offset) % total
-            sha = self.commits[candidate]
-            if self.unseen_entries(sha):
-                self.index = candidate
-                return True
-        return False
+            candidate = (after + offset) % total
+            unseen = self.unseen_entries(self.commits[candidate])
+            if not unseen:
+                continue
+            if any(self.is_new(entry) for entry in unseen):
+                return candidate
+            if update is None:
+                update = candidate
+        return update
+
+    def next_unseen_index(self):
+        """Move to the next commit with unseen code, preferring new files."""
+        index = self.pending_index(self.index)
+        if index is None:
+            return False
+        self.index = index
+        return True
 
     def mark_current_seen(self):
         """Remember the displayed commit's unseen files and advance."""
@@ -1182,23 +1225,15 @@ class HistoryReviewer:
         return 0
 
     def run(self):
-        """Resume at the first commit in order with unseen code files."""
+        """Resume at the first commit with unseen new files, else with updates."""
         if not self.commits:
             print("No commits in HEAD's history to audit.")
             return 0
-        pending = None
-        saw_code = False
-        for index, sha in enumerate(self.commits):
-            entries = self.entries(sha)
-            if not entries:
-                continue
-            saw_code = True
-            if any(not self.is_seen(entry) for entry in entries):
-                pending = index
-                break
+        saw_code = any(self.entries(sha) for sha in self.commits)
         if not saw_code:
             print("No code files in HEAD's history to audit.")
             return 0
+        pending = self.pending_index(-1)
         if pending is None:
             print(
                 f"All {len(self.commits)} commit(s) in HEAD's history are already seen."
