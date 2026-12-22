@@ -12,8 +12,10 @@ config file is ``$XDG_CONFIG_HOME/git/review-ignore``
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 CONFIG_ENV = "GIT_REVIEW_IGNORE"
@@ -131,6 +133,33 @@ def load_patterns() -> tuple[str, ...]:
     return tuple(patterns)
 
 
+@functools.cache
+def _matcher(patterns: tuple[str, ...]) -> Callable[[str, str], bool]:
+    """Compile *patterns* once into a path-and-basename matcher."""
+    rules = []
+    for raw_pattern in patterns:
+        negated = raw_pattern.startswith("!")
+        pattern = (raw_pattern[1:] if negated else raw_pattern).lower()
+        if pattern:
+            rules.append((negated, re.compile(fnmatch.translate(pattern))))
+    if not any(negated for negated, _regex in rules):
+        combined = re.compile("|".join(regex.pattern for _negated, regex in rules))
+
+        def match_any(lowered: str, basename: str) -> bool:
+            return combined.match(lowered) is not None or combined.match(basename) is not None
+
+        return match_any
+
+    def match_last(lowered: str, basename: str) -> bool:
+        ignored = False
+        for negated, regex in rules:
+            if regex.match(lowered) or regex.match(basename):
+                ignored = not negated
+        return ignored
+
+    return match_last
+
+
 def is_ignored(path: str, patterns: Sequence[str]) -> bool:
     """Return whether *path* matches any ignore pattern.
 
@@ -139,12 +168,4 @@ def is_ignored(path: str, patterns: Sequence[str]) -> bool:
     """
     lowered = path.lower()
     basename = lowered.rsplit("/", 1)[-1]
-    ignored = False
-    for raw_pattern in patterns:
-        negated = raw_pattern.startswith("!")
-        pattern = (raw_pattern[1:] if negated else raw_pattern).lower()
-        if not pattern:
-            continue
-        if fnmatch.fnmatchcase(lowered, pattern) or fnmatch.fnmatchcase(basename, pattern):
-            ignored = not negated
-    return ignored
+    return _matcher(tuple(patterns))(lowered, basename)

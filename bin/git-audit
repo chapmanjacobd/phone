@@ -32,6 +32,7 @@ update seen files. ] and [ still move in walk order.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import shutil
@@ -380,6 +381,11 @@ def audit_files(root, patterns=None):
     """Return the tracked code files at HEAD in path order."""
     if patterns is None:
         patterns = review_patterns()
+    return list(_audit_files(root, tuple(patterns)))
+
+
+@functools.cache
+def _audit_files(root, patterns):
     regular = [
         (mode, oid, path)
         for mode, kind, oid, path in head_tree_entries(root)
@@ -398,12 +404,22 @@ def audit_files(root, patterns=None):
     return files
 
 
+@functools.cache
+def parent_map(root):
+    """Return each HEAD ancestor's first parent, or None for a root commit."""
+    result = git(root, ["rev-list", "--parents", "HEAD"])
+    if result.returncode != 0:
+        raise AuditError(result.stderr.strip() or "HEAD does not name a commit")
+    parents = {}
+    for line in result.stdout.splitlines():
+        commit, *rest = line.split()
+        parents[commit] = rest[0] if rest else None
+    return parents
+
+
 def first_parent(root, sha):
     """Return *sha*'s first parent commit ID, or None for a root commit."""
-    result = git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^1"])
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip() or None
+    return parent_map(root).get(sha)
 
 
 def commit_list(root, reverse=False):
