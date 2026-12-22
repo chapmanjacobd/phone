@@ -195,6 +195,31 @@ def test_approve_advances_to_new_files_before_stale_approvals(
     assert "ALPHA TWO" not in out
 
 
+def test_mixed_unapproved_and_stale_files_resume_and_advance_in_order(
+    gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Resume and approve visit all never-approved files before any stale approval."""
+    git_repo.commit_file("a.py", "ALPHA\n", "a")
+    git_repo.commit_file("b.py", "BETA\n", "b")
+    assert review(gp, monkeypatch, "y\ny\nq\n") == 0
+    git_repo.commit_file("a.py", "ALPHA TWO\n", "update a")
+    git_repo.commit_file("c.py", "GAMMA\n", "new c")
+    git_repo.commit_file("d.py", "DELTA\n", "new d")
+    git_repo.commit_file("b.py", "BETA TWO\n", "update b")
+    capsys.readouterr()
+
+    assert review(gp, monkeypatch, "y\ny\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert out.index("GAMMA") < out.index("DELTA") < out.index("ALPHA TWO")
+    assert "BETA TWO" not in out
+
+    assert review(gp, monkeypatch, "y\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert out.index("ALPHA TWO") < out.index("BETA TWO")
+
+
 def test_stale_approval_shows_diff_from_approved_version(
     gp, git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
