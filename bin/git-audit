@@ -1204,6 +1204,28 @@ class HistoryReviewer:
         return self.loop()
 
 
+# ------------------------------------------------------------------------ stats
+
+
+def print_stats(root):
+    """Print audited, changed, and unaudited counts for HEAD's code files."""
+    head = {entry.path: entry.oid for entry in audit_files(root)}
+    seen = load_seen(root, migrate=False)
+    audited = sum(1 for path, oid in head.items() if seen.get(path) == oid)
+    changed = sum(1 for path, oid in head.items() if path in seen and seen[path] != oid)
+    unaudited = sum(1 for path in head if path not in seen)
+    stale = sum(1 for path in seen if path not in head)
+    total = len(head)
+    coverage = 100 * audited / total if total else 100.0
+    print()
+    print(f"code files at HEAD: {total}")
+    print(f"  audited:    {audited}")
+    print(f"  changed:    {changed}")
+    print(f"  unaudited:  {unaudited}")
+    print(f"  stale seen entries (no longer at HEAD): {stale}")
+    print(f"  coverage:   {coverage:.1f}%")
+
+
 # ------------------------------------------------------------------------ main
 
 
@@ -1253,7 +1275,9 @@ def main(argv):
             reviewer = OneFileReviewer(root, style, not opts.no_pager, opts.dry_run, opts.reverse)
         else:
             reviewer = HistoryReviewer(root, style, not opts.no_pager, opts.dry_run, opts.reverse)
-        return reviewer.run()
+        code = reviewer.run()
+        print_stats(root)
+        return code
     except AuditError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return 2
