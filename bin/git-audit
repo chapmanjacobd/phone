@@ -39,6 +39,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -381,11 +382,14 @@ def audit_files(root, patterns=None):
     """Return the tracked code files at HEAD in path order."""
     if patterns is None:
         patterns = review_patterns()
-    return list(_audit_files(root, tuple(patterns)))
+    head = git(root, ["rev-parse", "--verify", "HEAD"])
+    if head.returncode != 0:
+        raise AuditError(head.stderr.strip() or "HEAD does not name a commit")
+    return list(_audit_files(root, tuple(patterns), head.stdout.strip()))
 
 
 @functools.cache
-def _audit_files(root, patterns):
+def _audit_files(root, patterns, head):
     regular = [
         (mode, oid, path)
         for mode, kind, oid, path in head_tree_entries(root)
