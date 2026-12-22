@@ -57,6 +57,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import git_state
+from git_io import configure_stdio
+
+configure_stdio()
 
 PROG = "git review"
 PENDING_REF = "refs/git-review/pending-assistant"

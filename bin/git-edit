@@ -10,6 +10,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 PROG = "git edit"
 USAGE = f"""usage: {PROG} [--require-selection] [<commit>[:<path>]]
        {PROG} [--require-selection] <commit> <path>

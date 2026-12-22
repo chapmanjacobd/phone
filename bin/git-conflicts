@@ -46,6 +46,10 @@ import subprocess
 import sys
 import tempfile
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 # ---------------------------------------------------------------- file access
 
 

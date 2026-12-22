@@ -35,6 +35,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 ABSORB_PATH = Path(__file__).resolve().with_name("git-absorb")
 
 

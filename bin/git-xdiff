@@ -12,7 +12,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from git_io import configure_stdio
 from git_x import GitX, GxError, glob_matches
+
+configure_stdio()
 
 USAGE = """usage: git xdiff [diff-options] <a> <b> [-- <glob>...]
 

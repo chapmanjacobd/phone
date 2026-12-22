@@ -6,6 +6,10 @@ from __future__ import annotations
 import subprocess
 import sys
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 USAGE = """usage: git filesize-diff [--cached] [<rev-list-options>...]
 
 Show file size changes between two commits or the index and a commit.

@@ -11,6 +11,10 @@ import subprocess
 import sys
 from collections import defaultdict
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 
 def get_diff(args):
     try:
@@ -25,7 +29,14 @@ def get_diff(args):
                 f"{args.commit_hash}^",
                 args.commit_hash,
             ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
     except subprocess.CalledProcessError as e:
         print(f"Error calling git: {e}", file=sys.stderr)
         sys.exit(1)
@@ -63,7 +74,14 @@ def get_diff_stats(args, filename):
                 '--',
                 filename,
             ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
         match = re.match(r'(\d+)\s+(\d+)\s+.*', result.stdout)
         if match:
             return {'added': int(match.group(1)), 'deleted': int(match.group(2))}
@@ -117,7 +135,14 @@ def get_diff_line(args, filename):
                 '--',
                 filename,
             ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8')
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
     except subprocess.CalledProcessError as e:
         print(f"Error getting diff lines for {filename}: {e}", file=sys.stderr)
     else:

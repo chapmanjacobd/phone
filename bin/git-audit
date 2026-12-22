@@ -39,13 +39,15 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import git_review_ignore as review_ignore
 import git_state
+from git_io import configure_stdio
+
+configure_stdio()
 
 PROG = "git audit"
 STATE_DIR = "git-audit"

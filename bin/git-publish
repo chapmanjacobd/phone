@@ -48,6 +48,9 @@ from pathlib import Path
 
 import git_review_ignore as review_ignore
 import git_state
+from git_io import configure_stdio
+
+configure_stdio()
 
 PROG = "git publish"
 STATE_DIR = "git-publish"

@@ -52,6 +52,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 PROG = "git squash-fixups"
 LOG = logging.getLogger("git-squash-fixups")
 FIXUP_PREFIX = "fixup! "
@@ -884,12 +888,12 @@ def edit_assignments(plan: Plan) -> bool:
         prefix="squash-fixups-plan-", suffix=".txt", text=True
     )
     path = Path(name)
-    with os.fdopen(handle, "w") as stream:
+    with os.fdopen(handle, "w", encoding="utf-8", errors="surrogateescape") as stream:
         stream.write(render_todo(plan))
     try:
         while True:
             open_editor(path)
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8", errors="surrogateescape")
             try:
                 assignments = parse_todo(text, plan)
             except SquashError as exc:

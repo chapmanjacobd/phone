@@ -7,6 +7,10 @@ import os
 import subprocess
 import sys
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 NAME = "git-worktree-merge"
 
 

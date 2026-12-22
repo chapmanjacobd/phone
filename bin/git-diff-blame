@@ -9,6 +9,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 HUNK_RE = re.compile(
     r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? "
     r"\+(?P<new_start>\d+)(?:,(?P<new_count>\d+))? @@"
@@ -20,8 +24,7 @@ def run_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
         ["git", *arguments],
         encoding="utf-8",
         errors="surrogateescape",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         check=False,
     )
 
@@ -213,8 +216,7 @@ def render_path(revision: str, path: str, staged: bool) -> bool:
     if staged:
         index_contents = subprocess.run(
             ["git", "show", f":{path}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
         )
         if index_contents.returncode == 0:

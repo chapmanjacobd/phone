@@ -7,6 +7,10 @@ import os
 import subprocess
 import sys
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 USAGE = """Usage: git grep-branches [options] <pattern> [-- <pathspec>...]
 
 Search every local and remote branch without checking it out. Git grep options

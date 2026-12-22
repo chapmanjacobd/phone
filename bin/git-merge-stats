@@ -7,6 +7,10 @@ import subprocess
 import sys
 from collections import Counter
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 
 class ProcessError(Exception):
     """A git command that was expected to succeed failed."""

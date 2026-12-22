@@ -54,6 +54,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from git_io import configure_stdio
+
+configure_stdio()
+
 PROG = "git absorb"
 LOG = logging.getLogger("git-absorb")
 AUTHOR_DATE_RE = re.compile(r"-?\d+ [+-]\d{4}")
