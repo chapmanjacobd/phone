@@ -446,3 +446,93 @@ def test_one_file_audit_resumes_at_new_files_before_updates(
     out = capsys.readouterr().out
     assert "beta one" in out
     assert "alpha two" not in out
+
+
+def test_one_file_audit_mixed_seen_unseen_and_updated_files_in_order(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Resume and advance visit all new files before any updated seen file."""
+    git_repo.commit_file("a.py", "alpha one\n", "a")
+    git_repo.commit_file("b.py", "beta one\n", "b")
+    assert review(ga, monkeypatch, "y\ny\n", "--one-file") == 0
+    git_repo.commit_file("a.py", "alpha two\n", "update a")
+    git_repo.commit_file("c.py", "gamma one\n", "new c")
+    git_repo.commit_file("d.py", "delta one\n", "new d")
+    git_repo.commit_file("b.py", "beta two\n", "update b")
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "y\ny\nq\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert out.index("gamma one") < out.index("delta one") < out.index("alpha two")
+    assert "beta two" not in out
+
+    assert review(ga, monkeypatch, "y\nq\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert out.index("alpha two") < out.index("beta two")
+
+
+def test_one_file_audit_resumes_from_migrated_legacy_state(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Legacy entries keep their meaning after import: stale is an update, malformed is new."""
+    git_repo.commit_file("a.py", "alpha one\n", "a")
+    git_repo.commit_file("b.py", "beta one\n", "b")
+    git_repo.commit_file("c.py", "gamma one\n", "c")
+    legacy = git_repo.git_dir() / "git-audit" / "seen.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seen": {
+                    "a.py": git_repo.output("rev-parse", "HEAD:a.py"),
+                    "b.py": 123,
+                    "c.py": git_repo.output("rev-parse", "HEAD:c.py"),
+                },
+            }
+        )
+    )
+    git_repo.commit_file("a.py", "alpha two\n", "update a")
+    git_repo.commit_file("d.py", "delta one\n", "new d")
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert "beta one" in out
+    assert "alpha two" not in out
+    assert not legacy.exists()
+
+    assert review(ga, monkeypatch, "y\nq\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert "delta one" in out
+    assert "alpha two" not in out
+
+
+def test_existing_sqlite_state_wins_over_leftover_legacy_file(
+    ga,
+    git_repo: GitRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A leftover legacy file is not re-imported once SQLite state exists."""
+    git_repo.commit_file("a.py", "alpha one\n", "a")
+    assert review(ga, monkeypatch, "y\n", "--one-file") == 0
+    legacy = git_repo.git_dir() / "git-audit" / "seen.json"
+    legacy.write_text(json.dumps({"version": 1, "seen": {"a.py": "0" * 40}}))
+    capsys.readouterr()
+
+    assert review(ga, monkeypatch, "q\n", "--one-file") == 0
+
+    out = capsys.readouterr().out
+    assert "already seen" in out
+    assert "alpha one" not in out
