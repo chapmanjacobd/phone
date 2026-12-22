@@ -13,6 +13,14 @@ import pytest
 from conftest import GitRepo
 
 
+@pytest.fixture(autouse=True)
+def allow_bare_repository_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let test helpers run git -C on bare repos despite safe.bareRepository=explicit."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "all")
+
+
 @pytest.fixture
 def gp(load_script):
     """Load the git-publish script as a module."""
