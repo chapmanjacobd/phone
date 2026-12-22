@@ -579,6 +579,48 @@ def fetch_remote_tip(root, public, remote, branch):
     return sha
 
 
+def copy_approved_blobs(root, public, approved, tmpdir):
+    """Copy approved blobs into the public object store; return private-to-public blob IDs."""
+    blob_paths = {}
+    for path, (blob, _mode) in sorted(approved.items()):
+        blob_paths.setdefault(blob, path)
+    if not blob_paths:
+        return {}
+    blobs = list(blob_paths)
+    listing = git_bytes(root, ["cat-file", "--batch"], input=("\n".join(blobs) + "\n").encode())
+    if listing.returncode != 0:
+        raise PublishError(listing.stderr.decode(errors="replace").strip() or "could not read approved blobs")
+    contents = {}
+    offset = 0
+    output = listing.stdout
+    for blob in blobs:
+        newline = output.index(b"\n", offset)
+        header = output[offset:newline].split()
+        offset = newline + 1
+        if len(header) != 3 or header[0].decode() != blob or header[1] != b"blob":
+            raise PublishError(f"cannot read approved blob for {blob_paths[blob]}")
+        size = int(header[2])
+        contents[blob] = output[offset : offset + size]
+        offset += size + 1
+    staged_paths = []
+    for index, blob in enumerate(blobs):
+        staged = os.path.join(tmpdir, f"blob-{index}")
+        with open(staged, "wb") as handle:
+            handle.write(contents[blob])
+        staged_paths.append(staged)
+    hashed = git_bytes(
+        root,
+        ["--git-dir", str(public), "hash-object", "-w", "--stdin-paths"],
+        input=("\n".join(staged_paths) + "\n").encode(),
+    )
+    if hashed.returncode != 0:
+        raise PublishError(hashed.stderr.decode(errors="replace").strip() or "cannot copy approved blobs")
+    public_ids = hashed.stdout.decode().split()
+    if len(public_ids) != len(blobs):
+        raise PublishError("cannot copy approved blobs")
+    return dict(zip(blobs, public_ids))
+
+
 def build_public_tree(root, public, approved):
     """Copy approved blobs into the public object store and write a tree."""
     tmpdir = tempfile.mkdtemp(prefix="git-publish-public-")
@@ -589,32 +631,19 @@ def build_public_tree(root, public, approved):
         result = git(root, ["--git-dir", str(public), "read-tree", "--empty"], env=env)
         if result.returncode != 0:
             raise PublishError(result.stderr.strip() or "could not empty public index")
-        for path, (blob, mode) in sorted(approved.items()):
-            content = git_bytes(root, ["cat-file", "blob", blob])
-            if content.returncode != 0:
-                raise PublishError(f"cannot read approved blob for {path}")
-            hashed = git_bytes(
-                root,
-                ["--git-dir", str(public), "hash-object", "-w", "--stdin"],
-                input=content.stdout,
-            )
-            if hashed.returncode != 0:
-                raise PublishError(f"cannot copy approved blob for {path}")
-            public_blob = hashed.stdout.decode().strip()
+        public_blobs = copy_approved_blobs(root, public, approved, tmpdir)
+        index_info = "".join(
+            f"{mode} {public_blobs[blob]}\t{path}\0" for path, (blob, mode) in sorted(approved.items())
+        )
+        if index_info:
             result = git(
                 root,
-                [
-                    "--git-dir",
-                    str(public),
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    f"{mode},{public_blob},{path}",
-                ],
+                ["--git-dir", str(public), "update-index", "-z", "--index-info"],
                 env=env,
+                input=index_info,
             )
             if result.returncode != 0:
-                raise PublishError(result.stderr.strip() or f"could not add {path}")
+                raise PublishError(result.stderr.strip() or "could not add approved files")
         result = git(root, ["--git-dir", str(public), "write-tree"], env=env)
         if result.returncode != 0:
             raise PublishError(result.stderr.strip() or "could not write public tree")
