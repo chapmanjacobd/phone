@@ -1,4 +1,4 @@
 # Defined interactively
-function rg.hidden
-    rg -uu --hidden $argv | rg '(/\.|^\.)'
+function rg.hidden --wraps='rg'
+    rg -uu --hidden --max-columns=0 $argv | rg '(/\.|^\.)'
 end
