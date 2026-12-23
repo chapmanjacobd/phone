@@ -44,10 +44,9 @@ if ((fetch)); then
     git fetch --all --prune
 fi
 
-printf 'Legend: ↑ unpushed, ↓ unpulled\n\n'
-printf '%-2s %-40s %-12s %s\n' '' BRANCH STATUS UPSTREAM
+printf '%-40s %-12s %s\n' BRANCH STATUS UPSTREAM
 
-while IFS=$'\t' read -r head branch upstream; do
+while IFS=$'\t' read -r branch upstream; do
     [[ -n "$branch" ]] || continue
 
     if [[ -z "$upstream" ]]; then
@@ -67,13 +66,18 @@ while IFS=$'\t' read -r head branch upstream; do
             arrows+="↓$behind"
         fi
         status="${arrows:-=}"
-        upstream_display="$upstream"
+        simple_upstream="${upstream#*/}"
+        if [[ "$simple_upstream" == "$branch" ]]; then
+            upstream_display=''
+        else
+            upstream_display="$upstream"
+        fi
     fi
 
-    printf '%-2s %-40s %-12s %s\n' "$head" "$branch" "$status" "$upstream_display"
+    printf '%-40s %-12s %s\n' "$branch" "$status" "$upstream_display"
 done < <(
     git for-each-ref \
         --sort=refname \
-        --format='%(HEAD)%09%(refname:short)%09%(upstream:short)' \
+        --format='%(refname:short)%09%(upstream:short)' \
         refs/heads
 )
