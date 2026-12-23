@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 
@@ -195,3 +196,89 @@ def test_worktree_branch_equivalent_to_target_is_kept(git_repo, run_fish, tmp_pa
 
     assert result.returncode == 0, result.stderr
     assert branch_exists(repo, "checked-out")
+
+
+def create_imerge_state(repo, name: str, commit: str, *, scratch: bool = False) -> None:
+    """Create the refs that git-imerge uses for one merge state."""
+    blob = repo.run_git("hash-object", "-w", "--stdin", input="{}\n").stdout.strip()
+    repo.run_git("update-ref", f"refs/imerge/{name}/state", blob)
+    repo.run_git("update-ref", f"refs/imerge/{name}/auto/1-1", commit)
+    if scratch:
+        repo.run_git("update-ref", f"refs/heads/imerge/{name}", commit)
+
+
+def imerge_refs(repo) -> list[str]:
+    """Return all refs written by git-imerge."""
+    return repo.output("for-each-ref", "--format=%(refname)", "refs/imerge").splitlines()
+
+
+def test_old_imerge_state_is_removed_with_its_scratch_branch(git_repo, run_fish) -> None:
+    """Old imerge refs and the scratch branch are deleted together."""
+    repo = git_repo
+    commit = repo.commit_file("base.txt", "base\n", "base")
+    create_imerge_state(repo, "old-merge", commit, scratch=True)
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert imerge_refs(repo) == []
+    assert not branch_exists(repo, "imerge/old-merge")
+    assert "Old imerge states" in result.stdout
+    assert "old-merge" in result.stdout
+
+
+def test_old_imerge_state_with_nested_name_is_removed(git_repo, run_fish) -> None:
+    """Imerge names containing slashes are grouped and removed correctly."""
+    repo = git_repo
+    commit = repo.commit_file("base.txt", "base\n", "base")
+    create_imerge_state(repo, "topic/old-merge", commit)
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert imerge_refs(repo) == []
+
+
+def test_fresh_imerge_state_is_kept(git_repo, run_fish, monkeypatch) -> None:
+    """Imerge state newer than the threshold is left alone."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    now = str(int(time.time()))
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{now} +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{now} +0000")
+    fresh = repo.commit_file("fresh.txt", "fresh\n", "fresh")
+    create_imerge_state(repo, "fresh-merge", fresh)
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert "refs/imerge/fresh-merge/state" in imerge_refs(repo)
+    assert "fresh-merge" not in result.stdout
+
+
+def test_dry_run_keeps_old_imerge_state(git_repo, run_fish) -> None:
+    """--dry-run reports old imerge state without deleting it."""
+    repo = git_repo
+    commit = repo.commit_file("base.txt", "base\n", "base")
+    create_imerge_state(repo, "old-merge", commit)
+
+    result = run_fish("git-tidy", "main", "--dry-run", "--no-fetch", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert "dry run: would delete the old imerge states above" in result.stdout
+    assert "refs/imerge/old-merge/state" in imerge_refs(repo)
+
+
+def test_checked_out_imerge_scratch_branch_is_kept(git_repo, run_fish, tmp_path: Path) -> None:
+    """Old imerge state is kept while its scratch branch is checked out."""
+    repo = git_repo
+    commit = repo.commit_file("base.txt", "base\n", "base")
+    create_imerge_state(repo, "active-merge", commit, scratch=True)
+    worktree = tmp_path.parent / f"{tmp_path.name}-imerge-worktree"
+    repo.run_git("worktree", "add", "-q", str(worktree), "imerge/active-merge")
+
+    result = run_fish("git-tidy", "main", "--no-fetch", "-y", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert "refs/imerge/active-merge/state" in imerge_refs(repo)
+    assert branch_exists(repo, "imerge/active-merge")

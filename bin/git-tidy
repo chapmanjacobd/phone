@@ -3,6 +3,7 @@ set -l dry_run 0
 set -l skip_fetch 0
 set -l assume_yes 0
 set -l stash_days 30
+set -l imerge_days 30
 set -l target
 
 for arg in $argv
@@ -17,6 +18,12 @@ for arg in $argv
             set stash_days (string replace -- '--stash-days=' '' $arg)
             if not string match -qr '^[0-9]+$' -- "$stash_days"
                 echo "git tidy: --stash-days expects a whole number of days" >&2
+                return 2
+            end
+        case '--imerge-days=*'
+            set imerge_days (string replace -- '--imerge-days=' '' $arg)
+            if not string match -qr '^[0-9]+$' -- "$imerge_days"
+                echo "git tidy: --imerge-days expects a whole number of days" >&2
                 return 2
             end
         case '-*'
@@ -310,6 +317,126 @@ if test (count $stash_lines) -gt 0
             end
             if not git stash drop -q "stash@{$idx}"
                 set maintenance_status 1
+            end
+        end
+    end
+end
+
+set -l imerge_refs (git for-each-ref --format='%(refname)' refs/imerge 2>/dev/null)
+set -l imerge_names
+for ref in $imerge_refs
+    set -l name ''
+    if string match -q 'refs/imerge/*/state' -- "$ref"
+        set name (string replace -r '^refs/imerge/(.*)/state$' '$1' -- "$ref")
+    else
+        set name (string replace -r '^refs/imerge/(.*)/(auto|manual)/[0-9]+-[0-9]+$' '$1' -- "$ref")
+        if test "$name" = "$ref"
+            set name ''
+        end
+    end
+    if test -n "$name"; and not contains -- "$name" $imerge_names
+        set -a imerge_names "$name"
+    end
+end
+
+if test (count $imerge_names) -gt 0
+    set -l checked_out_branches
+    for line in (git worktree list --porcelain 2>/dev/null)
+        if string match -q 'branch refs/heads/*' -- "$line"
+            set -a checked_out_branches (string replace 'branch refs/heads/' '' -- "$line")
+        end
+    end
+
+    set -l now (date +%s)
+    set -l old_imerge_names
+    set -l old_imerge_ages
+    set -l old_imerge_counts
+    set -l old_imerge_snapshots
+    for name in $imerge_names
+        set -l latest 0
+        for ts in (git for-each-ref --format='%(committerdate:unix)' "refs/imerge/$name" 2>/dev/null)
+            if string match -qr '^[0-9]+$' -- "$ts"; and test "$ts" -gt "$latest"
+                set latest "$ts"
+            end
+        end
+        if test "$latest" -eq 0
+            continue
+        end
+
+        set -l age_days (math -s0 "($now - $latest) / 86400")
+        if test $age_days -lt $imerge_days
+            continue
+        end
+        if contains -- "imerge/$name" $checked_out_branches
+            continue
+        end
+
+        set -l refs (git for-each-ref --format='%(objectname) %(refname)' "refs/imerge/$name" "refs/heads/imerge/$name" 2>/dev/null)
+        set -a old_imerge_names "$name"
+        set -a old_imerge_ages "$age_days"
+        set -a old_imerge_counts (count $refs)
+        set -a old_imerge_snapshots (string join ';' $refs)
+    end
+
+    if test (count $old_imerge_names) -gt 0
+        echo "Old imerge states (older than $imerge_days days):"
+        for i in (seq (count $old_imerge_names))
+            printf '  %s (%s days old; %s refs)\n' $old_imerge_names[$i] $old_imerge_ages[$i] $old_imerge_counts[$i]
+        end
+
+        set -l should_delete 0
+        if test $dry_run -eq 1
+            echo "dry run: would delete the old imerge states above"
+        else if test $assume_yes -eq 1
+            set should_delete 1
+        else
+            read -P 'Delete these imerge states? [y/N] ' response
+            if string match -q -r '^[Yy]' -- "$response"
+                set should_delete 1
+            else
+                echo "Skipped old imerge state deletion."
+            end
+        end
+
+        if test $should_delete -eq 1
+            for i in (seq (count $old_imerge_names))
+                set -l name $old_imerge_names[$i]
+                set -l current_refs (git for-each-ref --format='%(objectname) %(refname)' "refs/imerge/$name" "refs/heads/imerge/$name" 2>/dev/null)
+                if test (string join ';' $current_refs) != "$old_imerge_snapshots[$i]"
+                    echo "git tidy: imerge state changed during review; skipping: $name" >&2
+                    set maintenance_status 1
+                    continue
+                end
+
+                set -l scratch_checked_out 0
+                for line in (git worktree list --porcelain 2>/dev/null)
+                    if test "$line" = "branch refs/heads/imerge/$name"
+                        set scratch_checked_out 1
+                    end
+                end
+                if test $scratch_checked_out -eq 1
+                    echo "git tidy: imerge state is checked out in a worktree; skipping: $name" >&2
+                    continue
+                end
+
+                set -l update_input
+                for line in $current_refs
+                    set -l parts (string split -m 1 ' ' -- "$line")
+                    set -a update_input "delete $parts[2] $parts[1]"
+                end
+                if test (count $update_input) -gt 0
+                    if not printf '%s\n' $update_input | git update-ref --stdin
+                        set maintenance_status 1
+                        continue
+                    end
+                end
+
+                set -l default_imerge (git config --get imerge.default 2>/dev/null)
+                if test "$default_imerge" = "$name"
+                    if not git config --unset imerge.default
+                        set maintenance_status 1
+                    end
+                end
             end
         end
     end
