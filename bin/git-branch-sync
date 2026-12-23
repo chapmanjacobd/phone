@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+die() {
+    printf 'git branch-sync: %s\n' "$*" >&2
+    exit 1
+}
+
+fetch=0
+while (($# > 0)); do
+    case $1 in
+        --fetch)
+            fetch=1
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: git branch-sync [--fetch]
+
+Show each local branch's relationship to its configured upstream.
+
+  ↑N  N unpushed commits
+  ↓N  N unpulled commits
+  =   synchronized
+  ?   no upstream configured
+  !   configured upstream is unavailable
+
+By default, use the currently available remote-tracking refs. --fetch refreshes
+all remotes before reporting.
+EOF
+            exit 0
+            ;;
+        *)
+            die "unknown option: $1"
+            ;;
+    esac
+    shift
+done
+
+git rev-parse --git-dir >/dev/null 2>&1 ||
+    die 'run this inside a Git repository'
+
+if ((fetch)); then
+    git fetch --all --prune
+fi
+
+printf 'Legend: ↑ unpushed, ↓ unpulled\n\n'
+printf '%-2s %-40s %-12s %s\n' '' BRANCH STATUS UPSTREAM
+
+while IFS=$'\t' read -r head branch upstream; do
+    [[ -n "$branch" ]] || continue
+
+    if [[ -z "$upstream" ]]; then
+        status='?'
+        upstream_display='(none)'
+    elif ! git rev-parse --verify --quiet "$upstream^{commit}" >/dev/null; then
+        status='!'
+        upstream_display="$upstream (unavailable)"
+    else
+        counts=$(git rev-list --left-right --count "$upstream...$branch")
+        read -r behind ahead <<<"$counts"
+        arrows=''
+        if ((ahead > 0)); then
+            arrows+="↑$ahead "
+        fi
+        if ((behind > 0)); then
+            arrows+="↓$behind"
+        fi
+        status="${arrows:-=}"
+        upstream_display="$upstream"
+    fi
+
+    printf '%-2s %-40s %-12s %s\n' "$head" "$branch" "$status" "$upstream_display"
+done < <(
+    git for-each-ref \
+        --sort=refname \
+        --format='%(HEAD)%09%(refname:short)%09%(upstream:short)' \
+        refs/heads
+)
