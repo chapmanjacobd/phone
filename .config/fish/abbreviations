@@ -347,6 +347,7 @@ abbr -a -- xpaste 'cb -r'
 abbr -a -- yt.ogg yta
 abbr -a -- wtep wt -OOO --lower 12 --upper 25
 abbr -a -- gitc git checkout
+abbr -a --command git -- branches branch
 abbr -a -- gitb git checkout -b
 abbr -a -- curl curl -s
 abbr -a -- gdh git diff HEAD^
