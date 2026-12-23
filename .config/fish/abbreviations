@@ -45,7 +45,6 @@ abbr -a -- taxes repeat wt -db /data/data/com.termux/files/home/lb/tax.db -u dur
 abbr -a -- grm git restore --staged --worktree --
 abbr -a -- pkill pkill -f
 abbr -a -- pgrep pgrep -fa
-abbr -a -- sshh 'ssh pakon -t tmux new-session -A -s phone "\'fish -c home.clean; exec fish\'"'
 
 # Abbreviations for portable commands imported from ~/
 abbr -a -- accumulate lines.accumulate
@@ -1146,3 +1145,4 @@ abbr -a -- yt.channel.playlist.pl yt.channel.playlist
 abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
 abbr -a -- sde apt.uninstall
 abbr -a -- sdu apt upgrade
+abbr -a -- sshh 'ssh pakon -t tmux new-session -A -D -s phone "\'fish -c home.clean; exec fish\'"'
