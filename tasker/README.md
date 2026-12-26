@@ -659,33 +659,6 @@ The profile is hidden from Tasker's Running Tasks notification. `ExtraDimOn`
 and `ExtraDimOff` are hidden there too, so the nightly dim and the morning
 cleanup do not flash a task entry.
 
-## Battery protection
-
-The tracked config contains:
-
-- Profile `Battery Protection` (Power connected)
-- Profile `Battery Protection Morning` (06:00-07:00)
-- Task `Battery Protection Check` (sets the 80% cap or full charge)
-- Profile `Battery Protection Unplugged` (Power disconnected)
-- Task `Battery Protection Cap` (restores the 80% cap)
-- Profile `Battery Protection Test` (manual intent trigger)
-
-The phone's Battery protection mode is stored in the secure setting
-`security_pc_secure_protect_mode_key`: `0` is Charge fully, `1` is Intelligent
-charging, and `2` is Battery protection, which stops charging at 80%. The
-Power-connected profile runs the check once when charging starts. The morning
-profile sets Charge fully at 06:00 and restores the cap at 07:00, so the battery
-tops up to 100% during the last hour before the morning routine. Disconnecting
-the charger restores the cap. Change the `%TIME` bounds in
-`Battery Protection Check` and the morning profile to match a different wake
-time.
-
-Trigger the check without waiting for the morning window:
-
-```sh
-adb shell am broadcast -a com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST
-```
-
 ## Shizuku
 
 Several helpers need `rish`: `restore.py` for the bootstrap restore,
@@ -985,12 +958,6 @@ The "on" side of the schedule stays on the existing state contexts
 (`Time + Power`, `Time + ADB`, `Time + Display`). Tasker evaluates those when it
 starts, so a Tasker start inside the night window still applies the night state;
 the reconcile task repairs only the transitions that are already past.
-
-Not every missed action can be replayed. The `Battery Protection Morning`
-window is 06:00-07:00 and its purpose is to top the battery up during that hour.
-On a reboot day Tasker may stay down until the first unlock, so the reconcile
-task can restore the 80% cap but cannot replay the full charge. Move
-`Reboot Every 3 Days` after 07:00 if that morning top-up matters.
 
 ## Setup integration
 

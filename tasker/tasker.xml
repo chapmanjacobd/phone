@@ -267,47 +267,6 @@
 			<Str sr="arg4" ve="3"/>
 		</Event>
 	</Profile>
-	<Profile sr="prof77" ve="2">
-		<cdate>1795928292435</cdate>
-		<edate>1795928292435</edate>
-		<flags>11</flags>
-		<id>77</id>
-		<mid0>78</mid0>
-		<nme>Battery Protection</nme>
-		<State sr="con0" ve="2">
-			<code>10</code>
-			<Int sr="arg0" val="0"/>
-		</State>
-	</Profile>
-	<Profile sr="prof78" ve="2">
-		<cdate>1795928292435</cdate>
-		<edate>1795928292435</edate>
-		<flags>11</flags>
-		<id>78</id>
-		<mid0>79</mid0>
-		<nme>Battery Protection Unplugged</nme>
-		<State sr="con0" ve="2">
-			<code>10</code>
-			<pin>true</pin>
-			<Int sr="arg0" val="0"/>
-		</State>
-	</Profile>
-	<Profile sr="prof79" ve="2">
-		<cdate>1795928292435</cdate>
-		<edate>1795928292435</edate>
-		<flags>11</flags>
-		<id>79</id>
-		<mid0>78</mid0>
-		<nme>Battery Protection Test</nme>
-		<Event sr="con0" ve="2">
-			<code>599</code>
-			<Str sr="arg0" ve="3">com.chapmanjacobd.phone.BATTERY_PROTECTION_TEST</Str>
-			<Int sr="arg1" val="0"/>
-			<Int sr="arg2" val="0"/>
-			<Str sr="arg3" ve="3"/>
-			<Str sr="arg4" ve="3"/>
-		</Event>
-	</Profile>
 	<Profile sr="prof8" ve="2">
 		<cdate>1665101576521</cdate>
 		<edate>1793827408672</edate>
@@ -474,21 +433,6 @@
 			<Str sr="arg3" ve="3"/>
 			<Str sr="arg4" ve="3"/>
 		</Event>
-	</Profile>
-	<Profile sr="prof92" ve="2">
-		<cdate>1796000000000</cdate>
-		<edate>1796000000000</edate>
-		<flags>11</flags>
-		<id>92</id>
-		<mid0>78</mid0>
-		<mid1>79</mid1>
-		<nme>Battery Protection Morning</nme>
-		<Time sr="con0">
-			<fh>6</fh>
-			<fm>0</fm>
-			<th>7</th>
-			<tm>0</tm>
-		</Time>
 	</Profile>
 	<Profile sr="prof93" ve="2">
 		<cdate>1796000000000</cdate>
@@ -783,8 +727,8 @@
 		<id>{{UUID_1}}</id>
 		<mdate>1795820606971</mdate>
 		<name>Base</name>
-		<pids>2,8,9,29,54,56,59,62,64,69,70,71,72,73,74,75,76,77,78,79,80,81,87,88,89,90,91,92,93,94,95,96,97,98,99,100,9900,9901,9902,9903,9904,9905,9906,9907,9908,9909,9910,9911,9912</pids>
-		<tids>6,10,4,13,14,16,18,21,22,23,24,28,53,55,58,64,69,70,72,73,74,75,76,78,79,81,87,88,89,90,91,92,93,94,95,96,97,9900,9901,9902,9903,9904,9905,9906,9911,9912</tids>
+		<pids>2,8,9,29,54,56,59,62,64,69,70,71,72,73,74,75,76,80,81,87,88,89,90,91,93,94,95,96,97,98,99,100,9900,9901,9902,9903,9904,9905,9906,9907,9908,9909,9910,9911,9912</pids>
+		<tids>6,10,4,13,14,16,18,21,22,23,24,28,53,55,58,64,69,70,72,73,74,75,76,81,87,88,89,90,91,92,93,94,95,96,97,9900,9901,9902,9903,9904,9905,9906,9911,9912</tids>
 		<Img sr="icon" ve="2">
 			<nme>mw_action_home</nme>
 		</Img>
@@ -2143,68 +2087,6 @@ The &amp;lt;B&amp;gt;exit code&amp;lt;/B&amp;gt; of the command.0 often means su
 			<Str sr="arg7" ve="3"/>
 			<Int sr="arg8" val="0"/>
 			<Int sr="arg9" val="0"/>
-		</Action>
-	</Task>
-	<Task sr="task78">
-		<cdate>1795928292435</cdate>
-		<edate>1795928292435</edate>
-		<id>78</id>
-		<nme>Battery Protection Check</nme>
-		<pri>6</pri>
-		<showinnot>false</showinnot>
-		<Action sr="act0" ve="7">
-			<code>37</code>
-			<ConditionList sr="if">
-				<bool0>And</bool0>
-				<Condition sr="c0" ve="3">
-					<lhs>%TIME</lhs>
-					<op>7</op>
-					<rhs>5.99</rhs>
-				</Condition>
-				<Condition sr="c1" ve="3">
-					<lhs>%TIME</lhs>
-					<op>6</op>
-					<rhs>7.00</rhs>
-				</Condition>
-			</ConditionList>
-		</Action>
-		<Action sr="act1" ve="7">
-			<code>235</code>
-			<Int sr="arg0" val="1"/>
-			<Str sr="arg1" ve="3">security_pc_secure_protect_mode_key</Str>
-			<Str sr="arg2" ve="3">0</Str>
-			<Int sr="arg3" val="0"/>
-			<Str sr="arg4" ve="3"/>
-		</Action>
-		<Action sr="act2" ve="7">
-			<code>43</code>
-		</Action>
-		<Action sr="act3" ve="7">
-			<code>235</code>
-			<Int sr="arg0" val="1"/>
-			<Str sr="arg1" ve="3">security_pc_secure_protect_mode_key</Str>
-			<Str sr="arg2" ve="3">2</Str>
-			<Int sr="arg3" val="0"/>
-			<Str sr="arg4" ve="3"/>
-		</Action>
-		<Action sr="act4" ve="7">
-			<code>38</code>
-		</Action>
-	</Task>
-	<Task sr="task79">
-		<cdate>1795928292435</cdate>
-		<edate>1795928292435</edate>
-		<id>79</id>
-		<nme>Battery Protection Cap</nme>
-		<pri>6</pri>
-		<showinnot>false</showinnot>
-		<Action sr="act0" ve="7">
-			<code>235</code>
-			<Int sr="arg0" val="1"/>
-			<Str sr="arg1" ve="3">security_pc_secure_protect_mode_key</Str>
-			<Str sr="arg2" ve="3">2</Str>
-			<Int sr="arg3" val="0"/>
-			<Str sr="arg4" ve="3"/>
 		</Action>
 	</Task>
 	<Task sr="task81">

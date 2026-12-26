@@ -1860,35 +1860,17 @@ def test_night_charge_extra_dim_turns_on_while_charging_in_window() -> None:
     assert profile.findtext("id") in project.findtext("pids", "").split(",")
 
 
-def test_battery_protection_checks_on_power_and_morning_window() -> None:
+def test_battery_protection_automation_is_not_tracked() -> None:
     root = _tracked_root()
-    profiles = _by_name(root, "Profile")
-
-    daily = profiles["Battery Protection"]
-    assert daily.findtext("flags") == "11"
-    assert daily.find("Time") is None
-    power = daily.find("State[@sr='con0']")
-    assert power is not None
-    assert power.findtext("code") == "10"
-    assert power.find("Int[@sr='arg0']").get("val") == "0"
-
-    morning = profiles["Battery Protection Morning"]
-    assert morning.findtext("flags") == "11"
-    assert morning.findtext("mid0") == "78"
-    assert morning.findtext("mid1") == "79"
-    window = morning.find("Time[@sr='con0']")
-    assert window is not None
-    assert tuple(
-        window.findtext(part) for part in ("fh", "fm", "th", "tm")
-    ) == ("6", "0", "7", "0")
-
-    tasks = _by_name(root, "Task")
-    for name in ("Battery Protection Check", "Battery Protection Cap"):
-        assert tasks[name].findtext("showinnot") == "false"
-
-    project = root.find("Project[@sr='proj0']")
-    assert project is not None
-    assert "92" in project.findtext("pids", "").split(",")
+    names = {
+        element.findtext("nme")
+        for tag in ("Profile", "Task")
+        for element in root.findall(tag)
+    }
+    assert not any(
+        name and name.startswith("Battery Protection") for name in names
+    )
+    assert "security_pc_secure_protect_mode_key" not in _TRACKED.read_text()
 
 
 @pytest.mark.parametrize(
@@ -1912,10 +1894,6 @@ def test_battery_protection_checks_on_power_and_morning_window() -> None:
         ),
         ("Late Morning Brightness", ("Late Morning Brightness",)),
         ("Notification Import", ("Notification Import",)),
-        (
-            "Battery Protection Morning",
-            ("Battery Protection Check", "Battery Protection Cap"),
-        ),
         ("Night Charge ExtraDim", ("ExtraDimOn", "ExtraDimOff")),
         ("Schedule Reconcile Tick", ("Schedule Reconcile",)),
         ("Reboot Every 3 Days", ("Reboot If Due",)),
