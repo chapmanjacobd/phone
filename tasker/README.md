@@ -488,6 +488,17 @@ through the settings observer, so they use the `Custom Setting` permission
 rather than the notification listener. `.github/setup-tasker.sh` grants
 `WRITE_SECURE_SETTINGS` for the disable actions.
 
+Android 15+ requires DND access before an app can turn Do Not Disturb off.
+Tasker delegates its `Do Not Disturb` action to `Tasker Settings`, so Tasker
+Settings needs that grant; without it the action can time out with
+`The source did not signal an event for 30 seconds and has been terminated`.
+`.github/setup-tasker.sh` grants DND access to both packages:
+
+```sh
+adb shell cmd notification allow_dnd com.joaomgcd.taskersettings
+adb shell cmd notification allow_dnd net.dinglisch.android.taskerm
+```
+
 ## Per-device media volume
 
 The tracked config contains:
@@ -988,13 +999,13 @@ task can restore the 80% cap but cannot replay the full charge. Move
   phone's current config is not overwritten until the bootstrap restore is
   deliberate. `restore.py` deletes that copy afterward.
 - `.github/setup-tasker.sh` is the host-side helper. With USB debugging enabled,
-  it grants Tasker's restricted permissions, installs the `Tasker Settings`
-  helper (or uses `TASKER_SETTINGS_APK`) for the `Custom Setting` actions,
-  starts Shizuku for the rish-based helpers, applies the notification
-  screen-wake settings, disables the cached app freezer, and imports the
-  tracked project or adds missing profiles and tasks. The add-missing path
-  runs over SSH because it reads the Termux-private backup; without SSH the
-  helper imports the whole project over adb instead.
+  it grants Tasker's restricted permissions and DND access, installs the
+  `Tasker Settings` helper (or uses `TASKER_SETTINGS_APK`) for the
+  `Custom Setting` actions, starts Shizuku for the rish-based helpers, applies
+  the notification screen-wake settings, disables the cached app freezer, and
+  imports the tracked project or adds missing profiles and tasks. The
+  add-missing path runs over SSH because it reads the Termux-private backup;
+  without SSH the helper imports the whole project over adb instead.
 
 ## Adding a new kind of secret
 

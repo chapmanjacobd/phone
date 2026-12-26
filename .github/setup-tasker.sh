@@ -89,6 +89,12 @@ adb shell cmd notification allow_listener \
     net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.NotificationListenerService \
     2>/dev/null || true
 
+# Android 15+ blocks turning DND off without DND access. Tasker delegates the
+# Do Not Disturb action to Tasker Settings; without this grant the action can
+# time out with "The source did not signal an event for 30 seconds".
+adb shell cmd notification allow_dnd "$tasker_settings_package" 2>/dev/null || true
+adb shell cmd notification allow_dnd "$tasker_package" 2>/dev/null || true
+
 # HyperOS lights the screen for interruptive (heads-up) notifications even when
 # the lock-screen notification wake setting is off. Disable heads-up globally
 # so an app notification cannot wake the screen; notifications still arrive in
